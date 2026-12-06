@@ -37,7 +37,6 @@ omniview-viewer-office = { path = "crates/omniview-viewer-office" }
 omniview-entitlement = { path = "crates/omniview-entitlement" }
 omniview-engine = { path = "crates/omniview-engine" }
 omniview-wiring = { path = "crates/omniview-wiring" }
-omniview-ffi = { path = "crates/omniview-ffi" }
 
 serde = { version = "1.0", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }

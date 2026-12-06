@@ -831,15 +831,11 @@ fn starts_with_log_timestamp(trimmed: &str) -> bool {
     {
         return true;
     }
-    if b.len() >= 8
+    b.len() >= 8
         && b[0].is_ascii_digit()
         && b[1].is_ascii_digit()
         && b[2] == b':'
         && b[3].is_ascii_digit()
-    {
-        return true;
-    }
-    false
 }
 
 fn contains_source_line_ref(text: &str, ext_colon: &str) -> bool {
@@ -943,11 +939,7 @@ pub fn is_stack_continuation_line(line: &str) -> bool {
         return true;
     }
 
-    if is_rust_backtrace_frame(trimmed) {
-        return true;
-    }
-
-    false
+    is_rust_backtrace_frame(trimmed)
 }
 
 pub struct FilterScanBudget {

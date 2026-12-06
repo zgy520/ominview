@@ -262,10 +262,7 @@ impl SearchMatcher {
                 return false;
             }
         }
-        if self.exclude_terms.iter().any(|m| m.matches(line)) {
-            return false;
-        }
-        true
+        !self.exclude_terms.iter().any(|m| m.matches(line))
     }
 
     pub fn find_line_hits(&self, line: &str) -> Vec<(usize, usize)> {
