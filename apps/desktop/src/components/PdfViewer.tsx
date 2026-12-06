@@ -14,6 +14,8 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconCursorText,
+  IconFitPage,
+  IconFitWidth,
   IconHand,
   IconInfo,
   IconPresentation,
@@ -73,6 +75,7 @@ import {
   type PdfTabViewState,
 } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type {
   AnchorCoordinate,
   DocBookmarkItem,
@@ -305,7 +308,14 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   const lastOpenSidebarRef = useRef<Exclude<PdfSidebarMode, 'none'>>(
     savedView?.sidebar && savedView.sidebar !== 'none' ? savedView.sidebar : 'outline',
   );
-  const [fitMode, setFitMode] = useState<PdfFitMode>(savedView?.fitMode ?? 'custom');
+  const initialDefaultFitMode: PdfFitMode = (() => {
+    if (savedView?.fitMode) return savedView.fitMode;
+    const pref = useAppStore.getState().defaultFitMode;
+    if (pref === 'fit_width') return 'fit_width';
+    if (pref === 'fit_page') return 'fit_page';
+    return 'custom';
+  })();
+  const [fitMode, setFitMode] = useState<PdfFitMode>(initialDefaultFitMode);
   const [interactionMode, setInteractionMode] = useState<PdfInteractionMode>(
     savedView?.interactionMode ?? 'select',
   );
@@ -1514,7 +1524,13 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   }, []);
 
   const handleInternalLinkHover = useCallback(
-    (targetPage: number, targetY: number | null, clientX: number, clientY: number) => {
+    (
+      targetPage: number,
+      targetY: number | null,
+      clientX: number,
+      clientY: number,
+      linkLabel?: string | null,
+    ) => {
       if (peekCloseTimerRef.current !== null) {
         window.clearTimeout(peekCloseTimerRef.current);
         peekCloseTimerRef.current = null;
@@ -1524,7 +1540,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       }
       peekOpenTimerRef.current = window.setTimeout(() => {
         peekOpenTimerRef.current = null;
-        setLinkPeek({ targetPage, targetY, clientX, clientY });
+        setLinkPeek({ targetPage, targetY, clientX, clientY, linkLabel: linkLabel ?? null });
       }, 240);
     },
     [],
@@ -2094,6 +2110,28 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     }
   }
 
+  const fitHandlersRef = useRef({
+    fitWidth: handleFitWidth,
+    fitPage: handleFitPage,
+    actualSize: () => applyZoom(1.0),
+    fitMode,
+  });
+  fitHandlersRef.current = {
+    fitWidth: handleFitWidth,
+    fitPage: handleFitPage,
+    actualSize: () => applyZoom(1.0),
+    fitMode,
+  };
+
+  useEffect(() => {
+    return registerViewportFitController(tab.doc_id, {
+      fitWidth: () => fitHandlersRef.current.fitWidth(),
+      fitPage: () => fitHandlersRef.current.fitPage(),
+      actualSize: () => fitHandlersRef.current.actualSize(),
+      getActiveMode: () => fitHandlersRef.current.fitMode,
+    });
+  }, [tab.doc_id]);
+
   function handleStageDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
     if (!isDocReady) return;
     const targetEl = e.target instanceof HTMLElement ? e.target : null;
@@ -2273,21 +2311,6 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       onCopy={handleStageCopy}
       className="relative flex min-h-0 flex-1 flex-col"
     >
-      {/* Subtle 2px Reading Progress Micro-Indicator */}
-      <div
-        data-testid="pdf-progress-bar"
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={readingProgressPct}
-        className="h-[2px] w-full shrink-0 bg-[var(--ov-border-subtle)]/50"
-      >
-        <div
-          style={{ width: `${readingProgressPct}%` }}
-          className="h-full bg-[var(--ov-accent)] transition-[width] duration-150"
-        />
-      </div>
-
       {/* Rich Search Bar (Streaming Progress + Stop + Mute Highlights + Sidebar Results Link) */}
       {searchOpen && (
         <div className="ov-searchbar">
@@ -2648,6 +2671,22 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         )}
       </div>
 
+      {/* Bottom 2px Reading Progress Micro-Indicator (physically separated from top tab strip) */}
+      <div
+        data-testid="pdf-progress-bar"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={readingProgressPct}
+        title={`${readingProgressPct}%`}
+        className="h-[2px] w-full shrink-0 bg-[var(--ov-border-subtle)]/40"
+      >
+        <div
+          style={{ width: `${readingProgressPct}%` }}
+          className="h-full bg-[var(--ov-log-info)] transition-[width] duration-150"
+        />
+      </div>
+
       {/* Immersive Fullscreen Presentation Mode (F5) */}
       {presentationOpen && (
         <PdfPresentationOverlay
@@ -2813,7 +2852,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
               className="ov-seg-item ov-num min-w-14 justify-center gap-0.5 font-mono text-[11px]"
             >
               <span>{t('pdf_viewer.zoom_percent', { zoom: Math.round(zoom * 100) })}</span>
-              <span aria-hidden="true" className="text-[9px] text-[var(--ov-muted)]">
+              <span aria-hidden="true" className="text-[9px] text-[var(--ov-fg)] opacity-70">
                 ▾
               </span>
             </button>
@@ -2901,6 +2940,27 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
             </div>
           )}
         </div>
+
+        {/* 3b. Direct One-Click Fit Width <-> Fit Page Button */}
+        <button
+          type="button"
+          data-testid="pdf-quick-fit-btn"
+          title={fitMode === 'fit_width' ? t('pdf_viewer.fit_page') : t('pdf_viewer.fit_width')}
+          aria-label={
+            fitMode === 'fit_width' ? t('pdf_viewer.fit_page') : t('pdf_viewer.fit_width')
+          }
+          onClick={() => {
+            setOpenToolbarMenu('none');
+            if (fitMode === 'fit_width') {
+              handleFitPage();
+            } else {
+              handleFitWidth();
+            }
+          }}
+          className={`ov-btn-ghost shrink-0 ${fitMode !== 'custom' ? 'ov-btn-ghost-active' : ''}`}
+        >
+          {fitMode === 'fit_page' ? <IconFitPage size={13} /> : <IconFitWidth size={13} />}
+        </button>
 
         <div className="ov-divider shrink-0" />
 

@@ -4,6 +4,7 @@ import { IconSearch } from './Icons';
 import { defaultManifest } from '../i18n';
 import type { ThemeId } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
+import type { ViewportFitAction } from '../utils/viewportFitRegistry';
 
 export interface PaletteItem {
   id: string;
@@ -27,6 +28,12 @@ interface CommandPaletteProps {
   onChangeLocale: (locale: string) => void;
   onOpenEntitlement: () => void;
   onCaptureSnapshot?: () => void;
+  fitCapabilities?: {
+    fitWidth: boolean;
+    fitPage: boolean;
+    actualSize: boolean;
+  };
+  onViewportFit?: (action: ViewportFitAction) => void;
 }
 
 export function CommandPalette({
@@ -44,6 +51,8 @@ export function CommandPalette({
   onChangeLocale,
   onOpenEntitlement,
   onCaptureSnapshot,
+  fitCapabilities,
+  onViewportFit,
 }: CommandPaletteProps) {
   const { t } = useTranslation('common');
   const [query, setQuery] = useState('');
@@ -84,6 +93,30 @@ export function CommandPalette({
       },
     ];
     if (activeDocId !== null) {
+      if (onViewportFit && fitCapabilities?.fitWidth) {
+        out.push({
+          id: 'action-fit-width',
+          group: t('palette.group_actions'),
+          label: t('viewport_fit.fit_width'),
+          run: () => onViewportFit('fit_width'),
+        });
+      }
+      if (onViewportFit && fitCapabilities?.fitPage) {
+        out.push({
+          id: 'action-fit-page',
+          group: t('palette.group_actions'),
+          label: t('viewport_fit.fit_page'),
+          run: () => onViewportFit('fit_page'),
+        });
+      }
+      if (onViewportFit && fitCapabilities?.actualSize) {
+        out.push({
+          id: 'action-actual-size',
+          group: t('palette.group_actions'),
+          label: t('viewport_fit.actual_size'),
+          run: () => onViewportFit('actual_size'),
+        });
+      }
       out.push({
         id: 'action-close-tab',
         group: t('palette.group_actions'),
@@ -138,6 +171,8 @@ export function CommandPalette({
     onOpenRecent,
     onSetTheme,
     onChangeLocale,
+    fitCapabilities,
+    onViewportFit,
   ]);
 
   const filtered = useMemo(() => {

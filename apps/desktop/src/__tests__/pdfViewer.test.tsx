@@ -3,6 +3,10 @@ import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdfViewer } from '../components/PdfViewer';
 import {
+  PdfLinkPeekCard,
+  computePdfPeekCrop,
+} from '../components/pdf/PdfLinkPeekCard';
+import {
   buildOutlineTree,
   findActiveOutlineIndex,
 } from '../components/pdf/PdfSidebarPanel';
@@ -1476,9 +1480,10 @@ describe('PdfViewer component', () => {
       </I18nextProvider>,
     );
 
-    // 1) Progress bar & active chapter breadcrumb
+    // 1) Bottom reading progress bar (physically separated from top tab strip) & active chapter breadcrumb
     const progressBar = await screen.findByTestId('pdf-progress-bar');
     expect(progressBar).toHaveAttribute('aria-valuenow', '25');
+    expect(progressBar.previousElementSibling).not.toBeNull();
     expect(screen.getByTestId('pdf-chapter-breadcrumb')).toHaveTextContent('1. Introduction');
 
     // 2) Cross-reference hover Peek preview card -> Open in Split
@@ -1678,5 +1683,59 @@ describe('PdfViewer component', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Printing is disabled');
     });
+  });
+
+  it('frames figure peek upward around bottom-captioned figures, supports wheel pan and full-page toggle', async () => {
+    // 1) Pure geometry: bottom-anchored Figure 1.4 (targetY=0.601, image 0.186..0.651, caption 0.667)
+    const figCrop = computePdfPeekCrop(0.601, 'Figure 1.4:');
+    expect(figCrop.h).toBeCloseTo(0.72, 2);
+    expect(figCrop.y).toBeLessThan(0.1);
+    expect(figCrop.y + figCrop.h).toBeGreaterThanOrEqual(0.7);
+
+    // Non-figure section link keeps heading near top of focused crop
+    const secCrop = computePdfPeekCrop(0.672, '(Section 5.1.2)');
+    expect(secCrop.h).toBeCloseTo(0.52, 2);
+    expect(secCrop.y).toBeCloseTo(0.48, 2);
+
+    // 2) Component behavior: wheel panning and Full Page <-> Focus toggle
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfLinkPeekCard
+          docId={77}
+          peek={{
+            targetPage: 29,
+            targetY: 0.601,
+            clientX: 200,
+            clientY: 200,
+            linkLabel: 'Figure 1.4:',
+          }}
+          rotation={0}
+          paperTone="original"
+          theme="light"
+          onMouseEnter={vi.fn()}
+          onMouseLeave={vi.fn()}
+          onJump={vi.fn()}
+          onOpenSplit={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    const img = screen.getByTestId('pdf-peek-img') as HTMLImageElement;
+    const initialSrc = img.getAttribute('src') ?? '';
+    expect(initialSrc).toContain('/pdf/77/page/29?scale=1.50');
+    expect(initialSrc).toContain('ch=0.7200');
+
+    // Wheel down pans crop window downward
+    fireEvent.wheel(img.parentElement!, { deltaY: 120 });
+    const pannedSrc = img.getAttribute('src') ?? '';
+    expect(pannedSrc).not.toBe(initialSrc);
+
+    // Toggle to Full page drops crop params; toggle back restores focused crop
+    const modeToggle = screen.getByTestId('pdf-peek-mode-toggle');
+    fireEvent.click(modeToggle);
+    expect(img.getAttribute('src')).not.toContain('ch=');
+    fireEvent.click(modeToggle);
+    expect(img.getAttribute('src')).toContain('ch=0.7200');
   });
 });

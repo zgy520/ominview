@@ -163,7 +163,10 @@ export function OpenTabsBar({
   const hasOverflow = overflow.canLeft || overflow.canRight;
 
   return (
-    <div className="group/tabbar relative z-20 flex h-[34px] shrink-0 items-center gap-0.5 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1.5">
+    <div
+      data-testid="open-tabs-container"
+      className="group/tabbar ov-tabbar"
+    >
       {overflow.canLeft && (
         <button
           type="button"
@@ -171,17 +174,17 @@ export function OpenTabsBar({
           aria-label={t('app_shell.tabs_scroll_left')}
           title={t('app_shell.tabs_scroll_left')}
           onClick={() => scrollStripBy(-1)}
-          className="ov-btn-ghost h-6 w-6 shrink-0 justify-center px-0 text-sm leading-none"
+          className="ov-btn-ghost my-auto h-6 w-6 shrink-0 justify-center px-0 text-sm leading-none"
         >
           ‹
         </button>
       )}
 
-      <div className="relative flex min-w-0 flex-1 items-center overflow-hidden">
+      <div className="relative flex h-full min-w-0 flex-1 items-end overflow-hidden pt-[4px]">
         {overflow.canLeft && (
           <div
             aria-hidden="true"
-            className="ov-tab-fade-start pointer-events-none absolute inset-y-0 start-0 z-10 w-5"
+            className="ov-tab-fade-start pointer-events-none absolute inset-y-[1px] start-0 z-10 w-6"
           />
         )}
 
@@ -189,11 +192,14 @@ export function OpenTabsBar({
           ref={stripRef}
           data-testid="tab-bar"
           onScroll={recomputeOverflow}
-          className="ov-tab-strip flex min-w-0 flex-1 items-center overflow-x-auto"
+          className="ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto"
           aria-label={t('app.name')}
         >
-          {tabs.map((tab) => {
+          {tabMetaList.map(({ tab, loc }) => {
             const isActive = tab.doc_id === activeDocId;
+            const tooltip = loc.directory
+              ? `${tab.metadata.title}\n${loc.directory}`
+              : tab.metadata.title;
             return (
               <div
                 key={tab.doc_id}
@@ -202,6 +208,7 @@ export function OpenTabsBar({
                   else tabElsRef.current.delete(tab.doc_id);
                 }}
                 data-testid={`open-tab-${tab.doc_id}`}
+                data-active={isActive ? 'true' : 'false'}
                 onContextMenu={(e) => onOpenContextMenu(e, tab.uri, tab.doc_id)}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
@@ -213,15 +220,22 @@ export function OpenTabsBar({
               >
                 <button
                   type="button"
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => onSelectTab(tab.doc_id)}
-                  title={tab.metadata.title}
+                  title={tooltip}
                   className="flex min-w-0 flex-1 items-center gap-1.5 text-start"
                 >
-                  <FileTypeBadgeIcon
-                    ext={tab.metadata.mime_or_ext}
-                    viewerKind={tab.viewer_kind}
-                    size={13}
-                  />
+                  <span
+                    className={`inline-flex shrink-0 transition-opacity ${
+                      isActive ? 'opacity-100' : 'opacity-70 group-hover:opacity-100'
+                    }`}
+                  >
+                    <FileTypeBadgeIcon
+                      ext={tab.metadata.mime_or_ext}
+                      viewerKind={tab.viewer_kind}
+                      size={13}
+                    />
+                  </span>
                   <span className="truncate">{tab.metadata.title}</span>
                 </button>
                 <button
@@ -229,7 +243,7 @@ export function OpenTabsBar({
                   aria-label={t('toolbar.close_tab')}
                   onClick={() => onCloseTab(tab.doc_id)}
                   className={`rounded p-0.5 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] ${
-                    isActive ? 'opacity-65' : 'opacity-0 group-hover:opacity-65'
+                    isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
                   }`}
                 >
                   <IconClose size={10} />
@@ -242,16 +256,16 @@ export function OpenTabsBar({
         {overflow.canRight && (
           <div
             aria-hidden="true"
-            className="ov-tab-fade-end pointer-events-none absolute inset-y-0 end-0 z-10 w-5"
+            className="ov-tab-fade-end pointer-events-none absolute inset-y-[1px] end-0 z-10 w-6"
           />
         )}
 
-        {/* Razor-thin 2px hover scroll position indicator (VS Code style) */}
+        {/* Top-edge 2px hover scroll position indicator (zero collision with active tab or document edge) */}
         {hasOverflow && (
           <div
             aria-hidden="true"
             data-testid="tab-scroll-indicator"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] opacity-0 transition-opacity duration-150 group-hover/tabbar:opacity-100"
+            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[2px] opacity-0 transition-opacity duration-150 group-hover/tabbar:opacity-100"
           >
             <div
               className="h-full rounded-full bg-[var(--ov-muted)]/45"
@@ -271,14 +285,14 @@ export function OpenTabsBar({
           aria-label={t('app_shell.tabs_scroll_right')}
           title={t('app_shell.tabs_scroll_right')}
           onClick={() => scrollStripBy(1)}
-          className="ov-btn-ghost h-6 w-6 shrink-0 justify-center px-0 text-sm leading-none"
+          className="ov-btn-ghost my-auto h-6 w-6 shrink-0 justify-center px-0 text-sm leading-none"
         >
           ›
         </button>
       )}
 
       {tabs.length > 1 && (
-        <div ref={tabMenuWrapRef} className="relative shrink-0">
+        <div ref={tabMenuWrapRef} className="relative my-auto shrink-0">
           <button
             type="button"
             data-testid="tab-list-menu-btn"

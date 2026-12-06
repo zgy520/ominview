@@ -1,6 +1,15 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { EntitlementStatus } from '../types/engine';
+import type { DefaultViewportFitMode } from '../store/appStore';
+import type { EntitlementStatus, GlobalHotkeyStatus } from '../types/engine';
+
+const HOTKEY_PRESETS = ['Ctrl+Shift+A', 'Alt+A', 'Ctrl+Alt+A', 'Ctrl+Shift+S', 'F1', 'off'] as const;
+const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [
+  'auto',
+  'fit_width',
+  'fit_page',
+  'actual_size',
+];
 
 interface EntitlementModalProps {
   open: boolean;
@@ -10,6 +19,10 @@ interface EntitlementModalProps {
   onToggleAdPrivacy: (granted: boolean) => Promise<void>;
   onApplyToken: (tokenJson: string) => Promise<void>;
   onClearToken: () => Promise<void>;
+  snapshotHotkey?: GlobalHotkeyStatus | null;
+  onChangeSnapshotHotkey?: (shortcut: string) => Promise<void>;
+  defaultFitMode?: DefaultViewportFitMode;
+  onChangeDefaultFitMode?: (mode: DefaultViewportFitMode) => Promise<void>;
 }
 
 export function EntitlementModal({
@@ -20,10 +33,15 @@ export function EntitlementModal({
   onToggleAdPrivacy,
   onApplyToken,
   onClearToken,
+  snapshotHotkey,
+  onChangeSnapshotHotkey,
+  defaultFitMode = 'auto',
+  onChangeDefaultFitMode,
 }: EntitlementModalProps) {
   const { t } = useTranslation('common');
   const [tokenText, setTokenText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -91,6 +109,94 @@ export function EntitlementModal({
             <div className="mt-1 text-xs text-amber-600">{t('entitlement.grace_active')}</div>
           )}
         </div>
+
+        {onChangeDefaultFitMode && (
+          <div
+            data-testid="default-fit-section"
+            className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--ov-fg)]">
+                {t('viewport_fit.default_pref_title')}
+              </div>
+              <select
+                data-testid="default-fit-select"
+                aria-label={t('viewport_fit.default_pref_title')}
+                value={defaultFitMode}
+                onChange={(e) =>
+                  void onChangeDefaultFitMode(e.target.value as DefaultViewportFitMode)
+                }
+                className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+              >
+                {DEFAULT_FIT_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {t(`viewport_fit.default_${opt}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className="text-xs text-[var(--ov-muted)]">
+              {t('viewport_fit.default_pref_desc')}
+            </p>
+          </div>
+        )}
+
+        {snapshotHotkey && onChangeSnapshotHotkey && (
+          <div
+            data-testid="snapshot-hotkey-section"
+            className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--ov-fg)]">
+                {t('snapshot.global_hotkey_title')}
+              </div>
+              <select
+                data-testid="snapshot-hotkey-select"
+                aria-label={t('snapshot.global_hotkey_title')}
+                disabled={hotkeyBusy}
+                value={snapshotHotkey.enabled ? snapshotHotkey.shortcut || 'Ctrl+Shift+A' : 'off'}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setHotkeyBusy(true);
+                  void onChangeSnapshotHotkey(next).finally(() => setHotkeyBusy(false));
+                }}
+                className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1 font-mono text-[11px] text-[var(--ov-fg)] outline-none focus:border-[var(--ov-accent)]"
+              >
+                {HOTKEY_PRESETS.map((preset) => (
+                  <option key={preset} value={preset}>
+                    {preset === 'off' ? t('snapshot.global_hotkey_disabled') : preset}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className="text-xs text-[var(--ov-muted)]">{t('snapshot.global_hotkey_desc')}</p>
+            <div data-testid="snapshot-hotkey-status" className="text-[11px]">
+              {!snapshotHotkey.enabled ? (
+                <span className="text-[var(--ov-muted)]">
+                  {t('snapshot.global_hotkey_status_off')}
+                </span>
+              ) : snapshotHotkey.conflict ? (
+                <span className="text-[var(--ov-danger)]">
+                  {t('snapshot.global_hotkey_status_conflict', {
+                    shortcut: snapshotHotkey.shortcut,
+                  })}
+                </span>
+              ) : snapshotHotkey.registered ? (
+                <span className="text-[var(--ov-syn-string)]">
+                  {t('snapshot.global_hotkey_status_active', {
+                    shortcut: snapshotHotkey.shortcut,
+                  })}
+                </span>
+              ) : (
+                <span className="text-[var(--ov-muted)]">
+                  {t('snapshot.global_hotkey_status_local', {
+                    shortcut: snapshotHotkey.shortcut,
+                  })}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3">
           <div className="text-xs font-semibold text-[var(--ov-fg)]">

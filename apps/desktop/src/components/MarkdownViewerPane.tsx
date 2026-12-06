@@ -418,18 +418,6 @@ export function MarkdownViewerPane({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* Subtle 2px Reading Progress Bar */}
-      <div
-        data-testid="md-progress-bar"
-        className="h-0.5 w-full shrink-0 bg-transparent"
-        aria-hidden="true"
-      >
-        <div
-          className="h-full bg-[var(--ov-log-info)] transition-[width] duration-100"
-          style={{ width: `${progressPct}%` }}
-        />
-      </div>
-
       {isTruncatedLarge && (
         <div
           data-testid="md-truncated-banner"
@@ -529,6 +517,19 @@ export function MarkdownViewerPane({
             </nav>
           </aside>
         )}
+      </div>
+
+      {/* Bottom 2px Reading Progress Bar (physically separated from top tab strip) */}
+      <div
+        data-testid="md-progress-bar"
+        className="h-[2px] w-full shrink-0 bg-[var(--ov-border-subtle)]/40"
+        title={`${progressPct}%`}
+        aria-hidden="true"
+      >
+        <div
+          className="h-full bg-[var(--ov-log-info)] transition-[width] duration-100"
+          style={{ width: `${progressPct}%` }}
+        />
       </div>
 
       {/* Click-to-Zoom Image Lightbox (Dismiss on outside click or Escape) */}

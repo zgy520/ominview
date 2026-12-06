@@ -4,6 +4,16 @@ use std::ffi::c_void;
 const MAX_SNAPSHOT_DIM: u32 = 8192;
 const BITMAPINFOHEADER_SIZE: usize = 40;
 
+#[derive(Debug, Clone)]
+pub struct CapturedScreen {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Compact `[u32 width_le][u32 height_le][RGBA bytes]` binary buffer.
+    pub payload: Vec<u8>,
+}
+
 /// Decodes our compact `[u32 width_le][u32 height_le][RGBA bytes]` binary IPC payload.
 pub fn decode_rgba_payload(payload: &[u8]) -> Result<(u32, u32, &[u8]), AppError> {
     if payload.len() < 8 {
@@ -114,18 +124,47 @@ mod win32 {
         bmi_colors: [u32; 1],
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+
     const SRCCOPY: u32 = 0x00CC_0020;
+    const CAPTUREBLT: u32 = 0x4000_0000;
     const PW_CLIENTONLY: u32 = 0x0000_0001;
     const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
     const DIB_RGB_COLORS: u32 = 0;
     const BI_RGB: u32 = 0;
     const CF_DIB: u32 = 8;
     const GMEM_MOVEABLE: u32 = 0x0002;
+    const MONITOR_DEFAULTTONEAREST: u32 = 0x0000_0002;
+    const SM_CXSCREEN: c_int = 0;
+    const SM_CYSCREEN: c_int = 1;
+    const HWND_TOPMOST: isize = -1;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
 
     #[link(name = "user32")]
     extern "system" {
         fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
         fn ClientToScreen(hwnd: *mut c_void, point: *mut Point) -> i32;
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn MonitorFromPoint(pt: Point, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
+        fn GetSystemMetrics(index: c_int) -> c_int;
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            hwnd_insert_after: *mut c_void,
+            x: c_int,
+            y: c_int,
+            cx: c_int,
+            cy: c_int,
+            flags: u32,
+        ) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
         fn GetDC(hwnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
         fn PrintWindow(hwnd: *mut c_void, hdc_blt: *mut c_void, flags: u32) -> i32;
@@ -316,6 +355,162 @@ mod win32 {
         Ok(payload)
     }
 
+    /// Captures the full physical monitor currently under the OS mouse cursor
+    /// (including layered windows and taskbar) as a `[u32 w][u32 h][RGBA]` buffer.
+    pub fn capture_monitor_at_cursor_rgba() -> Result<CapturedScreen, AppError> {
+        let mut cursor = Point::default();
+        let mut mon_rect = Rect::default();
+        let got_monitor = if unsafe { GetCursorPos(&mut cursor) } != 0 {
+            let hmon = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+            if !hmon.is_null() {
+                let mut info = MonitorInfo {
+                    cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                    ..MonitorInfo::default()
+                };
+                if unsafe { GetMonitorInfoW(hmon, &mut info) } != 0 {
+                    mon_rect = info.rc_monitor;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if !got_monitor {
+            mon_rect = Rect {
+                left: 0,
+                top: 0,
+                right: unsafe { GetSystemMetrics(SM_CXSCREEN) },
+                bottom: unsafe { GetSystemMetrics(SM_CYSCREEN) },
+            };
+        }
+
+        let width = (mon_rect.right - mon_rect.left).max(0) as u32;
+        let height = (mon_rect.bottom - mon_rect.top).max(0) as u32;
+        if width == 0 || height == 0 || width > MAX_SNAPSHOT_DIM || height > MAX_SNAPSHOT_DIM {
+            return Err(AppError::internal(format!(
+                "invalid monitor rect: {width}x{height}"
+            )));
+        }
+
+        let screen_dc = ScreenDcGuard(unsafe { GetDC(std::ptr::null_mut()) });
+        if screen_dc.0.is_null() {
+            return Err(AppError::internal("GetDC(NULL) failed"));
+        }
+        let mem_dc = MemDcGuard(unsafe { CreateCompatibleDC(screen_dc.0) });
+        if mem_dc.0.is_null() {
+            return Err(AppError::internal("CreateCompatibleDC failed"));
+        }
+        let bmp = BitmapGuard(unsafe {
+            CreateCompatibleBitmap(screen_dc.0, width as c_int, height as c_int)
+        });
+        if bmp.0.is_null() {
+            return Err(AppError::internal("CreateCompatibleBitmap failed"));
+        }
+
+        let prev_obj = unsafe { SelectObject(mem_dc.0, bmp.0) };
+        let capture_ok = unsafe {
+            BitBlt(
+                mem_dc.0,
+                0,
+                0,
+                width as c_int,
+                height as c_int,
+                screen_dc.0,
+                mon_rect.left as c_int,
+                mon_rect.top as c_int,
+                SRCCOPY | CAPTUREBLT,
+            )
+        };
+        if capture_ok == 0 {
+            unsafe {
+                SelectObject(mem_dc.0, prev_obj);
+            }
+            return Err(AppError::internal("desktop BitBlt capture failed"));
+        }
+
+        let pixel_bytes = (width as usize) * (height as usize) * 4;
+        let mut payload = vec![0u8; 8 + pixel_bytes];
+        payload[0..4].copy_from_slice(&width.to_le_bytes());
+        payload[4..8].copy_from_slice(&height.to_le_bytes());
+
+        let mut bmi = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: BITMAPINFOHEADER_SIZE as u32,
+                bi_width: width as i32,
+                bi_height: -(height as i32),
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: pixel_bytes as u32,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            bmi_colors: [0],
+        };
+
+        let lines = unsafe {
+            GetDIBits(
+                mem_dc.0,
+                bmp.0,
+                0,
+                height,
+                payload[8..].as_mut_ptr().cast::<c_void>(),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe {
+            SelectObject(mem_dc.0, prev_obj);
+        }
+        if lines == 0 {
+            return Err(AppError::internal("GetDIBits(desktop) failed"));
+        }
+
+        for px in payload[8..].as_chunks_mut::<4>().0.iter_mut() {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+
+        Ok(CapturedScreen {
+            x: mon_rect.left,
+            y: mon_rect.top,
+            width,
+            height,
+            payload,
+        })
+    }
+
+    pub fn position_topmost_overlay_hwnd(
+        hwnd: *mut c_void,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) {
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST as *mut c_void,
+                x as c_int,
+                y as c_int,
+                width as c_int,
+                height as c_int,
+                SWP_SHOWWINDOW,
+            );
+            SetForegroundWindow(hwnd);
+        }
+    }
+
     pub fn write_rgba_to_clipboard(width: u32, height: u32, rgba: &[u8]) -> Result<(), AppError> {
         let dib = rgba_to_cf_dib(width, height, rgba)?;
         let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, dib.len()) };
@@ -368,6 +563,36 @@ pub fn capture_hwnd_client_rgba(hwnd_ptr: *mut c_void) -> Result<Vec<u8>, AppErr
         Err(AppError::internal(
             "native window capture not implemented on this platform",
         ))
+    }
+}
+
+pub fn capture_monitor_at_cursor_rgba() -> Result<CapturedScreen, AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::capture_monitor_at_cursor_rgba()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(AppError::internal(
+            "native desktop capture not implemented on this platform",
+        ))
+    }
+}
+
+pub fn position_topmost_overlay_hwnd(
+    hwnd_ptr: *mut c_void,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) {
+    #[cfg(target_os = "windows")]
+    {
+        win32::position_topmost_overlay_hwnd(hwnd_ptr, x, y, width, height);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (hwnd_ptr, x, y, width, height);
     }
 }
 

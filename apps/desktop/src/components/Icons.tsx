@@ -240,6 +240,25 @@ export function IconReadingGuide({ size = 13, className = '' }: IconProps) {
   );
 }
 
+export function IconFitWidth({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2 3v10M14 3v10" />
+      <path d="M5 8h6" />
+      <path d="M6.8 6.2 5 8l1.8 1.8M9.2 6.2 11 8l-1.8 1.8" />
+    </svg>
+  );
+}
+
+export function IconFitPage({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2.5 5.5V2.5h3M13.5 5.5V2.5h-3M2.5 10.5v3h3M13.5 10.5v3h-3" />
+      <rect x="5.5" y="5.5" width="5" height="5" rx="0.6" />
+    </svg>
+  );
+}
+
 export function IconWinMin({ size = 11, className = '' }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" className={className} aria-hidden="true">
@@ -264,17 +283,83 @@ export function IconWinClose({ size = 11, className = '' }: IconProps) {
   );
 }
 
+function resolveFileBadgeColor(ext?: string, viewerKind?: string): string {
+  const normalizedExt = (ext ?? '').trim().toLowerCase().replace(/^\./, '');
+  const normalizedKind = (viewerKind ?? '').trim().toLowerCase();
+
+  if (normalizedKind === 'pdf' || normalizedExt === 'pdf') {
+    return 'var(--ov-log-error)';
+  }
+  if (normalizedKind === 'epub' || normalizedExt === 'epub') {
+    return 'var(--ov-syn-keyword)';
+  }
+  if (
+    normalizedKind === 'image' ||
+    ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico', 'avif', 'tif', 'tiff'].includes(
+      normalizedExt,
+    )
+  ) {
+    return 'var(--ov-syn-string)';
+  }
+  if (['xlsx', 'xls', 'ods', 'csv', 'tsv'].includes(normalizedExt)) {
+    return 'var(--ov-syn-string)';
+  }
+  if (['pptx', 'ppt', 'odp'].includes(normalizedExt)) {
+    return 'var(--ov-syn-number)';
+  }
+  if (normalizedKind === 'office' || ['docx', 'doc', 'odt', 'rtf'].includes(normalizedExt)) {
+    return 'var(--ov-log-info)';
+  }
+  if (['md', 'markdown', 'mdx'].includes(normalizedExt)) {
+    return 'var(--ov-log-info)';
+  }
+  if (['json', 'jsonc', 'yaml', 'yml', 'toml', 'xml', 'ini', 'conf', 'cfg'].includes(normalizedExt)) {
+    return 'var(--ov-syn-number)';
+  }
+  if (
+    [
+      'rs',
+      'ts',
+      'tsx',
+      'js',
+      'jsx',
+      'py',
+      'go',
+      'java',
+      'kt',
+      'c',
+      'cpp',
+      'cc',
+      'h',
+      'hpp',
+      'cs',
+      'css',
+      'scss',
+      'html',
+      'sql',
+      'sh',
+      'ps1',
+    ].includes(normalizedExt)
+  ) {
+    return 'var(--ov-syn-type)';
+  }
+  return 'var(--ov-muted)';
+}
+
 export function FileTypeBadgeIcon({
+  ext,
+  viewerKind,
   size = 15,
 }: {
   ext?: string;
   viewerKind?: string;
   size?: number;
 }) {
+  const color = resolveFileBadgeColor(ext, viewerKind);
   return (
     <span
-      style={{ width: `${size}px`, height: `${size}px` }}
-      className="inline-flex shrink-0 items-center justify-center text-[var(--ov-muted)] select-none"
+      style={{ width: `${size}px`, height: `${size}px`, color }}
+      className="inline-flex shrink-0 items-center justify-center select-none"
       aria-hidden="true"
     >
       <svg
@@ -283,7 +368,7 @@ export function FileTypeBadgeIcon({
         viewBox="0 0 20 20"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.35"
+        strokeWidth="1.4"
         strokeLinecap="round"
         strokeLinejoin="round"
       >

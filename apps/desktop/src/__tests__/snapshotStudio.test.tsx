@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { EntitlementModal } from '../components/EntitlementModal';
+import { SnapshotOverlayApp } from '../components/SnapshotOverlayApp';
 import { SnapshotStudioOverlay } from '../components/SnapshotStudioOverlay';
 import {
   applyMosaicToImageData,
@@ -336,5 +338,73 @@ describe('Universal Snapshot Studio (Snipaste / WeChat style)', () => {
     fireEvent.keyDown(window, { key: 'A', ctrlKey: true, shiftKey: true });
     expect(await screen.findByTestId('snapshot-studio-overlay')).toBeInTheDocument();
     expect(capSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads pending desktop frame in standalone SnapshotOverlayApp and manages global hotkey presets in Settings', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const mockFrame = makeSolidWithContentBox(
+      1280,
+      720,
+      [250, 250, 250],
+      [20, 40, 80],
+      { x: 100, y: 80, w: 300, h: 200 },
+    );
+    const takeSpy = vi
+      .spyOn(engineClient, 'takePendingScreenSnapshot')
+      .mockResolvedValue(mockFrame);
+    const closeSpy = vi
+      .spyOn(engineClient, 'closeSnapshotOverlay')
+      .mockResolvedValue(undefined);
+    vi.spyOn(engineClient, 'onScreenSnapshotReady').mockResolvedValue(() => {});
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <SnapshotOverlayApp />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('snapshot-studio-overlay')).toBeInTheDocument();
+    expect(takeSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    });
+    unmount();
+
+    // Settings modal shows active/conflict state and dispatches hotkey rebinding
+    const onChangeHotkey = vi.fn().mockResolvedValue(undefined);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EntitlementModal
+          open={true}
+          onClose={vi.fn()}
+          entitlement={{
+            tier: 'free',
+            offline_grace_active: false,
+          }}
+          adPrivacyConsent={true}
+          onToggleAdPrivacy={vi.fn().mockResolvedValue(undefined)}
+          onApplyToken={vi.fn().mockResolvedValue(undefined)}
+          onClearToken={vi.fn().mockResolvedValue(undefined)}
+          snapshotHotkey={{
+            shortcut: 'Ctrl+Shift+A',
+            enabled: true,
+            registered: false,
+            conflict: true,
+            supported: true,
+          }}
+          onChangeSnapshotHotkey={onChangeHotkey}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(screen.getByTestId('snapshot-hotkey-status')).toHaveTextContent(
+      'Ctrl+Shift+A is already used by another app',
+    );
+    fireEvent.change(screen.getByTestId('snapshot-hotkey-select'), {
+      target: { value: 'Alt+A' },
+    });
+    expect(onChangeHotkey).toHaveBeenCalledWith('Alt+A');
   });
 });

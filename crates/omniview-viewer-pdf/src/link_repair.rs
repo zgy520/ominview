@@ -61,8 +61,13 @@ impl DocumentLinkContext {
     pub fn repair_page_links(
         &self,
         page_index: u32,
-        raw_links: Vec<RawExtractedLink>,
+        mut raw_links: Vec<RawExtractedLink>,
     ) -> Vec<PdfPageLink> {
+        // Merge wrapped multi-rect internal link fragments sharing the exact same raw destination
+        // (e.g. "Section" at end of line 1 + "2.6," at start of line 2) so both repair and peek
+        // classification see the full reference label.
+        merge_wrapped_link_labels(&mut raw_links);
+
         if raw_links.is_empty() || self.page_count == 0 || self.outline_by_norm.is_empty() {
             return raw_links.into_iter().map(|r| r.link).collect();
         }
@@ -142,11 +147,18 @@ impl DocumentLinkContext {
                     target_y: ref mut y_opt,
                 } = item.link.target
                 {
-                    if let Some(repaired) = self.resolve_repaired_dest(*dest, &item.label_text) {
+                    if let Some((repaired, preserve_y)) =
+                        self.resolve_repaired_dest(*dest, &item.label_text)
+                    {
                         if repaired != *dest {
                             *dest = repaired;
-                            // Clear stale Y offset from the broken chapter-relative target page.
-                            *y_opt = None;
+                            // Preserve exact intra-page Y coordinate when rebasing a chapter-relative
+                            // page index (`chapter_start + raw_dest`), since the Y offset belongs to
+                            // that exact rebased page. Only clear Y when falling back to an outline
+                            // entry whose page did not come from `chapter_start + raw_dest`.
+                            if !preserve_y {
+                                *y_opt = None;
+                            }
                         }
                     }
                 }
@@ -155,7 +167,7 @@ impl DocumentLinkContext {
             .collect()
     }
 
-    fn resolve_repaired_dest(&self, raw_dest: u32, label_text: &str) -> Option<u32> {
+    fn resolve_repaired_dest(&self, raw_dest: u32, label_text: &str) -> Option<(u32, bool)> {
         let norm = normalize_label(label_text);
         if norm.is_empty() {
             return None;
@@ -164,19 +176,24 @@ impl DocumentLinkContext {
         // Priority 1: Exact normalized match against a document outline entry.
         if let Some(&target) = self.outline_by_norm.get(&norm) {
             if target < self.page_count {
-                return Some(target);
+                let exact_chapter_rebase = extract_link_chapter_ref(label_text)
+                    .and_then(|(chap_num, _)| self.chapter_ranges.get(&chap_num))
+                    .is_some_and(|&(start, _)| start.saturating_add(raw_dest) == target);
+                return Some((target, exact_chapter_rebase));
             }
         }
 
         // Priority 2: Chapter-relative numbered reference (e.g. `1.5.1 Deployment`,
-        // `Listing 8.21`, `Section 8.4`, `Figure 8.6`, `第 2 章`).
+        // `Listing 8.21`, `Section 8.4`, `Figure 8.6`, `Figures 1.6-`, `第 2 章`).
         if let Some((chap_num, opt_sec)) = extract_link_chapter_ref(label_text) {
             if let Some(&(start, end)) = self.chapter_ranges.get(&chap_num) {
                 let chap_len = end.saturating_sub(start);
                 if raw_dest < chap_len {
                     let candidate = start.saturating_add(raw_dest);
                     if candidate < self.page_count {
-                        return Some(candidate);
+                        // Chapter-relative rebase lands on the exact page whose Y coordinate was
+                        // encoded in the original PDF destination.
+                        return Some((candidate, true));
                     }
                 }
             }
@@ -184,7 +201,7 @@ impl DocumentLinkContext {
                 if let Some(sec) = opt_sec {
                     if let Some(&target) = self.section_prefix_by_num.get(&sec) {
                         if target < self.page_count {
-                            return Some(target);
+                            return Some((target, false));
                         }
                     }
                 }
@@ -192,6 +209,114 @@ impl DocumentLinkContext {
         }
 
         None
+    }
+}
+
+/// Joins text across wrapped multi-rectangle internal links that point to the exact same
+/// raw destination on a page (such as `"Section"` at end of line 1 + `"2.6,"` at start of line 2).
+/// Strictly avoids merging distinct sibling links that happen to share a broken `(0, y)` destination
+/// (such as `"Chapter 7"` and `"Chapter 8"` in a chapter-relative PDF).
+fn merge_wrapped_link_labels(raw_links: &mut [RawExtractedLink]) {
+    if raw_links.len() < 2 {
+        return;
+    }
+
+    let mut visited = vec![false; raw_links.len()];
+
+    for i in 0..raw_links.len() {
+        if visited[i] {
+            continue;
+        }
+        let PdfLinkTarget::InternalPage {
+            page_index: p_i,
+            target_y: y_i,
+        } = raw_links[i].link.target
+        else {
+            continue;
+        };
+
+        // Collect all candidates sharing the exact same raw destination, sorted in reading order.
+        let mut same_dest: Vec<usize> = vec![i];
+        for j in (i + 1)..raw_links.len() {
+            if visited[j] {
+                continue;
+            }
+            let PdfLinkTarget::InternalPage {
+                page_index: p_j,
+                target_y: y_j,
+            } = raw_links[j].link.target
+            else {
+                continue;
+            };
+            if p_i != p_j {
+                continue;
+            }
+            let same_y = match (y_i, y_j) {
+                (Some(a), Some(b)) => (a - b).abs() < 0.002,
+                (None, None) => true,
+                _ => false,
+            };
+            if same_y {
+                same_dest.push(j);
+            }
+        }
+        if same_dest.len() < 2 {
+            continue;
+        }
+
+        same_dest.sort_by(|&a_idx, &b_idx| {
+            let a = &raw_links[a_idx].link;
+            let b = &raw_links[b_idx].link;
+            let line_tol = (a.h.max(b.h) * 0.6).max(0.008);
+            if (a.y - b.y).abs() > line_tol {
+                a.y.total_cmp(&b.y)
+            } else {
+                a.x.total_cmp(&b.x)
+            }
+        });
+
+        // Chain only genuinely line-wrapped pairs: next rect starts on the immediately following
+        // line to the left of the previous rect, and at least one half is an incomplete fragment.
+        let mut pos = 0usize;
+        while pos < same_dest.len() {
+            let mut chain = vec![same_dest[pos]];
+            visited[same_dest[pos]] = true;
+            while pos + 1 < same_dest.len() {
+                let prev_idx = *chain.last().unwrap();
+                let next_idx = same_dest[pos + 1];
+                let a = &raw_links[prev_idx].link;
+                let b = &raw_links[next_idx].link;
+                let line_h = a.h.max(b.h).max(0.012);
+                let dy = b.y - a.y;
+                let is_next_line_wrap = dy >= line_h * 0.5 && dy <= line_h * 2.4 && b.x < a.x;
+                let prev_complete =
+                    extract_link_chapter_ref(&raw_links[prev_idx].label_text).is_some();
+                let next_complete =
+                    extract_link_chapter_ref(&raw_links[next_idx].label_text).is_some();
+                if is_next_line_wrap && !(prev_complete && next_complete) {
+                    chain.push(next_idx);
+                    visited[next_idx] = true;
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if chain.len() > 1 {
+                let parts: Vec<String> = chain
+                    .iter()
+                    .map(|&idx| raw_links[idx].label_text.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if parts.len() > 1 {
+                    let combined = parts.join(" ");
+                    for &idx in &chain {
+                        raw_links[idx].label_text = combined.clone();
+                        raw_links[idx].link.label = Some(combined.clone());
+                    }
+                }
+            }
+            pos += 1;
+        }
     }
 }
 
@@ -364,7 +489,7 @@ fn extract_link_chapter_ref(label: &str) -> Option<(u32, Option<String>)> {
     }
 
     let lower = trimmed.to_ascii_lowercase();
-    let section_keywords = ["section ", "sec. ", "sec ", "§", "§ "];
+    let section_keywords = ["sections ", "section ", "sec. ", "sec ", "§", "§ "];
     for kw in section_keywords {
         if let Some(rest) = lower.strip_prefix(kw) {
             let rest = rest.trim_start();
@@ -385,15 +510,22 @@ fn extract_link_chapter_ref(label: &str) -> Option<(u32, Option<String>)> {
     }
 
     let ref_keywords = [
+        "chapters ",
         "chapter ",
         "ch. ",
         "ch ",
+        "listings ",
         "listing ",
+        "figures ",
         "figure ",
+        "figs. ",
         "fig. ",
         "fig ",
+        "tables ",
         "table ",
+        "examples ",
         "example ",
+        "exercises ",
         "exercise ",
     ];
     for kw in ref_keywords {
@@ -537,6 +669,7 @@ mod tests {
                     page_index: dest,
                     target_y: Some(0.42),
                 },
+                label: Some(label.to_string()),
             },
             label_text: label.to_string(),
         }
@@ -545,6 +678,13 @@ mod tests {
     fn dest_of(link: &PdfPageLink) -> u32 {
         match link.target {
             PdfLinkTarget::InternalPage { page_index, .. } => page_index,
+            PdfLinkTarget::ExternalUri { .. } => panic!("expected internal link"),
+        }
+    }
+
+    fn target_y_of(link: &PdfPageLink) -> Option<f32> {
+        match link.target {
+            PdfLinkTarget::InternalPage { target_y, .. } => target_y,
             PdfLinkTarget::ExternalUri { .. } => panic!("expected internal link"),
         }
     }
@@ -618,6 +758,7 @@ mod tests {
                     target: PdfLinkTarget::ExternalUri {
                         uri: "https://example.com".into(),
                     },
+                    label: None,
                 },
                 label_text: "Chapter 1".into(),
             },
@@ -630,5 +771,65 @@ mod tests {
             PdfLinkTarget::ExternalUri { uri } => assert_eq!(uri, "https://example.com"),
             _ => panic!("external link must not be altered"),
         }
+    }
+
+    #[test]
+    fn preserves_target_y_on_chapter_rebase_and_merges_wrapped_links_and_plural_figures() {
+        let ctx = DocumentLinkContext::from_outline(&mk_outline(), 220);
+        // Wrapped link: "Section" at end of line 1 + "2.3," at start of line 2, sharing raw dest (7, 0.61)
+        let wrapped_a = RawExtractedLink {
+            link: PdfPageLink {
+                x: 0.80,
+                y: 0.30,
+                w: 0.10,
+                h: 0.02,
+                target: PdfLinkTarget::InternalPage {
+                    page_index: 7,
+                    target_y: Some(0.61),
+                },
+                label: Some("Section".into()),
+            },
+            label_text: "Section".into(),
+        };
+        let wrapped_b = RawExtractedLink {
+            link: PdfPageLink {
+                x: 0.10,
+                y: 0.325,
+                w: 0.08,
+                h: 0.02,
+                target: PdfLinkTarget::InternalPage {
+                    page_index: 7,
+                    target_y: Some(0.61),
+                },
+                label: Some("2.3,".into()),
+            },
+            label_text: "2.3,".into(),
+        };
+        let plural_fig = RawExtractedLink {
+            link: PdfPageLink {
+                x: 0.10,
+                y: 0.50,
+                w: 0.18,
+                h: 0.02,
+                target: PdfLinkTarget::InternalPage {
+                    page_index: 12,
+                    target_y: Some(0.601),
+                },
+                label: Some("Figures 1.4,".into()),
+            },
+            label_text: "Figures 1.4,".into(),
+        };
+
+        let out = ctx.repair_page_links(55, vec![wrapped_a, wrapped_b, plural_fig]);
+        assert!(ctx.is_corruption_detected());
+        // Both wrapped halves rebase to 43 + 7 = 50 and preserve target_y = 0.61
+        assert_eq!(dest_of(&out[0]), 50);
+        assert_eq!(dest_of(&out[1]), 50);
+        assert_eq!(target_y_of(&out[0]), Some(0.61));
+        assert_eq!(target_y_of(&out[1]), Some(0.61));
+        assert_eq!(out[0].label.as_deref(), Some("Section 2.3,"));
+        // Plural "Figures 1.4," rebases to 17 + 12 = 29 and preserves target_y = 0.601
+        assert_eq!(dest_of(&out[2]), 29);
+        assert_eq!(target_y_of(&out[2]), Some(0.601));
     }
 }

@@ -203,18 +203,6 @@ export function ProseReaderView({
 
   return (
     <div data-testid="prose-reader-view" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Reading Progress Bar */}
-      <div
-        data-testid="prose-progress-bar"
-        className="h-0.5 w-full shrink-0 bg-transparent"
-        aria-hidden="true"
-      >
-        <div
-          className="h-full bg-[var(--ov-log-info)] transition-[width] duration-100"
-          style={{ width: `${progressPct}%` }}
-        />
-      </div>
-
       {/* Ultra-minimal Typography Control Strip */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-chrome)] px-3 py-1.5 text-xs">
         <span className="ov-num text-[11px] text-[var(--ov-muted)]">
@@ -354,6 +342,19 @@ export function ProseReaderView({
             </nav>
           </aside>
         )}
+      </div>
+
+      {/* Bottom 2px Reading Progress Bar (physically separated from top tab strip) */}
+      <div
+        data-testid="prose-progress-bar"
+        className="h-[2px] w-full shrink-0 bg-[var(--ov-border-subtle)]/40"
+        title={`${progressPct}%`}
+        aria-hidden="true"
+      >
+        <div
+          className="h-full bg-[var(--ov-log-info)] transition-[width] duration-100"
+          style={{ width: `${progressPct}%` }}
+        />
       </div>
     </div>
   );

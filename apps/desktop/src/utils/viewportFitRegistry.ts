@@ -1,0 +1,64 @@
+export type ViewportFitAction = 'fit_width' | 'fit_page' | 'actual_size';
+
+export interface ViewportFitController {
+  fitWidth?: () => void;
+  fitPage?: () => void;
+  actualSize?: () => void;
+  getActiveMode?: () => ViewportFitAction | 'custom';
+}
+
+const controllers = new Map<number, ViewportFitController>();
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const fn of listeners) {
+    fn();
+  }
+}
+
+export function registerViewportFitController(
+  docId: number,
+  controller: ViewportFitController,
+): () => void {
+  controllers.set(docId, controller);
+  notify();
+  return () => {
+    if (controllers.get(docId) === controller) {
+      controllers.delete(docId);
+      notify();
+    }
+  };
+}
+
+export function getViewportFitController(docId: number | null): ViewportFitController | null {
+  if (docId === null) return null;
+  return controllers.get(docId) ?? null;
+}
+
+export function invokeViewportFitAction(
+  docId: number | null,
+  action: ViewportFitAction,
+): boolean {
+  const ctrl = getViewportFitController(docId);
+  if (!ctrl) return false;
+  if (action === 'fit_width' && ctrl.fitWidth) {
+    ctrl.fitWidth();
+    return true;
+  }
+  if (action === 'fit_page' && ctrl.fitPage) {
+    ctrl.fitPage();
+    return true;
+  }
+  if (action === 'actual_size' && ctrl.actualSize) {
+    ctrl.actualSize();
+    return true;
+  }
+  return false;
+}
+
+export function subscribeViewportFitRegistry(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}

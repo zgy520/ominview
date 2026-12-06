@@ -3,8 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { IconSidebar } from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
 import { buildOfficeMediaAssetUrl, engineClient } from '../services/engineClient';
-import { useAppStore, type OfficeTabViewState } from '../store/appStore';
+import {
+  useAppStore,
+  type MarkdownWidthMode,
+  type OfficeTabViewState,
+} from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type {
   AnchorCoordinate,
   DocOpenResponse,
@@ -562,6 +567,12 @@ function parsePersistedOfficeState(
     slideIndex: nonNegInt(raw.slideIndex, 0),
     outlineOpen: typeof raw.outlineOpen === 'boolean' ? raw.outlineOpen : true,
     paragraphIndex: nonNegInt(raw.paragraphIndex, 0),
+    docxWidthMode:
+      raw.docxWidthMode === 'standard' ||
+      raw.docxWidthMode === 'wide' ||
+      raw.docxWidthMode === 'full'
+        ? raw.docxWidthMode
+        : undefined,
   };
 }
 
@@ -589,6 +600,10 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   const [selectedRow, setSelectedRow] = useState<number>(saved?.selectedRow ?? initialAnchorRow);
   const [selectedCol, setSelectedCol] = useState<number>(saved?.selectedCol ?? initialAnchorCol);
   const [freezeHeader, setFreezeHeader] = useState<boolean>(saved?.freezeHeader ?? true);
+  const [docxWidthMode, setDocxWidthMode] = useState<MarkdownWidthMode>(() => {
+    if (saved?.docxWidthMode) return saved.docxWidthMode;
+    return useAppStore.getState().defaultFitMode === 'fit_width' ? 'full' : 'standard';
+  });
 
   const docxStageRef = useRef<HTMLDivElement | null>(null);
 
@@ -600,6 +615,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     slideIndex,
     outlineOpen,
     paragraphIndex,
+    docxWidthMode,
     info: null as OfficeDocumentInfo | null,
   });
   latestRef.current = {
@@ -610,6 +626,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     slideIndex,
     outlineOpen,
     paragraphIndex,
+    docxWidthMode,
     info,
   };
 
@@ -648,6 +665,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       slideIndex: s.slideIndex,
       outlineOpen: s.outlineOpen,
       paragraphIndex: s.paragraphIndex,
+      docxWidthMode: s.docxWidthMode,
     };
     store.setOfficeViewState(docId, viewSnapshot);
 
@@ -694,6 +712,22 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       void persistOfficeState();
     };
   }, [tab.doc_id, persistOfficeState]);
+
+  // Register unified Viewport Fit controller for DOCX only (spreadsheets stay horizontally scrollable)
+  useEffect(() => {
+    if (info?.kind !== 'docx') return;
+    return registerViewportFitController(tab.doc_id, {
+      fitWidth: () => setDocxWidthMode('full'),
+      fitPage: () => setDocxWidthMode('wide'),
+      actualSize: () => setDocxWidthMode('standard'),
+      getActiveMode: () =>
+        docxWidthMode === 'full'
+          ? 'fit_width'
+          : docxWidthMode === 'wide'
+            ? 'fit_page'
+            : 'actual_size',
+    });
+  }, [tab.doc_id, info?.kind, docxWidthMode]);
 
   // Debounced Office state save
   useEffect(() => {
@@ -804,6 +838,12 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   }
 
   if (info.kind === 'docx') {
+    const docxWidthClass =
+      docxWidthMode === 'full'
+        ? 'max-w-none'
+        : docxWidthMode === 'wide'
+          ? 'max-w-5xl'
+          : 'max-w-3xl';
     return (
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -842,7 +882,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
           <div ref={docxStageRef} className="min-h-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6">
             <article
               data-testid="docx-content-article"
-              className="ov-office-doc mx-auto max-w-3xl rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 text-sm shadow-sm"
+              className={`ov-office-doc mx-auto ${docxWidthClass} rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 text-sm shadow-sm`}
               dangerouslySetInnerHTML={{ __html: docxHtmlWithMedia }}
             />
           </div>
@@ -856,6 +896,18 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
           >
             <IconSidebar size={13} />
             <span>{t('office_viewer.outline_toggle')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="docx-width-btn"
+            onClick={() =>
+              setDocxWidthMode((m) =>
+                m === 'standard' ? 'wide' : m === 'wide' ? 'full' : 'standard',
+              )
+            }
+            className={`ov-btn-ghost ${docxWidthMode !== 'standard' ? 'ov-btn-ghost-active' : ''}`}
+          >
+            {t(`text_viewer.md_width_${docxWidthMode}`)}
           </button>
         </ViewerMenuControls>
 

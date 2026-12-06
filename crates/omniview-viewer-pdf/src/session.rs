@@ -98,6 +98,8 @@ pub struct PdfPageLink {
     pub w: f32,
     pub h: f32,
     pub target: PdfLinkTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

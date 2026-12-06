@@ -36,6 +36,10 @@ impl WindowsDesktopHost {
                 .map_err(|e| AppError::internal(format!("create app dir: {e}")))?;
         }
 
+        // One-time non-destructive migration from pre-release `com.omniview.app` identifier
+        // so existing SQLite bookmarks, recent files, preferences, and device.id are preserved.
+        migrate_legacy_data_dir(&base_local, &data_dir);
+
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(res_dir) = app.path().resource_dir() {
             candidates.push(res_dir);
@@ -227,5 +231,75 @@ impl TauriEventSink {
 impl EventSink for TauriEventSink {
     fn emit(&self, event: EngineEvent) {
         let _ = self.app.emit("omniview://engine-event", event);
+    }
+}
+
+/// Non-destructively copies existing data files from the legacy `com.omniview.app` directory
+/// into the new `com.omniview.desktop` data directory on first launch when the new data folder
+/// is still empty.
+fn migrate_legacy_data_dir(base_local: &std::path::Path, new_data_dir: &std::path::Path) {
+    let has_existing_data = fs::read_dir(new_data_dir)
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some();
+    if has_existing_data {
+        return;
+    }
+    let Some(parent) = base_local.parent() else {
+        return;
+    };
+    let legacy_data = parent.join("com.omniview.app").join("data");
+    if legacy_data == new_data_dir || !legacy_data.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&legacy_data) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if src.is_file() {
+            let dst = new_data_dir.join(entry.file_name());
+            if !dst.exists() {
+                let _ = fs::copy(&src, &dst);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_data_files_only_when_new_data_dir_is_empty() {
+        let root = std::env::temp_dir().join(format!("omniview_legacy_mig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let legacy_data = root.join("com.omniview.app").join("data");
+        let new_base = root.join("com.omniview.desktop");
+        let new_data = new_base.join("data");
+        fs::create_dir_all(&legacy_data).unwrap();
+        fs::create_dir_all(&new_data).unwrap();
+        fs::write(legacy_data.join("device.id"), "dev-legacy-1").unwrap();
+        fs::write(legacy_data.join("omniview.sqlite"), "sqlite-bytes").unwrap();
+
+        migrate_legacy_data_dir(&new_base, &new_data);
+        assert_eq!(
+            fs::read_to_string(new_data.join("device.id")).unwrap(),
+            "dev-legacy-1"
+        );
+        assert_eq!(
+            fs::read_to_string(new_data.join("omniview.sqlite")).unwrap(),
+            "sqlite-bytes"
+        );
+
+        // Second run must not overwrite newer data
+        fs::write(new_data.join("device.id"), "dev-new-2").unwrap();
+        migrate_legacy_data_dir(&new_base, &new_data);
+        assert_eq!(
+            fs::read_to_string(new_data.join("device.id")).unwrap(),
+            "dev-new-2"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

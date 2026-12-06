@@ -5,6 +5,41 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/locales/')) {
+            return 'locales';
+          }
+          if (!norm.includes('/node_modules/')) {
+            return undefined;
+          }
+          if (
+            norm.includes('/node_modules/react/') ||
+            norm.includes('/node_modules/react-dom/') ||
+            norm.includes('/node_modules/scheduler/') ||
+            norm.includes('/node_modules/zustand/')
+          ) {
+            return 'vendor-react';
+          }
+          if (
+            norm.includes('/node_modules/i18next') ||
+            norm.includes('/node_modules/react-i18next') ||
+            norm.includes('/node_modules/intl-messageformat') ||
+            norm.includes('/node_modules/@formatjs/')
+          ) {
+            return 'vendor-i18n';
+          }
+          if (norm.includes('/node_modules/@tauri-apps/')) {
+            return 'vendor-tauri';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

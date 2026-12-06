@@ -58,6 +58,7 @@ export interface PdfPageSurfaceProps {
     targetNormY: number | null,
     clientX: number,
     clientY: number,
+    linkLabel?: string | null,
   ) => void;
   onInternalLinkLeave?: () => void;
   onExternalLinkClick?: (uri: string) => void;
@@ -527,6 +528,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                       lk.target.target_y ?? null,
                       e.clientX,
                       e.clientY,
+                      lk.label ?? null,
                     );
                   }
                 }}
@@ -582,6 +584,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                     matched.link.target.target_y ?? null,
                     e.clientX,
                     e.clientY,
+                    matched.link.label ?? null,
                   );
                 } else {
                   onInternalLinkLeave?.();
@@ -656,6 +659,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                       overlappingLink.link.target.target_y ?? null,
                       e.clientX,
                       e.clientY,
+                      overlappingLink.link.label ?? sp.text,
                     );
                   }
                 }}

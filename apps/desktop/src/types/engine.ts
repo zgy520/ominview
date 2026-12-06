@@ -398,12 +398,21 @@ export type PdfLinkTarget =
   | { target_kind: 'internal_page'; page_index: number; target_y?: number | null }
   | { target_kind: 'external_uri'; uri: string };
 
+export interface GlobalHotkeyStatus {
+  shortcut: string;
+  enabled: boolean;
+  registered: boolean;
+  conflict: boolean;
+  supported: boolean;
+}
+
 export interface PdfPageLink {
   x: number;
   y: number;
   w: number;
   h: number;
   target: PdfLinkTarget;
+  label?: string | null;
 }
 
 export interface PdfPageAnnotation {

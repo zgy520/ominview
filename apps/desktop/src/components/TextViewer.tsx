@@ -33,6 +33,7 @@ import {
   type TextViewMode,
 } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type {
   AnchorCoordinate,
   DocBookmarkItem,
@@ -122,9 +123,10 @@ export function TextViewer({ tab }: TextViewerProps) {
   const [markdownHtml, setMarkdownHtml] = useState<string>('');
   const [mdTocOpen, setMdTocOpen] = useState<boolean>(savedView?.mdTocOpen ?? true);
   const [mdTocCount, setMdTocCount] = useState<number>(0);
-  const [mdWidthMode, setMdWidthMode] = useState<MarkdownWidthMode>(
-    savedView?.mdWidthMode ?? 'standard',
-  );
+  const [mdWidthMode, setMdWidthMode] = useState<MarkdownWidthMode>(() => {
+    if (savedView?.mdWidthMode) return savedView.mdWidthMode;
+    return useAppStore.getState().defaultFitMode === 'fit_width' ? 'full' : 'standard';
+  });
   const [mdReaderHitCount, setMdReaderHitCount] = useState<number>(0);
   const [mdReaderHitIdx, setMdReaderHitIdx] = useState<number>(0);
   const [csvHeaderLine, setCsvHeaderLine] = useState<string | null>(null);
@@ -874,6 +876,29 @@ export function TextViewer({ tab }: TextViewerProps) {
       void persistCurrentState();
     };
   }, [tab.doc_id, persistCurrentState]);
+
+  // Register unified system-level Viewport Fit actions according to active text view semantics
+  useEffect(() => {
+    if (viewMode === 'csv_table') return;
+    if (viewMode === 'markdown') {
+      return registerViewportFitController(tab.doc_id, {
+        fitWidth: () => setMdWidthMode('full'),
+        fitPage: () => setMdWidthMode('wide'),
+        actualSize: () => setMdWidthMode('standard'),
+        getActiveMode: () =>
+          mdWidthMode === 'full'
+            ? 'fit_width'
+            : mdWidthMode === 'wide'
+              ? 'fit_page'
+              : 'actual_size',
+      });
+    }
+    return registerViewportFitController(tab.doc_id, {
+      fitWidth: () => setWrap(true),
+      actualSize: () => setWrap(false),
+      getActiveMode: () => (wrap ? 'fit_width' : 'actual_size'),
+    });
+  }, [tab.doc_id, viewMode, mdWidthMode, wrap]);
 
   const flushPendingHitBatch = useCallback(() => {
     if (hitFlushTimerRef.current !== null) {

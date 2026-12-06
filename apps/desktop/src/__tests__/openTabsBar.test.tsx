@@ -77,10 +77,25 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     strip.scrollLeft = 100;
     fireEvent.scroll(strip);
 
-    // Both left & right scroll arrows and hover scroll indicator appear
+    // Both left & right scroll arrows and top-edge hover scroll indicator appear
     expect(screen.getByTestId('tab-scroll-left-btn')).toBeInTheDocument();
     expect(screen.getByTestId('tab-scroll-right-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('tab-scroll-indicator')).toBeInTheDocument();
+    const scrollIndicator = screen.getByTestId('tab-scroll-indicator');
+    expect(scrollIndicator).toBeInTheDocument();
+    expect(scrollIndicator.className).toContain('top-0');
+    expect(scrollIndicator.className).not.toContain('bottom-0');
+
+    // Active tab has clear active attributes and directory-aware tooltip
+    const activeTabEl = screen.getByTestId('open-tab-12');
+    const inactiveTabEl = screen.getByTestId('open-tab-1');
+    expect(activeTabEl).toHaveAttribute('data-active', 'true');
+    expect(activeTabEl.className).toContain('ov-tab-active');
+    expect(inactiveTabEl).toHaveAttribute('data-active', 'false');
+    expect(inactiveTabEl.className).not.toContain('ov-tab-active');
+    const activeTabBtn = activeTabEl.querySelector('button');
+    expect(activeTabBtn).toHaveAttribute('aria-current', 'page');
+    expect(activeTabBtn?.getAttribute('title')).toContain('document-12.toml');
+    expect(activeTabBtn?.getAttribute('title')).toMatch(/D:[\\/]repo[\\/]b/);
 
     // Vertical mouse wheel over tab bar scrolls horizontally
     fireEvent.wheel(strip, { deltaY: 120, deltaX: 0 });

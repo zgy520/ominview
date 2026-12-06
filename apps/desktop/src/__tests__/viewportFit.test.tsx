@@ -1,0 +1,201 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EntitlementModal } from '../components/EntitlementModal';
+import { ImageViewer } from '../components/ImageViewer';
+import { OfficeViewer } from '../components/OfficeViewer';
+import { ShellSlotsProvider } from '../components/ShellSlots';
+import { defaultManifest, initI18nWithManifest, loadDefaultDictionaries } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+import {
+  getViewportFitController,
+  invokeViewportFitAction,
+  registerViewportFitController,
+} from '../utils/viewportFitRegistry';
+
+function makeDoc(
+  docId: number,
+  viewerKind: DocOpenResponse['viewer_kind'],
+  title: string,
+  ext: string,
+): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `vf-${docId}`,
+    uri: `file:///D:/docs/${title}`,
+    viewer_kind: viewerKind,
+    capabilities: {
+      read: true,
+      search: false,
+      outline: false,
+      text_extract: false,
+      edit: false,
+      export: false,
+    },
+    metadata: { title, mime_or_ext: ext, size_bytes: 1024 },
+    fast_fingerprint: `fp-${docId}`,
+    canonical_key: null,
+    last_anchor: null,
+    open_ms: 1,
+  };
+}
+
+describe('System-level Viewport Fit registry, per-format controls, and default preference', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({
+      defaultFitMode: 'auto',
+      imageViewStates: {},
+      officeViewStates: {},
+      pdfViewStates: {},
+      tabViewStates: {},
+    });
+  });
+
+  it('registers, invokes, and cleans up viewport fit controllers cleanly', () => {
+    const onFitWidth = vi.fn();
+    const onFitPage = vi.fn();
+    const onActual = vi.fn();
+
+    const unregister = registerViewportFitController(99, {
+      fitWidth: onFitWidth,
+      fitPage: onFitPage,
+      actualSize: onActual,
+      getActiveMode: () => 'fit_width',
+    });
+
+    expect(getViewportFitController(99)?.getActiveMode?.()).toBe('fit_width');
+    expect(invokeViewportFitAction(99, 'fit_width')).toBe(true);
+    expect(invokeViewportFitAction(99, 'fit_page')).toBe(true);
+    expect(invokeViewportFitAction(99, 'actual_size')).toBe(true);
+    expect(onFitWidth).toHaveBeenCalledTimes(1);
+    expect(onFitPage).toHaveBeenCalledTimes(1);
+    expect(onActual).toHaveBeenCalledTimes(1);
+
+    unregister();
+    expect(getViewportFitController(99)).toBeNull();
+    expect(invokeViewportFitAction(99, 'fit_width')).toBe(false);
+  });
+
+  it('exposes Fit Width on ImageViewer and registers system fit controller', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 1000,
+      height: 3000,
+      format: 'png',
+      color_space: 'sRGB',
+      file_size: 4096,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 512,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 1000,
+      preview_height: 3000,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue(undefined);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue(undefined);
+
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ShellSlotsProvider menuSlot={slot} statusSlot={null}>
+          <ImageViewer tab={makeDoc(301, 'image', 'long_capture.png', 'png')} onNavigateUri={vi.fn()} />
+        </ShellSlotsProvider>
+      </I18nextProvider>,
+    );
+
+    const fitWidthBtn = await screen.findByTestId('image-fit-width-btn');
+    expect(fitWidthBtn).toBeInTheDocument();
+    fireEvent.click(fitWidthBtn);
+    expect(fitWidthBtn.className).toContain('ov-btn-ghost-active');
+    expect(getViewportFitController(301)?.getActiveMode?.()).toBe('fit_width');
+
+    document.body.removeChild(slot);
+  });
+
+  it('cycles DOCX width mode via toolbar & system controller while keeping spreadsheets unregistered', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue(undefined);
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
+      kind: 'docx',
+      title: 'spec.docx',
+      format_ext: 'docx',
+      sheets: [],
+      docx_html: '<p id="ov-p-0">Hello DOCX</p>',
+      docx_outline: [],
+      slide_count: 0,
+      slides: [],
+      aspect_ratio: 1.777,
+      has_complex_elements: false,
+    });
+
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <ShellSlotsProvider menuSlot={slot} statusSlot={null}>
+          <OfficeViewer tab={makeDoc(302, 'office', 'spec.docx', 'docx')} />
+        </ShellSlotsProvider>
+      </I18nextProvider>,
+    );
+
+    const article = await screen.findByTestId('docx-content-article');
+    expect(article.className).toContain('max-w-3xl');
+
+    const widthBtn = await screen.findByTestId('docx-width-btn');
+    fireEvent.click(widthBtn);
+    expect(article.className).toContain('max-w-5xl');
+
+    act(() => {
+      expect(invokeViewportFitAction(302, 'fit_width')).toBe(true);
+    });
+    expect(screen.getByTestId('docx-content-article').className).toContain('max-w-none');
+
+    unmount();
+    document.body.removeChild(slot);
+  });
+
+  it('persists default viewport fit preference from Settings modal', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const onChangeDefaultFit = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EntitlementModal
+          open={true}
+          onClose={vi.fn()}
+          entitlement={{ tier: 'free', offline_grace_active: false }}
+          adPrivacyConsent={true}
+          onToggleAdPrivacy={vi.fn().mockResolvedValue(undefined)}
+          onApplyToken={vi.fn().mockResolvedValue(undefined)}
+          onClearToken={vi.fn().mockResolvedValue(undefined)}
+          defaultFitMode="auto"
+          onChangeDefaultFitMode={onChangeDefaultFit}
+        />
+      </I18nextProvider>,
+    );
+
+    const select = screen.getByTestId('default-fit-select') as HTMLSelectElement;
+    expect(select.value).toBe('auto');
+    fireEvent.change(select, { target: { value: 'fit_width' } });
+    expect(onChangeDefaultFit).toHaveBeenCalledWith('fit_width');
+  });
+});

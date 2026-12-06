@@ -10,8 +10,14 @@ import {
 import { useTranslation } from 'react-i18next';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
 import { buildImageAssetUrl, engineClient } from '../services/engineClient';
-import { useAppStore, type ImageBgMode, type ImageTabViewState } from '../store/appStore';
+import {
+  useAppStore,
+  type ImageBgMode,
+  type ImageFitKind,
+  type ImageTabViewState,
+} from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type { DocOpenResponse, ImageDocumentInfo, ImageSiblingItem } from '../types/engine';
 
 const MIN_SCALE = 0.02;
@@ -52,6 +58,13 @@ function parsePersistedImageState(
     raw.bgMode === 'checker' || raw.bgMode === 'light' || raw.bgMode === 'dark'
       ? raw.bgMode
       : 'checker';
+  const parsedFitMode = typeof raw.fitMode === 'boolean' ? raw.fitMode : true;
+  const parsedFitKind: ImageFitKind =
+    raw.fitKind === 'window' || raw.fitKind === 'width' || raw.fitKind === 'custom'
+      ? raw.fitKind
+      : parsedFitMode
+        ? 'window'
+        : 'custom';
   return {
     scale: clampScale(num(raw.scale, 1)),
     tx: num(raw.tx, 450),
@@ -59,7 +72,8 @@ function parsePersistedImageState(
     rotation: num(raw.rotation, 0),
     bgMode,
     showInfo: typeof raw.showInfo === 'boolean' ? raw.showInfo : false,
-    fitMode: typeof raw.fitMode === 'boolean' ? raw.fitMode : true,
+    fitMode: parsedFitKind !== 'custom',
+    fitKind: parsedFitKind,
   };
 }
 
@@ -87,7 +101,15 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const [rotation, setRotation] = useState<number>(savedView?.rotation ?? 0);
   const [bgMode, setBgMode] = useState<ImageBgMode>(savedView?.bgMode ?? 'checker');
   const [showInfo, setShowInfo] = useState<boolean>(savedView?.showInfo ?? false);
-  const [fitMode, setFitMode] = useState<boolean>(savedView?.fitMode ?? true);
+  const initialFitKind: ImageFitKind = savedView?.fitKind
+    ? savedView.fitKind
+    : savedView
+      ? savedView.fitMode
+        ? 'window'
+        : 'custom'
+      : 'window';
+  const [fitKind, setFitKind] = useState<ImageFitKind>(initialFitKind);
+  const fitMode = fitKind !== 'custom';
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 900, h: 620 });
 
   const latestRef = useRef({
@@ -98,6 +120,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     bgMode,
     showInfo,
     fitMode,
+    fitKind,
     ready: info !== null,
   });
   latestRef.current = {
@@ -108,6 +131,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     bgMode,
     showInfo,
     fitMode,
+    fitKind,
     ready: info !== null,
   };
 
@@ -119,7 +143,13 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   }, []);
 
   const computeFitTransform = useCallback(
-    (docInfo: ImageDocumentInfo, rotDeg: number, stageW: number, stageH: number) => {
+    (
+      docInfo: ImageDocumentInfo,
+      rotDeg: number,
+      stageW: number,
+      stageH: number,
+      kind: 'window' | 'width' = 'window',
+    ) => {
       const normalized = ((rotDeg % 360) + 360) % 360;
       const rotatedSideways = normalized === 90 || normalized === 270;
       const effW = Math.max(1, rotatedSideways ? docInfo.height : docInfo.width);
@@ -127,6 +157,16 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       const pad = 28;
       const availW = Math.max(64, stageW - pad);
       const availH = Math.max(64, stageH - pad);
+      if (kind === 'width') {
+        const widthScale = clampScale(Math.min(availW / effW, 8));
+        const scaledH = effH * widthScale;
+        return {
+          scale: widthScale,
+          tx: stageW / 2,
+          // Tall screenshots align cleanly to top; shorter images stay centered
+          ty: scaledH > availH ? scaledH / 2 + pad / 2 : stageH / 2,
+        };
+      }
       const fitScale = clampScale(Math.min(availW / effW, availH / effH, 8));
       return {
         scale: fitScale,
@@ -150,6 +190,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       bgMode: s.bgMode,
       showInfo: s.showInfo,
       fitMode: s.fitMode,
+      fitKind: s.fitKind,
     };
     store.setImageViewState(docId, viewSnapshot);
     store.updateTabViewState(docId, viewSnapshot as unknown as Record<string, unknown>, s.scale);
@@ -219,11 +260,20 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       if (!curSaved) {
         const w = stageRef.current?.clientWidth || 900;
         const h = stageRef.current?.clientHeight || 620;
-        const fit = computeFitTransform(docInfo, 0, w, h);
-        setScale(fit.scale);
-        setTx(fit.tx);
-        setTy(fit.ty);
-        setFitMode(true);
+        const pref = useAppStore.getState().defaultFitMode;
+        if (pref === 'actual_size') {
+          setScale(1);
+          setTx(w / 2);
+          setTy(h / 2);
+          setFitKind('custom');
+        } else {
+          const targetKind: 'window' | 'width' = pref === 'fit_width' ? 'width' : 'window';
+          const fit = computeFitTransform(docInfo, 0, w, h, targetKind);
+          setScale(fit.scale);
+          setTx(fit.tx);
+          setTy(fit.ty);
+          setFitKind(targetKind);
+        }
       }
 
       const idx = sorted.findIndex((s) => s.uri === tab.uri);
@@ -241,14 +291,14 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     };
   }, [tab.doc_id, tab.uri, i18n.language, computeFitTransform]);
 
-  // Keep fit view centered on container resize
+  // Keep fit view aligned on container resize
   useEffect(() => {
-    if (!info || !fitMode) return;
-    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h);
+    if (!info || fitKind === 'custom') return;
+    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h, fitKind);
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
-  }, [info, fitMode, rotation, stageSize.w, stageSize.h, computeFitTransform]);
+  }, [info, fitKind, rotation, stageSize.w, stageSize.h, computeFitTransform]);
 
   const currentSiblingIndex = useMemo(
     () => siblings.findIndex((s) => s.uri === tab.uri),
@@ -279,7 +329,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       stopInertia();
       const nextScale = clampScale(nextScaleRaw);
       const ratio = nextScale / Math.max(MIN_SCALE, scale);
-      setFitMode(false);
+      setFitKind('custom');
       setTx((prevTx) => cx - (cx - prevTx) * ratio);
       setTy((prevTy) => cy - (cy - prevTy) * ratio);
       setScale(nextScale);
@@ -290,8 +340,18 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const applyFit = useCallback(() => {
     if (!info) return;
     stopInertia();
-    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h);
-    setFitMode(true);
+    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h, 'window');
+    setFitKind('window');
+    setScale(fit.scale);
+    setTx(fit.tx);
+    setTy(fit.ty);
+  }, [info, rotation, stageSize.w, stageSize.h, computeFitTransform, stopInertia]);
+
+  const applyFitWidth = useCallback(() => {
+    if (!info) return;
+    stopInertia();
+    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h, 'width');
+    setFitKind('width');
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
@@ -299,19 +359,29 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
 
   const applyActualSize = useCallback(() => {
     stopInertia();
-    setFitMode(false);
+    setFitKind('custom');
     setScale(1);
     setTx(stageSize.w / 2);
     setTy(stageSize.h / 2);
   }, [stageSize.w, stageSize.h, stopInertia]);
+
+  useEffect(() => {
+    return registerViewportFitController(tab.doc_id, {
+      fitWidth: applyFitWidth,
+      fitPage: applyFit,
+      actualSize: applyActualSize,
+      getActiveMode: () =>
+        fitKind === 'width' ? 'fit_width' : fitKind === 'window' ? 'fit_page' : 'custom',
+    });
+  }, [tab.doc_id, applyFitWidth, applyFit, applyActualSize, fitKind]);
 
   const rotateBy = useCallback(
     (deltaDeg: number) => {
       stopInertia();
       setRotation((r) => {
         const next = r + deltaDeg;
-        if (info && fitMode) {
-          const fit = computeFitTransform(info, next, stageSize.w, stageSize.h);
+        if (info && fitKind !== 'custom') {
+          const fit = computeFitTransform(info, next, stageSize.w, stageSize.h, fitKind);
           setScale(fit.scale);
           setTx(fit.tx);
           setTy(fit.ty);
@@ -319,7 +389,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
         return next;
       });
     },
-    [info, fitMode, stageSize.w, stageSize.h, computeFitTransform, stopInertia],
+    [info, fitKind, stageSize.w, stageSize.h, computeFitTransform, stopInertia],
   );
 
   // Keyboard shortcuts scoped to image viewer
@@ -398,7 +468,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     dragRef.current.lastY = e.clientY;
     dragRef.current.vx = dx;
     dragRef.current.vy = dy;
-    setFitMode(false);
+    setFitKind('custom');
     setTx((prev) => prev + dx);
     setTy((prev) => prev + dy);
   }
@@ -692,8 +762,16 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
         </button>
         <button
           type="button"
+          data-testid="image-fit-width-btn"
+          onClick={applyFitWidth}
+          className={`ov-btn-ghost ${fitKind === 'width' ? 'ov-btn-ghost-active' : ''}`}
+        >
+          {t('image_viewer.fit_width')}
+        </button>
+        <button
+          type="button"
           onClick={applyFit}
-          className={`ov-btn-ghost ${fitMode ? 'ov-btn-ghost-active' : ''}`}
+          className={`ov-btn-ghost ${fitKind === 'window' ? 'ov-btn-ghost-active' : ''}`}
         >
           {t('image_viewer.fit_window')}
         </button>

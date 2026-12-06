@@ -9,6 +9,7 @@ import type {
 } from '../types/engine';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
+export type DefaultViewportFitMode = 'auto' | 'fit_width' | 'fit_page' | 'actual_size';
 export type TextViewMode =
   | 'source'
   | 'markdown'
@@ -77,6 +78,8 @@ export interface TabViewState {
   mdWidthMode?: MarkdownWidthMode;
 }
 
+export type ImageFitKind = 'window' | 'width' | 'custom';
+
 export interface ImageTabViewState {
   scale: number;
   tx: number;
@@ -85,6 +88,7 @@ export interface ImageTabViewState {
   bgMode: ImageBgMode;
   showInfo: boolean;
   fitMode: boolean;
+  fitKind?: ImageFitKind;
 }
 
 export interface EpubTabViewState {
@@ -124,6 +128,7 @@ export interface OfficeTabViewState {
   slideIndex: number;
   outlineOpen: boolean;
   paragraphIndex: number;
+  docxWidthMode?: MarkdownWidthMode;
 }
 
 export interface AppState {
@@ -137,6 +142,7 @@ export interface AppState {
   recentFiles: RecentFileSummary[];
   theme: ThemeId;
   locale: string;
+  defaultFitMode: DefaultViewportFitMode;
   entitlement: EntitlementStatus;
   adConfig: AdSlotConfig;
   adDelayElapsed: boolean;
@@ -145,6 +151,7 @@ export interface AppState {
   snapshotTriggerSeq: number;
   setLocale: (locale: string) => void;
   setTheme: (theme: ThemeId) => void;
+  setDefaultFitMode: (mode: DefaultViewportFitMode) => void;
   setZenMode: (enabled: boolean) => void;
   requestSnapshot: () => void;
   setRecentFiles: (items: RecentFileSummary[]) => void;
@@ -181,6 +188,7 @@ export const useAppStore = create<AppState>((set) => ({
   recentFiles: [],
   theme: 'light',
   locale: 'en',
+  defaultFitMode: 'auto',
   entitlement: { tier: 'free', offline_grace_active: false },
   adConfig: { enabled: true, delay_ms: 1500, consent_required: false, payload_ready: true },
   adDelayElapsed: false,
@@ -195,6 +203,7 @@ export const useAppStore = create<AppState>((set) => ({
     }
     set({ theme });
   },
+  setDefaultFitMode: (defaultFitMode) => set({ defaultFitMode }),
   setZenMode: (zenMode) => set({ zenMode }),
   requestSnapshot: () => set((s) => ({ snapshotTriggerSeq: s.snapshotTriggerSeq + 1 })),
   setRecentFiles: (recentFiles) => set({ recentFiles }),

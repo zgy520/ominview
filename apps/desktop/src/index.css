@@ -264,31 +264,75 @@ body,
   color: var(--ov-danger);
 }
 
-/* Borderless Typora / Arc-style minimal tabs */
+/* Recessed track + elevated folder-tab strip (Chrome / VS Code hybrid) */
+.ov-tabbar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  height: 2.25rem;
+  flex-shrink: 0;
+  align-items: stretch;
+  gap: 0.125rem;
+  padding-inline: 0.375rem;
+  background-color: var(--ov-surface);
+  box-shadow: inset 0 -1px 0 var(--ov-border);
+}
+
 .ov-tab {
   position: relative;
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  height: 2.125rem;
-  max-width: 12.5rem;
+  height: calc(100% - 1px);
+  max-width: 13rem;
   flex-shrink: 0;
-  padding-inline: 0.6rem;
-  border-radius: 0;
-  border: none;
+  margin-block-end: 1px;
+  padding-inline: 0.625rem;
+  border-start-start-radius: 6px;
+  border-start-end-radius: 6px;
+  border-inline: 1px solid transparent;
+  border-block-start: 2px solid transparent;
   font-size: 0.75rem;
   color: var(--ov-muted);
-  transition: color 120ms ease, background-color 120ms ease;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
 }
 
-.ov-tab:hover {
+.ov-tab::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: -1px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 0.875rem;
+  background-color: var(--ov-border);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.ov-tab:last-child::after,
+.ov-tab:hover::after,
+.ov-tab-active::after,
+.ov-tab:has(+ .ov-tab:hover)::after,
+.ov-tab:has(+ .ov-tab-active)::after {
+  opacity: 0;
+}
+
+.ov-tab:hover:not(.ov-tab-active) {
   color: var(--ov-fg);
+  background-color: var(--ov-surface-hover);
 }
 
 .ov-tab-active {
+  z-index: 2;
+  height: 100%;
+  margin-block-end: 0;
+  background-color: var(--ov-bg);
   color: var(--ov-fg);
-  font-weight: 500;
-  box-shadow: inset 0 -1.5px 0 var(--ov-fg);
+  font-weight: 600;
+  border-inline-color: var(--ov-border);
+  border-block-start-color: var(--ov-log-info);
+  box-shadow: 0 -1px 4px rgba(15, 23, 42, 0.06);
 }
 
 /* Unified Row 2 Menu Bar (common items + contextual file controls) */
@@ -466,19 +510,19 @@ body,
 }
 
 .ov-tab-fade-start {
-  background: linear-gradient(to right, var(--ov-bg) 15%, transparent);
+  background: linear-gradient(to right, var(--ov-surface) 18%, transparent);
 }
 
 .ov-tab-fade-end {
-  background: linear-gradient(to left, var(--ov-bg) 15%, transparent);
+  background: linear-gradient(to left, var(--ov-surface) 18%, transparent);
 }
 
 [dir="rtl"] .ov-tab-fade-start {
-  background: linear-gradient(to left, var(--ov-bg) 15%, transparent);
+  background: linear-gradient(to left, var(--ov-surface) 18%, transparent);
 }
 
 [dir="rtl"] .ov-tab-fade-end {
-  background: linear-gradient(to right, var(--ov-bg) 15%, transparent);
+  background: linear-gradient(to right, var(--ov-surface) 18%, transparent);
 }
 
 .ov-text-mono {
@@ -731,6 +775,8 @@ body,
   .ov-searchbar,
   [data-testid="markdown-toc-panel"],
   [data-testid="md-progress-bar"],
+  [data-testid="pdf-progress-bar"],
+  [data-testid="prose-progress-bar"],
   .ov-md-code-header button {
     display: none !important;
   }

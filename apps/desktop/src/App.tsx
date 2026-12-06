@@ -3,6 +3,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -26,15 +27,29 @@ import {
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
 import { ShellSlotsProvider } from './components/ShellSlots';
-import { SnapshotStudioOverlay } from './components/SnapshotStudioOverlay';
 import type { SnapshotCapture } from './components/snapshotCanvas';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
-import { useAppStore, type ThemeId } from './store/appStore';
-import type { AppErrorPayload, DocOpenResponse, WorkspaceSessionState } from './types/engine';
+import {
+  useAppStore,
+  type DefaultViewportFitMode,
+  type ThemeId,
+} from './store/appStore';
+import type {
+  AppErrorPayload,
+  DocOpenResponse,
+  GlobalHotkeyStatus,
+  WorkspaceSessionState,
+} from './types/engine';
 import { formatResourceUriLocation } from './utils/resourceUri';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
+import {
+  getViewportFitController,
+  invokeViewportFitAction,
+  subscribeViewportFitRegistry,
+  type ViewportFitAction,
+} from './utils/viewportFitRegistry';
 
 const TextViewer = lazy(() =>
   import('./components/TextViewer').then((m) => ({ default: m.TextViewer })),
@@ -47,6 +62,11 @@ const EpubViewer = lazy(() =>
 );
 const PdfViewer = lazy(() =>
   import('./components/PdfViewer').then((m) => ({ default: m.PdfViewer })),
+);
+const SnapshotStudioOverlay = lazy(() =>
+  import('./components/SnapshotStudioOverlay').then((m) => ({
+    default: m.SnapshotStudioOverlay,
+  })),
 );
 const OfficeViewer = lazy(() =>
   import('./components/OfficeViewer').then((m) => ({ default: m.OfficeViewer })),
@@ -92,6 +112,7 @@ export function App() {
     recentFiles,
     theme,
     locale,
+    defaultFitMode,
     entitlement,
     adConfig,
     adDelayElapsed,
@@ -100,6 +121,7 @@ export function App() {
     snapshotTriggerSeq,
     setLocale,
     setTheme,
+    setDefaultFitMode,
     setZenMode,
     setRecentFiles,
     setEntitlement,
@@ -137,6 +159,8 @@ export function App() {
   const [draggingOver, setDraggingOver] = useState<boolean>(false);
   const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(true);
   const [snapshotCapture, setSnapshotCapture] = useState<SnapshotCapture | null>(null);
+  const [snapshotHotkey, setSnapshotHotkey] = useState<GlobalHotkeyStatus | null>(null);
+  const [fitRegistryVersion, setFitRegistryVersion] = useState<number>(0);
   const [shellToast, setShellToast] = useState<string | null>(null);
   const shellToastTimerRef = useRef<number | null>(null);
   const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
@@ -171,21 +195,42 @@ export function App() {
     let unlistenClose: (() => void) | undefined;
 
     async function bootstrap() {
-      const [recent, ent, adCfg, launchUri, savedTheme, savedLocale, savedConsent, savedSession] =
-        await Promise.all([
-          engineClient.docListRecent(12),
-          engineClient.entitlementStatus(),
-          engineClient.adSlotConfig(),
-          engineClient.takeLaunchFileUri(),
-          engineClient.prefsGet<ThemeId>('theme'),
-          engineClient.prefsGet<string>('locale'),
-          engineClient.prefsGet<boolean>('ad_privacy_consent'),
-          engineClient.prefsGet<WorkspaceSessionState>('workspace_session'),
-        ]);
+      const [
+        recent,
+        ent,
+        adCfg,
+        launchUri,
+        savedTheme,
+        savedLocale,
+        savedConsent,
+        savedSession,
+        hotkeyStatus,
+        savedDefaultFit,
+      ] = await Promise.all([
+        engineClient.docListRecent(12),
+        engineClient.entitlementStatus(),
+        engineClient.adSlotConfig(),
+        engineClient.takeLaunchFileUri(),
+        engineClient.prefsGet<ThemeId>('theme'),
+        engineClient.prefsGet<string>('locale'),
+        engineClient.prefsGet<boolean>('ad_privacy_consent'),
+        engineClient.prefsGet<WorkspaceSessionState>('workspace_session'),
+        engineClient.getSnapshotHotkeyStatus(),
+        engineClient.prefsGet<DefaultViewportFitMode>('default_fit_mode'),
+      ]);
       if (cancelled) return;
       setRecentFiles(recent);
       setEntitlement(ent);
       setAdConfig(adCfg);
+      setSnapshotHotkey(hotkeyStatus);
+      if (
+        savedDefaultFit === 'auto' ||
+        savedDefaultFit === 'fit_width' ||
+        savedDefaultFit === 'fit_page' ||
+        savedDefaultFit === 'actual_size'
+      ) {
+        setDefaultFitMode(savedDefaultFit);
+      }
       if (savedTheme && THEME_IDS.includes(savedTheme)) {
         setTheme(savedTheme);
       }
@@ -331,6 +376,37 @@ export function App() {
     [i18n, setLocale],
   );
 
+  useEffect(() => {
+    return subscribeViewportFitRegistry(() => {
+      setFitRegistryVersion((v) => v + 1);
+    });
+  }, []);
+
+  const handleDefaultFitChange = useCallback(
+    async (mode: DefaultViewportFitMode) => {
+      setDefaultFitMode(mode);
+      await engineClient.prefsSet('default_fit_mode', mode);
+    },
+    [setDefaultFitMode],
+  );
+
+  const handleViewportFitAction = useCallback(
+    (action: ViewportFitAction) => {
+      invokeViewportFitAction(activeDocId, action);
+      setViewMenuOpen(false);
+    },
+    [activeDocId],
+  );
+
+  const activeFitCtrl = useMemo(
+    () => {
+      void fitRegistryVersion;
+      return getViewportFitController(activeDocId);
+    },
+    [activeDocId, fitRegistryVersion],
+  );
+  const activeFitMode = activeFitCtrl?.getActiveMode?.() ?? 'custom';
+
   const handleThemeChange = useCallback(
     (nextTheme: ThemeId) => {
       setTheme(nextTheme);
@@ -470,9 +546,13 @@ export function App() {
     setTabMenuOpen(false);
     setPaletteOpen(false);
     setFileContextMenu(null);
-    // Allow any open shell or viewer popover to unmount and repaint before BitBlt capture
+    // Allow any open shell or viewer popover to unmount and repaint before capture
     await new Promise<void>((resolve) => window.setTimeout(resolve, 32));
     try {
+      // On native Windows desktop, launch the system-wide borderless monitor overlay
+      // so users can capture OmniView or any external window/desktop region seamlessly.
+      const launchedSystem = await engineClient.triggerSystemSnapshot();
+      if (launchedSystem) return;
       const captured = await engineClient.captureWindowSnapshot();
       if (captured) {
         setSnapshotCapture(captured);
@@ -851,6 +931,58 @@ export function App() {
                   data-testid="view-menu-popover"
                   className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col gap-3 rounded-xl p-3.5 text-xs"
                 >
+                  {activeFitCtrl && (
+                    <div className="border-b border-[var(--ov-border-subtle)] pb-2.5">
+                      <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
+                        {t('viewport_fit.section_title')}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {activeFitCtrl.fitWidth && (
+                          <button
+                            type="button"
+                            data-testid="view-menu-fit-width"
+                            onClick={() => handleViewportFitAction('fit_width')}
+                            className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
+                              activeFitMode === 'fit_width'
+                                ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                                : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                            }`}
+                          >
+                            {t('viewport_fit.fit_width')}
+                          </button>
+                        )}
+                        {activeFitCtrl.fitPage && (
+                          <button
+                            type="button"
+                            data-testid="view-menu-fit-page"
+                            onClick={() => handleViewportFitAction('fit_page')}
+                            className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
+                              activeFitMode === 'fit_page'
+                                ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                                : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                            }`}
+                          >
+                            {t('viewport_fit.fit_page')}
+                          </button>
+                        )}
+                        {activeFitCtrl.actualSize && (
+                          <button
+                            type="button"
+                            data-testid="view-menu-actual-size"
+                            onClick={() => handleViewportFitAction('actual_size')}
+                            className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
+                              activeFitMode === 'actual_size'
+                                ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                                : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                            }`}
+                          >
+                            {t('viewport_fit.actual_size')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
                       {t('app_shell.settings_theme')}
@@ -1260,15 +1392,25 @@ export function App() {
         onChangeLocale={(loc) => void handleLocaleChange(loc)}
         onOpenEntitlement={() => setEntitlementOpen(true)}
         onCaptureSnapshot={() => void triggerWindowSnapshot()}
+        fitCapabilities={{
+          fitWidth: Boolean(activeFitCtrl?.fitWidth),
+          fitPage: Boolean(activeFitCtrl?.fitPage),
+          actualSize: Boolean(activeFitCtrl?.actualSize),
+        }}
+        onViewportFit={handleViewportFitAction}
       />
 
-      <SnapshotStudioOverlay
-        capture={snapshotCapture}
-        onClose={() => setSnapshotCapture(null)}
-        onCopied={() => showShellToast(t('snapshot.toast_copied'))}
-        onSaved={() => showShellToast(t('snapshot.toast_saved'))}
-        onError={() => showShellToast(t('snapshot.capture_failed'))}
-      />
+      {snapshotCapture && (
+        <Suspense fallback={null}>
+          <SnapshotStudioOverlay
+            capture={snapshotCapture}
+            onClose={() => setSnapshotCapture(null)}
+            onCopied={() => showShellToast(t('snapshot.toast_copied'))}
+            onSaved={() => showShellToast(t('snapshot.toast_saved'))}
+            onError={() => showShellToast(t('snapshot.capture_failed'))}
+          />
+        </Suspense>
+      )}
 
       {shellToast && (
         <div
@@ -1299,6 +1441,13 @@ export function App() {
           const next = await engineClient.entitlementClearToken();
           setEntitlement(next);
         }}
+        snapshotHotkey={snapshotHotkey}
+        onChangeSnapshotHotkey={async (shortcut) => {
+          const next = await engineClient.setSnapshotHotkey(shortcut);
+          setSnapshotHotkey(next);
+        }}
+        defaultFitMode={defaultFitMode}
+        onChangeDefaultFitMode={handleDefaultFitChange}
       />
 
       {fileContextMenu && (

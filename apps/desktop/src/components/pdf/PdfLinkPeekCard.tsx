@@ -1,3 +1,4 @@
+import { useEffect, useState, type WheelEvent as ReactWheelEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl } from '../../services/engineClient';
 import type { PdfPaperToneMode, ThemeId } from '../../store/appStore';
@@ -10,6 +11,41 @@ export interface PdfLinkPeekState {
   targetY: number | null;
   clientX: number;
   clientY: number;
+  linkLabel?: string | null;
+}
+
+const FIGURE_LINK_RE =
+  /\b(?:fig(?:ure)?s?\.?|diagram|chart|graph|illustration|image|photo|plate)\b|图\s*\d|插图|示意图|图表/i;
+
+export function isFigureLinkLabel(label?: string | null): boolean {
+  if (!label) return false;
+  return FIGURE_LINK_RE.test(label);
+}
+
+/**
+ * Computes a normalized vertical crop window for the cross-reference peek card.
+ * Figure/diagram references typically anchor near a bottom caption, so we bias the window
+ * upward and expand vertical span to frame the full figure + caption instead of slicing it off.
+ */
+export function computePdfPeekCrop(
+  targetY: number | null,
+  linkLabel?: string | null,
+  panDelta = 0,
+): PdfRenderCrop {
+  const isFigure = isFigureLinkLabel(linkLabel);
+  const cropHeight = isFigure ? 0.72 : 0.52;
+  const clampedTargetY =
+    typeof targetY === 'number' && Number.isFinite(targetY)
+      ? Math.max(0, Math.min(1, targetY))
+      : null;
+  const baseY =
+    clampedTargetY === null
+      ? 0
+      : isFigure
+        ? clampedTargetY - cropHeight * 0.78
+        : clampedTargetY - 0.14;
+  const cropY = Math.max(0, Math.min(1 - cropHeight, baseY + panDelta));
+  return { x: 0, y: cropY, w: 1, h: cropHeight };
 }
 
 interface PdfLinkPeekCardProps {
@@ -27,7 +63,8 @@ interface PdfLinkPeekCardProps {
 
 /**
  * Sioyek-style cross-reference hover preview card (Peek / Portal).
- * Renders a crisp cropped viewport slice centered on the internal link destination
+ * Renders a crisp cropped viewport slice framed around the internal link destination
+ * (with upward figure-aware framing, wheel panning, and one-click full-page toggle)
  * so readers can inspect figures, tables, equations, or citations without losing place.
  */
 export function PdfLinkPeekCard({
@@ -43,28 +80,49 @@ export function PdfLinkPeekCard({
   onOpenSplit,
 }: PdfLinkPeekCardProps) {
   const { t, i18n } = useTranslation('common');
+  const [fullPage, setFullPage] = useState(false);
+  const [panDelta, setPanDelta] = useState(0);
+
+  const peekTargetPage = peek?.targetPage ?? null;
+  const peekTargetY = peek?.targetY ?? null;
+  const peekLabel = peek?.linkLabel ?? null;
+
+  useEffect(() => {
+    setFullPage(false);
+    setPanDelta(0);
+  }, [peekTargetPage, peekTargetY, peekLabel]);
+
   if (!peek) return null;
 
-  const cropHeight = 0.48;
-  const targetY =
-    typeof peek.targetY === 'number' && Number.isFinite(peek.targetY)
-      ? Math.max(0, Math.min(1, peek.targetY))
-      : 0;
-  const cropY = Math.max(0, Math.min(1 - cropHeight, targetY - 0.14));
-  const rawCrop: PdfRenderCrop = { x: 0, y: cropY, w: 1, h: cropHeight };
-  const crop: PdfRenderCrop =
-    rotation === 0 ? rawCrop : transformRectForRotation(rawCrop, rotation);
+  const rawCrop = fullPage
+    ? undefined
+    : computePdfPeekCrop(peek.targetY, peek.linkLabel, panDelta);
+  const crop: PdfRenderCrop | undefined =
+    rawCrop && rotation !== 0 ? transformRectForRotation(rawCrop, rotation) : rawCrop;
   const imgSrc = buildPdfPageAssetUrl(docId, peek.targetPage, 1.5, 0, {
     rotation,
     crop,
     priority: 'high',
   });
 
+  const handleViewportWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (fullPage || e.deltaY === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = e.deltaY > 0 ? 0.08 : -0.08;
+    const baseCrop = computePdfPeekCrop(peek.targetY, peek.linkLabel, 0);
+    const maxCropY = 1 - baseCrop.h;
+    setPanDelta((prev) => {
+      const nextY = Math.max(0, Math.min(maxCropY, baseCrop.y + prev + step));
+      return nextY - baseCrop.y;
+    });
+  };
+
   const paperVisual = resolvePdfPaperVisual(paperTone, theme);
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const cardW = 360;
-  const cardH = 260;
+  const cardW = Math.min(420, Math.max(280, vw - 24));
+  const cardH = Math.min(316, Math.max(220, vh - 24));
   const leftPx = Math.max(12, Math.min(vw - cardW - 12, peek.clientX + 14));
   const topPx =
     peek.clientY + cardH + 20 > vh
@@ -94,6 +152,14 @@ export function PdfLinkPeekCard({
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
+            data-testid="pdf-peek-mode-toggle"
+            onClick={() => setFullPage((v) => !v)}
+            className="ov-btn-ghost px-1.5 py-0.5 text-[10px]"
+          >
+            {fullPage ? t('pdf_viewer.peek_focus') : t('pdf_viewer.peek_full_page')}
+          </button>
+          <button
+            type="button"
             data-testid="pdf-peek-jump"
             onClick={() => onJump(peek.targetPage, peek.targetY)}
             className="ov-btn-ghost px-1.5 py-0.5 text-[10px]"
@@ -111,6 +177,7 @@ export function PdfLinkPeekCard({
         </div>
       </div>
       <div
+        onWheel={handleViewportWheel}
         style={{
           height: `${cardH - 36}px`,
           backgroundColor: paperVisual.backgroundColor,
@@ -126,7 +193,7 @@ export function PdfLinkPeekCard({
             filter: paperVisual.imageFilter,
             mixBlendMode: paperVisual.mixBlendMode,
           }}
-          className="block h-full w-full select-none object-contain object-top"
+          className="block h-full w-full select-none object-contain object-center"
         />
       </div>
     </div>

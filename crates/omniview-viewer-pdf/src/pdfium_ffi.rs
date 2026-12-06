@@ -1083,8 +1083,20 @@ impl PdfiumDoc {
                     let w = raw_w.clamp(0.005, (1.0 - x).max(0.0));
                     let h = raw_h.clamp(0.005, (1.0 - y).max(0.0));
 
+                    let trimmed_label = label_text.trim();
                     links.push(RawExtractedLink {
-                        link: PdfPageLink { x, y, w, h, target },
+                        link: PdfPageLink {
+                            x,
+                            y,
+                            w,
+                            h,
+                            target,
+                            label: if trimmed_label.is_empty() {
+                                None
+                            } else {
+                                Some(trimmed_label.to_string())
+                            },
+                        },
                         label_text,
                     });
                 }

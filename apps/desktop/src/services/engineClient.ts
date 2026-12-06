@@ -11,6 +11,7 @@ import type {
   EpubChapterContent,
   EpubResolvedLocation,
   FilterCombineMode,
+  GlobalHotkeyStatus,
   ImageDocumentInfo,
   ImageSiblingItem,
   OfficeDocumentInfo,
@@ -57,6 +58,23 @@ export function nextEngineRequestId(): number {
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function decodeRgbaBinaryPayload(
+  raw: ArrayBuffer | number[],
+): { width: number; height: number; rgba: Uint8ClampedArray } | null {
+  const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw);
+  if (bytes.byteLength < 8) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(0, true);
+  const height = view.getUint32(4, true);
+  const expected = width * height * 4;
+  if (width === 0 || height === 0 || bytes.byteLength < 8 + expected) return null;
+  return {
+    width,
+    height,
+    rgba: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 8, expected),
+  };
 }
 
 function isWindowsWebViewOrigin(): boolean {
@@ -786,18 +804,60 @@ export const engineClient = {
   async captureWindowSnapshot(): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
     if (!isTauriRuntime()) return null;
     const raw = await invoke<ArrayBuffer | number[]>('capture_window_snapshot');
-    const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw);
-    if (bytes.byteLength < 8) return null;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const width = view.getUint32(0, true);
-    const height = view.getUint32(4, true);
-    const expected = width * height * 4;
-    if (width === 0 || height === 0 || bytes.byteLength < 8 + expected) return null;
-    return {
-      width,
-      height,
-      rgba: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + 8, expected),
-    };
+    return decodeRgbaBinaryPayload(raw);
+  },
+
+  async triggerSystemSnapshot(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    await invoke('trigger_system_snapshot');
+    return true;
+  },
+
+  async takePendingScreenSnapshot(): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
+    if (!isTauriRuntime()) return null;
+    const raw = await invoke<ArrayBuffer | number[]>('take_pending_screen_snapshot');
+    return decodeRgbaBinaryPayload(raw);
+  },
+
+  async closeSnapshotOverlay(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('close_snapshot_overlay');
+  },
+
+  async onScreenSnapshotReady(handler: (seq: number) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<number>('omniview://screen-snapshot-ready', (event) => {
+      handler(event.payload);
+    });
+  },
+
+  async getSnapshotHotkeyStatus(): Promise<GlobalHotkeyStatus> {
+    if (!isTauriRuntime()) {
+      return {
+        shortcut: 'Ctrl+Shift+A',
+        enabled: true,
+        registered: false,
+        conflict: false,
+        supported: false,
+      };
+    }
+    return invoke<GlobalHotkeyStatus>('snapshot_hotkey_status');
+  },
+
+  async setSnapshotHotkey(shortcut: string): Promise<GlobalHotkeyStatus> {
+    if (!isTauriRuntime()) {
+      const enabled = shortcut !== '' && shortcut.toLowerCase() !== 'off';
+      return {
+        shortcut: enabled ? shortcut : '',
+        enabled,
+        registered: false,
+        conflict: false,
+        supported: false,
+      };
+    }
+    return invoke<GlobalHotkeyStatus>('snapshot_set_hotkey', { shortcut });
   },
 
   async copySnapshotToClipboard(
