@@ -1,0 +1,173 @@
+# OmniView
+
+<p align="center">
+  <strong>Ultra-small (~7 MB), blazing-fast, smooth universal file viewer built with headless Rust + Tauri v2.</strong><br/>
+  极小、极快、丝滑的开源多格式本地文档查看器（Windows 10/11 x64 优先，面向全平台演进）。
+</p>
+
+<p align="center">
+  <a href="https://github.com/zgy520/ominview/releases/latest">
+    <img src="https://img.shields.io/github/v/release/zgy520/ominview?style=flat-square&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/zgy520/ominview/releases">
+    <img src="https://img.shields.io/badge/Windows%20Installer-~7.1%20MB-2563eb?style=flat-square" alt="Installer Size" />
+  </a>
+  <img src="https://img.shields.io/badge/Core-Rust%202021-orange?style=flat-square" alt="Rust" />
+  <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-06b6d4?style=flat-square" alt="Tauri v2" />
+  <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
+</p>
+
+---
+
+## ✨ Highlights / 核心亮点
+
+- **Tiny Footprint & Instant Startup**：复用 Windows 系统 WebView2，内置轻量 `pdfium.dll` 的完整安装包仅 **~7.1 MB**，冷启动毫秒级可交互，空载内存低。
+- **All-in-One Read-Only Viewing**：开箱即用支持 **PDF、EPUB、Office (DOCX / XLSX / PPTX)、图片、Markdown、代码与 100 MB+ 大文本/日志**，无需安装 LibreOffice 或重型运行时。
+- **System-Wide Snapshot & Annotation (`Ctrl+Shift+A`)**：软件运行期间（含后台或最小化）随时按全局快捷键冻结当前屏幕，截取任意其他软件或桌面区域，支持框选微调、智能贴边、矩形/箭头/画笔/荧光笔/马赛克/文字标注、撤销重做、一键写入系统剪贴板与保存 PNG。
+- **Unified System-Level Viewport Fit**：在顶部 `视图` 菜单与 `Ctrl+K` 命令面板提供统一适应能力，按格式语义自动匹配最优方式（PDF 适宽/适页、图片适宽/适窗、Markdown/DOCX 版心宽度、代码/日志自动折行），并支持在设置中配置全局默认适应模式。
+- **Modern Reading Experience**：高辨识度文件夹式多标签栏、4 套护眼主题（亮色 / 纸张 / 护眼 / 暗色）、跨引用悬浮预览、分屏对照、专注演示模式、本地 SQLite 持久化书签与会话恢复。
+- **Data-Driven 7-Language i18n**：内置 `简体中文`、`繁體中文`、`English`、`日本語`、`한국어`、`Deutsch`、`Français`，零硬编码文案，新增语种只需增配 `locales/` 词典与 `locales/manifest.json`。
+- **Privacy First**：本地优先、零遥测、不上传用户文档；EPUB/Office HTML 经 `ammonia` 清洗并配严格 CSP。
+
+---
+
+## 📂 Supported Formats / 支持格式
+
+| Category | Formats | Capabilities |
+| :--- | :--- | :--- |
+| **PDF** | `.pdf` | 内置 PDFium 零配置阅读；目录树、缩略图、书签、注释列表、附件导出、流式全文搜索、跨引用图片/章节悬浮预览（支持滚轮平移与整页切换）、分屏对照、演讲模式、原生打印、自动裁白边与护眼纸张色调 |
+| **Text / Code / Logs** | `.txt`, `.md`, `.log`, `.json`, `.xml`, `.csv`, `.tsv`, `.yaml`, `.toml`, 常见代码文件 | 分块随机读与虚拟滚动（流畅打开 100 MB+ 日志）；`chardetng` + `encoding_rs` 自动编码探测；Markdown 渲染与 TOC；JSON/XML 树视图；CSV 表格过滤；日志时间直方图、多色关键词高亮、堆栈折叠与书签摘录 |
+| **Image** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico`, `.tiff`, `.svg` | 丝滑平移缩放与惯性拖动、适应宽度/适应窗口/1:1 原尺寸、旋转、背景切换（透明网格/亮/暗）、同目录图片预取切换、EXIF 信息展示 |
+| **E-Book** | `.epub` | `zip` + `roxmltree` + `ammonia` 安全渲染；滚动/单页/双页排版、CJK 竖排支持、目录跳转与字体/字号/行距调节 |
+| **Office** | `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx` | 轻量只读解析：DOCX 语义排版 + 大纲 + 版心宽切换；XLSX/ODS 虚拟表格（冻首行、多 Sheet 切换、单元格复制）；PPTX 幻灯片大纲浏览 |
+
+---
+
+## 🚀 Download & Install / 下载安装
+
+前往 [GitHub Releases](https://github.com/zgy520/ominview/releases/latest) 下载最新的 Windows x64 安装包：
+
+- **`OmniView_0.1.0_x64-setup.exe`**（Windows 10/11 x64，复用系统内置 Microsoft Edge WebView2）
+
+安装后可直接双击或右键关联打开 PDF、EPUB、Office、图片及文本文件，也可直接拖拽文件到窗口中打开。
+
+---
+
+## ⌨️ Keyboard Shortcuts / 常用快捷键
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Shift+A` | **系统级全局截图与标注**（软件后台/最小化亦可触发，可在设置中切换 `Alt+A` / `Ctrl+Alt+A` / `F1` 等） |
+| `Ctrl+O` | 打开本地文件（支持多选） |
+| `Ctrl+K` | 打开命令面板（切标签、切主题/语言、系统级适应视图等） |
+| `Ctrl+F` | 文档内搜索 / 过滤 |
+| `Ctrl+W` / `Ctrl+Tab` / `Ctrl+1..9` | 关闭当前标签 / 切换标签 |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | 放大 / 缩小 / 恢复 100% 实际大小 |
+| `F11` / `F5` | 专注无干扰模式 / PDF 演示模式 |
+| `Esc` | 退出弹窗、搜索栏或截图遮罩 |
+
+---
+
+## 🏗️ Architecture / 架构概览
+
+OmniView 遵循 **「无头 Rust 核心 + 极薄平台外壳」** 架构，所有核心引擎与格式查看器零 UI/框架依赖，面向未来跨平台（macOS / Linux / 移动端）平滑演进：
+
+```text
+OmniView/
+├── apps/
+│   └── desktop/                     # Tauri v2 + React 19 + TypeScript + Tailwind CSS v4
+│       ├── src/                     # 多标签壳、各格式前端视图、i18n 与状态管理
+│       └── src-tauri/               # 极薄桌面适配层（自定义协议、Win32 打印/全局热键/截屏）
+├── crates/
+│   ├── omniview-core/               # 核心 Trait、ResourceUri、AnchorCoordinate、AppError
+│   ├── omniview-engine/             # 无头业务编排门面
+│   ├── omniview-vfs/                # 统一 URI 路由与 VFS 适配边界
+│   ├── omniview-storage/            # SQLite (WAL) 持久化、迁移器与同步演进底座
+│   ├── omniview-plugin-host/        # 插件清单校验与 SHA-256 验签框架
+│   ├── omniview-entitlement/        # Ed25519 离线权益凭证状态机
+│   └── omniview-viewer-{text,image,pdf,epub,office}/  # 相互独立的格式垂直切片
+├── locales/                         # 数据驱动 7 语种词典包与 manifest.json
+├── scripts/                         # 构建辅助脚本（含校验版 PDFium 下载脚本）
+├── tests/                           # Python 测试样本生成器与架构/性能门禁脚本
+└── docs/                            # 架构契约 (architecture.md) 与 Phase 1 设计基线
+```
+
+更多权威接口与演进设计见 [`docs/architecture.md`](docs/architecture.md) 与 [`docs/phase1-design.md`](docs/phase1-design.md)。
+
+---
+
+## 🛠️ Build from Source / 从源码构建
+
+### Prerequisites / 环境要求
+
+- **OS**：Windows 10/11 (x64)
+- **Rust**：Stable toolchain (Edition 2021+)
+- **Node.js**：20+ 与 **pnpm**
+- **Python 3**：用于下载校验 `pdfium.dll` 及生成测试样本（不打包进发布产物）
+
+### Setup & Development / 本地开发
+
+```powershell
+# 1. 克隆仓库
+git clone https://github.com/zgy520/ominview.git
+cd ominview
+
+# 2. 获取校验版 Windows x64 pdfium.dll（内置进桌面资源目录）
+python scripts/fetch_pdfium.py
+
+# 3. 安装前端依赖
+pnpm --dir apps/desktop install
+
+# 4. 启动桌面开发模式
+pnpm --dir apps/desktop tauri dev
+```
+
+### Production Build / 构建安装包
+
+```powershell
+pnpm --dir apps/desktop tauri build
+```
+
+构建完成后安装包输出至：`target/release/bundle/nsis/OmniView_<version>_x64-setup.exe`。
+
+### Testing & Verification / 测试与合规检查
+
+```powershell
+# 生成轻量测试样本
+python tests/generators/generate_all.py --out tests/.generated --profile smoke
+
+# Rust 格式、静态检查与全量测试
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 前端类型检查、单元测试与架构/i18n 门禁检查
+pnpm --dir apps/desktop typecheck
+pnpm --dir apps/desktop test
+python tests/scripts/check_architecture.py
+```
+
+---
+
+## 🗺️ Roadmap / 演进路线
+
+- [x] **Phase 0 & Phase 1 (MVP · Current)**：极速只读多格式查看器（PDF / EPUB / Office / 图片 / 文本日志）、多标签与护眼主题、系统级全局截图与标注、系统级视图适应、7 语种 i18n。
+- [ ] **Phase 2**：精选轻量编辑（Markdown/文本实时编辑、PDF 批注/签名/合并拆分、图片裁剪与编辑写回）。
+- [ ] **Phase 3**：跨格式标签与统一锚点笔记、本地格式转换、SQLite FTS5 秒级全文检索、局域网直连与 BYOS（WebDAV/S3）同步。
+- [ ] **Phase 4**：本地/混合 AI 知识库（`sqlite-vec` + `FTS5` 混合检索、RAG 原文溯源高亮）与多端协同。
+
+---
+
+## 🤝 Contributing / 参与贡献
+
+欢迎提交 Issue 与 Pull Request！
+
+- **新增语言支持**：只需在 `locales/<bcp47>/common.json` 添加词典并在 `locales/manifest.json` 注册，运行 `pnpm --dir apps/desktop test` 与 `python tests/scripts/check_architecture.py` 校验 Key 完整性即可，无需修改任何业务代码。
+- **提交代码前**：请确保上述 Rust 与前端测试、Clippy 和架构检查全部通过。
+
+---
+
+## 📄 License / 开源协议
+
+- 本项目源码采用 **[MIT License](LICENSE)** 开源。
+- 随 Windows 安装包分发的 `pdfium.dll` 来自 [PDFium](https://pdfium.googlesource.com/pdfium/) / [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)，遵循 BSD-3-Clause / Apache-2.0 协议。
