@@ -22,6 +22,21 @@
 
 ---
 
+## 📸 Screenshots / 界面预览
+
+| PDF Reading & Multi-Tab Workspace | System-Wide Snapshot & Mosaic Annotation (`Ctrl+Shift+A`) |
+| :---: | :---: |
+| ![PDF Reading & Multi-Tab Workspace](docs/assets/preview-pdf.png) | ![System-Wide Snapshot & Annotation](docs/assets/preview-snapshot.png) |
+
+<details>
+<summary>Home Workspace & Recent Files / 极简首页与最近打开</summary>
+
+![Home Workspace](docs/assets/preview-home.png)
+
+</details>
+
+---
+
 ## ✨ Highlights / 核心亮点
 
 - **Tiny Footprint & Instant Startup**：复用 Windows 系统 WebView2，内置轻量 `pdfium.dll` 的完整安装包仅 **~7.1 MB**，冷启动毫秒级可交互，空载内存低。
