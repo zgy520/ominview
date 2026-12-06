@@ -1,0 +1,66 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OmniView",
+  "version": "0.1.0",
+  "identifier": "com.omniview.app",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "OmniView",
+        "width": 1180,
+        "height": 780,
+        "minWidth": 760,
+        "minHeight": 520,
+        "resizable": true,
+        "decorations": false,
+        "shadow": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; img-src 'self' data: blob: omniview-asset: http://omniview-asset.localhost https://omniview-asset.localhost omniview-epub: http://omniview-epub.localhost https://omniview-epub.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none';"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "resources": ["resources/pdfium.dll"],
+    "fileAssociations": [
+      {
+        "ext": ["pdf"],
+        "name": "PDF Document",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["epub"],
+        "name": "EPUB E-Book",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["docx", "xlsx", "xls", "ods", "pptx"],
+        "name": "Office Document",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff", "svg"],
+        "name": "Image File",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["txt", "log", "md", "markdown", "json", "csv", "tsv"],
+        "name": "Text Document",
+        "role": "Viewer"
+      }
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ]
+  }
+}

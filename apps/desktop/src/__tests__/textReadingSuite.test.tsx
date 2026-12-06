@@ -1,0 +1,286 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CsvTableView } from '../components/CsvTableView';
+import { TextViewer } from '../components/TextViewer';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+import { extractCodeOutline } from '../utils/codeOutline';
+import { detectConfigFormat, parseConfigDocument } from '../utils/configParser';
+import { parseProseDocument } from '../utils/proseChapters';
+import { parseXmlDocument } from '../utils/xmlParser';
+
+function makeTab(docId: number, title: string, ext: string, sizeBytes = 512): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `suite-${docId}`,
+    uri: `file:///D:/samples/${title}`,
+    viewer_kind: 'text',
+    capabilities: {
+      read: true,
+      search: true,
+      outline: false,
+      text_extract: true,
+      edit: false,
+      export: false,
+    },
+    metadata: {
+      title,
+      mime_or_ext: ext,
+      size_bytes: sizeBytes,
+    },
+    last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
+    fast_fingerprint: `fp-${docId}`,
+    canonical_key: `key-${docId}`,
+    open_ms: 1,
+  };
+}
+
+function mockClipboard() {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText },
+    configurable: true,
+  });
+  return writeText;
+}
+
+function mockBasicTextEngine(lines: string[], extra?: { isCsv?: boolean }) {
+  vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+  vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+  vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+  vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+  vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+    encoding: 'UTF-8',
+    detected_encoding: 'UTF-8',
+    total_lines: lines.length,
+    file_size: lines.join('\n').length,
+    indexing_complete: true,
+    is_markdown: false,
+    is_csv: Boolean(extra?.isCsv),
+    supported_encodings: ['UTF-8'],
+  });
+  vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+    start_line: 0,
+    total_lines: lines.length,
+    indexing_complete: true,
+    lines: lines.map((text, idx) => ({
+      line_number: idx,
+      byte_offset: idx * 32,
+      text,
+      truncated: false,
+      total_line_bytes: text.length,
+    })),
+  });
+  vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
+    total_lines: lines.length,
+    buckets: [{ start_line: 0, error_count: 0, warn_count: 0, match_count: 0 }],
+    sampled: false,
+    level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: lines.length },
+    has_timestamps: false,
+    has_stack_traces: false,
+  });
+}
+
+describe('Text Reading Experience Suite (T1–T4)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({
+      tabs: [],
+      activeDocId: null,
+      tabViewStates: {},
+    });
+  });
+
+  it('T1: extracts multi-language symbol outlines, renders indent guides, diff tinting, and outline sidebar', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const rustSrc = [
+      'pub struct Engine {',
+      '    id: u64,',
+      '}',
+      'impl Engine {',
+      '    pub fn run(&self) {',
+      '        println!("ok");',
+      '    }',
+      '}',
+    ];
+    const syms = extractCodeOutline(rustSrc.join('\n'), 'rust');
+    expect(syms.map((s) => `${s.kind}:${s.name}`)).toEqual([
+      'struct:Engine',
+      'impl:Engine',
+      'fn:run',
+    ]);
+
+    const diffSyms = extractCodeOutline(
+      ['diff --git a/src/app.rs b/src/app.rs', '@@ -1,3 +1,4 @@ fn main()', '-old', '+new'].join(
+        '\n',
+      ),
+      'diff',
+    );
+    expect(diffSyms.map((s) => s.kind)).toEqual(['file', 'hunk']);
+
+    mockBasicTextEngine(rustSrc);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={makeTab(910, 'engine.rs', 'rs')} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('code-outline-toggle-btn')).toBeInTheDocument();
+    // Indent guide present on indented Rust line
+    expect(document.querySelector('[data-indent-guide="1"]')).not.toBeNull();
+
+    // Open Symbol Outline sidebar and jump to `run`
+    fireEvent.click(screen.getByTestId('code-outline-toggle-btn'));
+    expect(await screen.findByTestId('code-outline-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('code-outline-item-0')).toHaveTextContent('Engine');
+    expect(screen.getByTestId('code-outline-item-4')).toHaveTextContent('run');
+  });
+
+  it('T2: parses TOML/YAML/.env configs with lint diagnostics and masks .env secrets by default', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const writeText = mockClipboard();
+
+    expect(detectConfigFormat('toml', 'Cargo.toml')).toBe('toml');
+    expect(detectConfigFormat('yml', 'deploy.yml')).toBe('yaml');
+    expect(detectConfigFormat('env', '.env.local')).toBe('env');
+
+    const yamlModel = parseConfigDocument(
+      ['server:', '  port: 8080', '\thost: localhost', '  port: 9090'].join('\n'),
+      'yaml',
+    );
+    const yamlCodes = yamlModel.diagnostics.map((d) => d.code);
+    expect(yamlCodes).toContain('yaml_tab_indent');
+    expect(yamlCodes).toContain('duplicate_key');
+
+    const envLines = [
+      '# App Settings',
+      'APP_ENV=production',
+      'OPENAI_API_KEY=sk-live-supersecret-999',
+      'DATABASE_PASSWORD="my-db-password"',
+    ];
+    mockBasicTextEngine(envLines);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={makeTab(911, '.env', 'env')} />
+      </I18nextProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('config-view-toggle-btn'));
+    expect(await screen.findByTestId('config-structured-view')).toBeInTheDocument();
+
+    // Secret values masked by default, non-secret visible
+    expect(screen.getByTestId('cfg-val-1')).toHaveTextContent('production');
+    expect(screen.getByTestId('cfg-val-2')).toHaveTextContent('••••••••');
+    expect(screen.getByTestId('cfg-val-3')).toHaveTextContent('••••••••');
+
+    // Reveal single secret
+    fireEvent.click(screen.getByTestId('cfg-secret-toggle-2'));
+    expect(screen.getByTestId('cfg-val-2')).toHaveTextContent('sk-live-supersecret-999');
+    expect(screen.getByTestId('cfg-val-3')).toHaveTextContent('••••••••');
+
+    // Copy path
+    fireEvent.click(screen.getByTestId('cfg-copy-path-2'));
+    expect(writeText).toHaveBeenCalledWith('OPENAI_API_KEY');
+  });
+
+  it('T3: parses minified XML into DOM tree with XPath inspector and formatted XML view', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const writeText = mockClipboard();
+    const minified =
+      '<project><dependencies><dependency><version>1.0</version></dependency><dependency><version>2.5</version></dependency></dependencies></project>';
+
+    const parsed = parseXmlDocument(minified);
+    expect(parsed.error).toBeNull();
+    expect(parsed.root?.name).toBe('project');
+    expect(parsed.prettyXml).toContain('  <dependencies>');
+    const secondVersion = parsed.root?.children[0]?.children[1]?.children[0];
+    expect(secondVersion?.xpath).toBe('/project/dependencies/dependency[2]/version');
+
+    const broken = parseXmlDocument('<root><unclosed></root>');
+    expect(broken.error).not.toBeNull();
+
+    mockBasicTextEngine([minified]);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={makeTab(912, 'pom.xml', 'xml')} />
+      </I18nextProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('xml-tree-toggle-btn'));
+    expect(await screen.findByTestId('xml-tree-view')).toBeInTheDocument();
+    expect(screen.getByTestId('xml-xpath-value')).toHaveTextContent('/project');
+
+    // Switch to Formatted XML view and copy
+    fireEvent.click(screen.getByTestId('xml-submode-formatted'));
+    expect(await screen.findByTestId('xml-formatted-pre')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('xml-copy-formatted-btn'));
+    expect(writeText).toHaveBeenCalledWith(parsed.prettyXml);
+  });
+
+  it('T4: renders plain-text Prose Reader with chapter TOC and upgraded CSV table sort, filter, and column stats', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    const txtLines = [
+      '第一章 序幕',
+      '　　这是一个宁静的夜晚，星光洒在古老的图书馆屋顶上。',
+      '',
+      '第二章 出发',
+      '　　天亮时分，旅人收拾行囊踏上了新的征途。',
+      '',
+      'Chapter 3 Horizon',
+      'The road stretched far beyond the misty mountains.',
+    ];
+    const prose = parseProseDocument(txtLines.join('\n'));
+    expect(prose.chapters.map((c) => c.title)).toEqual([
+      '第一章 序幕',
+      '第二章 出发',
+      'Chapter 3 Horizon',
+    ]);
+
+    mockBasicTextEngine(txtLines);
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={makeTab(913, 'story.txt', 'txt')} />
+      </I18nextProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('prose-reader-toggle-btn'));
+    expect(await screen.findByTestId('prose-reader-view')).toBeInTheDocument();
+    expect(screen.getByTestId('prose-toc-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('prose-toc-item-prose-ch-0')).toHaveTextContent('第一章 序幕');
+    fireEvent.click(screen.getByTestId('prose-font-toggle'));
+    expect(screen.getByTestId('prose-font-toggle')).toHaveTextContent('Sans');
+    unmount();
+
+    // CSV Table Upgrade: sorting, filtering, numeric column stats
+    const csvLines = [
+      { line_number: 0, byte_offset: 0, text: 'Name,Score', truncated: false, total_line_bytes: 10 },
+      { line_number: 1, byte_offset: 11, text: 'Bob,10', truncated: false, total_line_bytes: 6 },
+      { line_number: 2, byte_offset: 18, text: 'Alice,30', truncated: false, total_line_bytes: 8 },
+      { line_number: 3, byte_offset: 27, text: 'Cara,20', truncated: false, total_line_bytes: 7 },
+    ];
+    render(
+      <I18nextProvider i18n={i18n}>
+        <CsvTableView lines={csvLines} headerRawLine="Name,Score" isTsv={false} />
+      </I18nextProvider>,
+    );
+
+    // Click Score header -> sorts ascending (10, 20, 30) and shows numeric column stats (Sum 60, Avg 20)
+    fireEvent.click(screen.getByTestId('csv-th-1'));
+    await waitFor(() => {
+      expect(screen.getByTestId('csv-col-stats')).toHaveTextContent('Sum 60');
+      expect(screen.getByTestId('csv-col-stats')).toHaveTextContent('Avg 20');
+    });
+
+    // Quick row filter narrows rows live
+    fireEvent.change(screen.getByTestId('csv-filter-input'), { target: { value: 'Alice' } });
+    expect(screen.getByTestId('csv-cell-2-0')).toHaveTextContent('Alice');
+    expect(screen.queryByTestId('csv-cell-1-0')).not.toBeInTheDocument();
+  });
+});

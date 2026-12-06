@@ -1,0 +1,31 @@
+# Rust & Tauri build artifacts
+/target/
+**/target/
+apps/desktop/src-tauri/gen/
+
+# Frontend dependencies & build outputs
+node_modules/
+**/node_modules/
+apps/desktop/dist/
+
+# QA generated large test files (never commit!)
+tests/.generated/
+
+# Local SQLite databases & logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Bundled native binaries fetched by scripts/fetch_pdfium.py
+apps/desktop/src-tauri/resources/*.dll
+apps/desktop/src-tauri/resources/*.dylib
+apps/desktop/src-tauri/resources/*.so
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Python bytecode cache
+__pycache__/
+*.py[cod]

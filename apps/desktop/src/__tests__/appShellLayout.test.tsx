@@ -1,0 +1,290 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+import { formatResourceUriLocation } from '../utils/resourceUri';
+
+const textTab: DocOpenResponse = {
+  doc_id: 101,
+  file_id: 'f-txt',
+  uri: 'file:///D:/docs/%E6%8A%80%E6%9C%AF%E6%96%87%E6%A1%A3/notes.md',
+  viewer_kind: 'text',
+  capabilities: {
+    read: true,
+    search: true,
+    outline: false,
+    text_extract: true,
+    edit: false,
+    export: false,
+  },
+  metadata: { title: 'notes.md', mime_or_ext: 'md', size_bytes: 2048 },
+  fast_fingerprint: 'fp-txt',
+  canonical_key: null,
+  last_anchor: null,
+  open_ms: 4,
+};
+
+const imageTab: DocOpenResponse = {
+  doc_id: 102,
+  file_id: 'f-img',
+  uri: 'file:///E:/photos/2026/hero%20shot.png',
+  viewer_kind: 'image',
+  capabilities: {
+    read: true,
+    search: false,
+    outline: false,
+    text_extract: false,
+    edit: false,
+    export: false,
+  },
+  metadata: { title: 'hero shot.png', mime_or_ext: 'png', size_bytes: 4096 },
+  fast_fingerprint: 'fp-img',
+  canonical_key: null,
+  last_anchor: null,
+  open_ms: 7,
+};
+
+describe('formatResourceUriLocation', () => {
+  it('formats Windows drive, UNC, POSIX, non-file URIs, and malformed sequences safely', () => {
+    expect(formatResourceUriLocation('file:///D:/docs/my%20folder/report.pdf')).toEqual({
+      fileName: 'report.pdf',
+      directory: 'D:\\docs\\my folder',
+      fullPath: 'D:\\docs\\my folder\\report.pdf',
+      isLocalFile: true,
+    });
+
+    expect(formatResourceUriLocation('file://fileserver/team/specs/plan.docx')).toEqual({
+      fileName: 'plan.docx',
+      directory: '\\\\fileserver\\team\\specs',
+      fullPath: '\\\\fileserver\\team\\specs\\plan.docx',
+      isLocalFile: true,
+    });
+
+    expect(formatResourceUriLocation('file:///Users/alice/notes/readme.md')).toEqual({
+      fileName: 'readme.md',
+      directory: '/Users/alice/notes',
+      fullPath: '/Users/alice/notes/readme.md',
+      isLocalFile: true,
+    });
+
+    expect(formatResourceUriLocation('https://example.com/library/guide.epub?dl=1')).toEqual({
+      fileName: 'guide.epub',
+      directory: 'https://example.com/library',
+      fullPath: 'https://example.com/library/guide.epub?dl=1',
+      isLocalFile: false,
+    });
+
+    const malformed = formatResourceUriLocation('file:///D:/bad%ZZpath/a.txt', 'a.txt');
+    expect(malformed.fileName).toBe('a.txt');
+    expect(malformed.directory).toBe('D:\\bad%ZZpath');
+  });
+});
+
+describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bottom Status Bar)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({
+      tabs: [],
+      activeDocId: null,
+      tabViewStates: {},
+      imageViewStates: {},
+      epubViewStates: {},
+      pdfViewStates: {},
+      officeViewStates: {},
+      recentFiles: [],
+      theme: 'light',
+      locale: 'en',
+      entitlement: { tier: 'free', offline_grace_active: false },
+      lastError: null,
+    });
+  });
+
+  it('shows only common menus on Home without file path or format-specific controls, and displays status bar', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    const titlebar = await screen.findByTestId('app-titlebar');
+    expect(within(titlebar).getByText('OmniView')).toBeInTheDocument();
+    expect(screen.queryByTestId('titlebar-filename')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('titlebar-filepath')).not.toBeInTheDocument();
+
+    const commonMenu = screen.getByTestId('common-menu-group');
+    expect(within(commonMenu).getByText('File')).toBeInTheDocument();
+    expect(within(commonMenu).getByText('View')).toBeInTheDocument();
+
+    const contextualMenu = screen.getByTestId('contextual-menu-slot');
+    expect(contextualMenu).toBeEmptyDOMElement();
+
+    const statusbar = screen.getByTestId('app-statusbar');
+    expect(within(statusbar).getByText('Ready')).toBeInTheDocument();
+    expect(within(statusbar).getByText('Light')).toBeInTheDocument();
+    expect(within(statusbar).getByText('English')).toBeInTheDocument();
+    expect(within(statusbar).getByText('Plan: free')).toBeInTheDocument();
+  });
+
+  it('updates top title/path, Row 2 personalized controls, and bottom status bar when selecting and switching files', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    const supportedList = [
+      'UTF-8',
+      'UTF-16LE',
+      'GB18030',
+      'Shift_JIS',
+      'windows-1252',
+      'windows-1251',
+      'windows-1256',
+      'windows-874',
+    ];
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: supportedList,
+      total_lines: 12,
+      indexing_complete: true,
+      is_markdown: true,
+      is_csv: false,
+      file_size: 2048,
+    });
+    const setEncodingSpy = vi
+      .spyOn(engineClient, 'textSetEncoding')
+      .mockImplementation(async (_docId, nextEnc) => ({
+        encoding: nextEnc,
+        detected_encoding: 'UTF-8',
+        supported_encodings: supportedList,
+        total_lines: 12,
+        indexing_complete: true,
+        is_markdown: true,
+        is_csv: false,
+        file_size: 2048,
+      }));
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 12,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: '# Notes', truncated: false, total_line_bytes: 7 },
+      ],
+    });
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue('<h1 id="ov-md-h-0">Notes</h1>');
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 1600,
+      height: 1200,
+      format: 'PNG',
+      color_space: 'Rgba8',
+      file_size: 4096,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 512,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 1600,
+      preview_height: 1200,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+      { uri: imageTab.uri, display_name: 'hero shot.png' },
+    ]);
+
+    useAppStore.setState({
+      tabs: [textTab, imageTab],
+      activeDocId: textTab.doc_id,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    // 1. Active text file: Top bar shows decoded file name + directory
+    expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('notes.md');
+    const pathEl = screen.getByTestId('titlebar-filepath');
+    expect(pathEl).toHaveTextContent('D:\\docs\\技术文档');
+    expect(pathEl).toHaveAttribute('title', 'D:\\docs\\技术文档\\notes.md');
+
+    // Row 2 contextual menu shows text controls (encoding is in bottom status bar, not menu)
+    const menuSlot = screen.getByTestId('contextual-menu-slot');
+    await waitFor(() => {
+      expect(within(menuSlot).getByText('Wrap Off')).toBeInTheDocument();
+    });
+    expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
+    expect(within(menuSlot).getByText('Find')).toBeInTheDocument();
+
+    // Bottom status bar shows file metrics, live line stats, and globalized encoding switcher
+    const statusbar = screen.getByTestId('app-statusbar');
+    expect(within(statusbar).getByText('MD')).toBeInTheDocument();
+    expect(within(statusbar).getByText('2 KB')).toBeInTheDocument();
+    expect(await within(statusbar).findByText('12 lines')).toBeInTheDocument();
+    // Markdown files open in Reader View by default; switching to Source reveals line indicator
+    expect(within(menuSlot).getByText('Source')).toBeInTheDocument();
+    fireEvent.click(within(menuSlot).getByText('Source'));
+    expect(within(statusbar).getByText('Ln 1')).toBeInTheDocument();
+
+    const encodingSelect = within(statusbar).getByLabelText('Encoding') as HTMLSelectElement;
+    expect(encodingSelect.value).toBe('UTF-8');
+    expect(encodingSelect.querySelector('optgroup[label="Cyrillic"]')).not.toBeNull();
+    expect(encodingSelect.querySelector('optgroup[label="Middle East (Arabic / Hebrew)"]')).not.toBeNull();
+    expect(within(statusbar).queryByTestId('status-encoding-reset')).not.toBeInTheDocument();
+
+    fireEvent.change(encodingSelect, { target: { value: 'windows-1251' } });
+    await waitFor(() => {
+      expect(setEncodingSpy).toHaveBeenCalledWith(textTab.doc_id, 'windows-1251');
+      expect((within(statusbar).getByLabelText('Encoding') as HTMLSelectElement).value).toBe(
+        'windows-1251',
+      );
+    });
+
+    const resetBtn = within(statusbar).getByTestId('status-encoding-reset');
+    expect(resetBtn).toHaveAttribute('title', 'Reset to detected encoding (UTF-8)');
+    expect(resetBtn.textContent).toBe('');
+    fireEvent.click(resetBtn);
+
+    await waitFor(() => {
+      expect(setEncodingSpy).toHaveBeenCalledWith(textTab.doc_id, 'UTF-8');
+      expect((within(statusbar).getByLabelText('Encoding') as HTMLSelectElement).value).toBe(
+        'UTF-8',
+      );
+      expect(within(statusbar).queryByTestId('status-encoding-reset')).not.toBeInTheDocument();
+    });
+
+    // 2. Switch to Image tab -> title/path, Row 2 menu, and bottom status swap cleanly
+    fireEvent.click(screen.getByText('hero shot.png'));
+
+    expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('hero shot.png');
+    expect(screen.getByTestId('titlebar-filepath')).toHaveTextContent('E:\\photos\\2026');
+
+    await waitFor(() => {
+      expect(within(menuSlot).getByText('Rotate Right')).toBeInTheDocument();
+    });
+    expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
+    expect(await within(statusbar).findByText('1600 × 1200 · PNG')).toBeInTheDocument();
+
+    // 3. Return to Home -> contextual menu clears, status bar returns to Ready
+    fireEvent.click(screen.getByLabelText('Home'));
+    expect(screen.queryByTestId('titlebar-filepath')).not.toBeInTheDocument();
+    expect(screen.getByTestId('contextual-menu-slot')).toBeEmptyDOMElement();
+    expect(within(statusbar).getByText('Ready')).toBeInTheDocument();
+  });
+});

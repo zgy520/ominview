@@ -1,0 +1,1028 @@
+use crate::db::open_and_migrate;
+use omniview_core::{AnchorCoordinate, AppError, ResourceUri};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferenceScope {
+    DeviceLocal,
+    GlobalSync,
+}
+
+impl PreferenceScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DeviceLocal => "device_local",
+            Self::GlobalSync => "global_sync",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenedFileRecord {
+    pub file_id: String,
+    pub canonical_key: Option<String>,
+    pub last_anchor: Option<AnchorCoordinate>,
+    pub zoom_scale: f64,
+    pub view_state: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentFileSummary {
+    pub file_id: String,
+    pub display_name: String,
+    pub local_uri: String,
+    pub mime_or_ext: String,
+    pub file_size: Option<u64>,
+    pub last_opened_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BookmarkRecord {
+    pub id: String,
+    pub file_id: String,
+    pub device_id: String,
+    pub title: String,
+    pub anchor: AnchorCoordinate,
+    pub hlc_ts: String,
+    pub created_at: i64,
+}
+
+pub struct StorageRepo {
+    conn: Mutex<Connection>,
+}
+
+impl StorageRepo {
+    pub fn open(db_path: &Path) -> Result<Self, AppError> {
+        let conn = open_and_migrate(db_path)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Upserts global file identity (by fast_fingerprint or device binding) without storing OS paths in `files`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_opened_file(
+        &self,
+        device_id: &str,
+        uri: &ResourceUri,
+        fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        hlc_ts: &str,
+    ) -> Result<OpenedFileRecord, AppError> {
+        let now = now_epoch_secs();
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(db_err)?;
+
+        // 1. Try matching existing file by local binding first, then fast_fingerprint.
+        let existing: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT f.id, f.canonical_key
+                 FROM device_file_bindings b
+                 JOIN files f ON f.id = b.file_id
+                 WHERE b.device_id = ?1 AND b.local_uri = ?2 AND f.deleted_at_hlc IS NULL
+                 LIMIT 1;",
+                params![device_id, uri.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+
+        let mut inserted_new = false;
+        let (file_id, canonical_key) = match existing {
+            Some(found) => found,
+            None => {
+                let by_fp: Option<(String, Option<String>)> = tx
+                    .query_row(
+                        "SELECT id, canonical_key FROM files
+                         WHERE fast_fingerprint = ?1 AND deleted_at_hlc IS NULL
+                         LIMIT 1;",
+                        params![fast_fingerprint],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+
+                match by_fp {
+                    Some(found) => found,
+                    None => {
+                        let new_id = Uuid::now_v7().to_string();
+                        tx.execute(
+                            "INSERT INTO files (
+                                id, fast_fingerprint, canonical_key, blake3_hash, file_size,
+                                mime_or_ext, display_name, hlc_ts, deleted_at_hlc, created_at, updated_at
+                            ) VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, ?6, NULL, ?7, ?7);",
+                            params![
+                                new_id,
+                                fast_fingerprint,
+                                file_size.map(|s| s as i64),
+                                mime_or_ext,
+                                display_name,
+                                hlc_ts,
+                                now
+                            ],
+                        )
+                        .map_err(db_err)?;
+                        inserted_new = true;
+                        (new_id, None)
+                    }
+                }
+            }
+        };
+
+        if !inserted_new {
+            tx.execute(
+                "UPDATE files
+                 SET fast_fingerprint = COALESCE(fast_fingerprint, ?2),
+                     file_size = COALESCE(?3, file_size),
+                     display_name = ?4,
+                     hlc_ts = ?5,
+                     updated_at = ?6
+                 WHERE id = ?1;",
+                params![
+                    file_id,
+                    fast_fingerprint,
+                    file_size.map(|s| s as i64),
+                    display_name,
+                    hlc_ts,
+                    now
+                ],
+            )
+            .map_err(db_err)?;
+        }
+
+        tx.execute(
+            "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(device_id, file_id) DO UPDATE SET
+                 uri_scheme = excluded.uri_scheme,
+                 local_uri = excluded.local_uri,
+                 last_seen_at = excluded.last_seen_at;",
+            params![device_id, file_id, uri.scheme(), uri.as_str(), now],
+        )
+        .map_err(db_err)?;
+
+        let reading_row: Option<(String, f64, Option<String>)> = tx
+            .query_row(
+                "SELECT anchor_json, zoom_scale, view_state_json
+                 FROM reading_states
+                 WHERE file_id = ?1
+                 ORDER BY last_opened_at DESC
+                 LIMIT 1;",
+                params![file_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+
+        tx.commit().map_err(db_err)?;
+
+        let (last_anchor, zoom_scale, view_state) = match reading_row {
+            Some((json_str, scale, view_state_raw)) => {
+                let parsed = if json_str.trim().is_empty() {
+                    None
+                } else {
+                    serde_json::from_str::<AnchorCoordinate>(&json_str).ok()
+                };
+                let parsed_view = view_state_raw
+                    .filter(|raw| !raw.trim().is_empty())
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+                (parsed, scale, parsed_view)
+            }
+            None => (None, 1.0, None),
+        };
+
+        Ok(OpenedFileRecord {
+            file_id,
+            canonical_key,
+            last_anchor,
+            zoom_scale,
+            view_state,
+        })
+    }
+
+    pub fn update_full_hash(
+        &self,
+        file_id: &str,
+        blake3_hex: &str,
+        hlc_ts: &str,
+    ) -> Result<String, AppError> {
+        let canonical = format!("blake3:{blake3_hex}");
+        let now = now_epoch_secs();
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE files
+             SET canonical_key = ?2, blake3_hash = ?3, hlc_ts = ?4, updated_at = ?5
+             WHERE id = ?1;",
+            params![file_id, canonical, blake3_hex, hlc_ts, now],
+        )
+        .map_err(db_err)?;
+        Ok(canonical)
+    }
+
+    pub fn save_reading_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        anchor: Option<&AnchorCoordinate>,
+        zoom_scale: f64,
+        view_state: Option<&serde_json::Value>,
+        hlc_ts: &str,
+    ) -> Result<(), AppError> {
+        let anchor_json = match anchor {
+            Some(a) => {
+                serde_json::to_string(a).map_err(|e| AppError::internal(format!("json: {e}")))?
+            }
+            None => String::new(),
+        };
+        let view_state_json = match view_state {
+            Some(v) => Some(
+                serde_json::to_string(v)
+                    .map_err(|e| AppError::internal(format!("view_state json: {e}")))?,
+            ),
+            None => None,
+        };
+        let now = now_epoch_secs();
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT INTO reading_states (
+                file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(file_id, device_id) DO UPDATE SET
+                 anchor_json = CASE
+                     WHEN excluded.anchor_json != '' THEN excluded.anchor_json
+                     ELSE reading_states.anchor_json
+                 END,
+                 zoom_scale = excluded.zoom_scale,
+                 view_state_json = COALESCE(excluded.view_state_json, reading_states.view_state_json),
+                 hlc_ts = excluded.hlc_ts,
+                 last_opened_at = excluded.last_opened_at;",
+            params![
+                file_id,
+                device_id,
+                anchor_json,
+                zoom_scale,
+                view_state_json,
+                hlc_ts,
+                now
+            ],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_reading_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+    ) -> Result<Option<(AnchorCoordinate, f64)>, AppError> {
+        let conn = self.lock_conn();
+        let row: Option<(String, f64)> = conn
+            .query_row(
+                "SELECT anchor_json, zoom_scale FROM reading_states WHERE file_id = ?1 AND device_id = ?2;",
+                params![file_id, device_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match row {
+            Some((json_str, scale)) => {
+                if json_str.trim().is_empty() {
+                    return Ok(None);
+                }
+                let anchor = serde_json::from_str(&json_str)
+                    .map_err(|e| AppError::internal(format!("decode anchor: {e}")))?;
+                Ok(Some((anchor, scale)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn get_reading_view_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        let conn = self.lock_conn();
+        let raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT view_state_json FROM reading_states WHERE file_id = ?1 AND device_id = ?2;",
+                params![file_id, device_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match raw.flatten() {
+            Some(text) if !text.trim().is_empty() => {
+                let parsed = serde_json::from_str(&text)
+                    .map_err(|e| AppError::internal(format!("decode view_state: {e}")))?;
+                Ok(Some(parsed))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn list_recent_files(
+        &self,
+        device_id: &str,
+        limit: usize,
+    ) -> Result<Vec<RecentFileSummary>, AppError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.id, f.display_name, b.local_uri, f.mime_or_ext, f.file_size,
+                        COALESCE(r.last_opened_at, b.last_seen_at) AS opened_at
+                 FROM device_file_bindings b
+                 JOIN files f ON f.id = b.file_id
+                 LEFT JOIN reading_states r ON r.file_id = f.id AND r.device_id = b.device_id
+                 WHERE b.device_id = ?1 AND f.deleted_at_hlc IS NULL
+                 ORDER BY opened_at DESC
+                 LIMIT ?2;",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![device_id, limit as i64], |row| {
+                let sz: Option<i64> = row.get(4)?;
+                Ok(RecentFileSummary {
+                    file_id: row.get(0)?,
+                    display_name: row.get(1)?,
+                    local_uri: row.get(2)?,
+                    mime_or_ext: row.get(3)?,
+                    file_size: sz.map(|v| v.max(0) as u64),
+                    last_opened_at: row.get(5)?,
+                })
+            })
+            .map_err(db_err)?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(db_err)?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, file_id, device_id, title, anchor_json, hlc_ts, created_at
+                 FROM bookmarks
+                 WHERE file_id = ?1 AND deleted_at_hlc IS NULL
+                 ORDER BY created_at ASC, id ASC;",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![file_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(db_err)?;
+
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, row_file_id, device_id, title, anchor_json, hlc_ts, created_at) =
+                item.map_err(db_err)?;
+            let anchor: AnchorCoordinate = serde_json::from_str(&anchor_json)
+                .map_err(|e| AppError::internal(format!("decode bookmark anchor: {e}")))?;
+            out.push(BookmarkRecord {
+                id,
+                file_id: row_file_id,
+                device_id,
+                title,
+                anchor,
+                hlc_ts,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_bookmark(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        bookmark_id: Option<&str>,
+        title: &str,
+        anchor: &AnchorCoordinate,
+        hlc_ts: &str,
+    ) -> Result<BookmarkRecord, AppError> {
+        let anchor_json =
+            serde_json::to_string(anchor).map_err(|e| AppError::internal(format!("json: {e}")))?;
+        let mut conn = self.lock_conn();
+        let tx = conn.transaction().map_err(db_err)?;
+
+        let existing_by_id: Option<(String, i64)> = if let Some(bid) = bookmark_id {
+            tx.query_row(
+                "SELECT id, created_at FROM bookmarks
+                 WHERE id = ?1 AND file_id = ?2 AND deleted_at_hlc IS NULL
+                 LIMIT 1;",
+                params![bid, file_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?
+        } else {
+            None
+        };
+
+        let existing_match: Option<(String, i64)> = match existing_by_id {
+            Some(found) => Some(found),
+            None => {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id, anchor_json, created_at
+                         FROM bookmarks
+                         WHERE file_id = ?1 AND deleted_at_hlc IS NULL
+                         ORDER BY created_at ASC, id ASC;",
+                    )
+                    .map_err(db_err)?;
+                let rows = stmt
+                    .query_map(params![file_id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(db_err)?;
+
+                let mut matched = None;
+                for item in rows {
+                    let (id, existing_json, created_at) = item.map_err(db_err)?;
+                    if let Ok(existing_anchor) =
+                        serde_json::from_str::<AnchorCoordinate>(&existing_json)
+                    {
+                        if anchors_match(&existing_anchor, anchor) {
+                            matched = Some((id, created_at));
+                            break;
+                        }
+                    }
+                }
+                matched
+            }
+        };
+
+        let record = match existing_match {
+            Some((id, created_at)) => {
+                tx.execute(
+                    "UPDATE bookmarks
+                     SET device_id = ?2, title = ?3, anchor_json = ?4, hlc_ts = ?5
+                     WHERE id = ?1 AND file_id = ?6 AND deleted_at_hlc IS NULL;",
+                    params![id, device_id, title, anchor_json, hlc_ts, file_id],
+                )
+                .map_err(db_err)?;
+                BookmarkRecord {
+                    id,
+                    file_id: file_id.to_string(),
+                    device_id: device_id.to_string(),
+                    title: title.to_string(),
+                    anchor: anchor.clone(),
+                    hlc_ts: hlc_ts.to_string(),
+                    created_at,
+                }
+            }
+            None => {
+                let id = bookmark_id
+                    .map(str::to_string)
+                    .unwrap_or_else(|| Uuid::now_v7().to_string());
+                let created_at = now_epoch_secs();
+                tx.execute(
+                    "INSERT INTO bookmarks (
+                        id, file_id, device_id, title, anchor_json, hlc_ts, deleted_at_hlc, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                        file_id = excluded.file_id,
+                        device_id = excluded.device_id,
+                        title = excluded.title,
+                        anchor_json = excluded.anchor_json,
+                        hlc_ts = excluded.hlc_ts,
+                        deleted_at_hlc = NULL,
+                        created_at = excluded.created_at;",
+                    params![id, file_id, device_id, title, anchor_json, hlc_ts, created_at],
+                )
+                .map_err(db_err)?;
+                BookmarkRecord {
+                    id,
+                    file_id: file_id.to_string(),
+                    device_id: device_id.to_string(),
+                    title: title.to_string(),
+                    anchor: anchor.clone(),
+                    hlc_ts: hlc_ts.to_string(),
+                    created_at,
+                }
+            }
+        };
+
+        tx.commit().map_err(db_err)?;
+        Ok(record)
+    }
+
+    pub fn soft_delete_bookmark(
+        &self,
+        file_id: &str,
+        bookmark_id: &str,
+        hlc_ts: &str,
+    ) -> Result<bool, AppError> {
+        let conn = self.lock_conn();
+        let affected = conn
+            .execute(
+                "UPDATE bookmarks
+                 SET hlc_ts = ?3, deleted_at_hlc = ?3
+                 WHERE id = ?1 AND file_id = ?2 AND deleted_at_hlc IS NULL;",
+                params![bookmark_id, file_id, hlc_ts],
+            )
+            .map_err(db_err)?;
+        Ok(affected > 0)
+    }
+
+    pub fn soft_delete_all_bookmarks(
+        &self,
+        file_id: &str,
+        hlc_ts: &str,
+    ) -> Result<usize, AppError> {
+        let conn = self.lock_conn();
+        let affected = conn
+            .execute(
+                "UPDATE bookmarks
+                 SET hlc_ts = ?2, deleted_at_hlc = ?2
+                 WHERE file_id = ?1 AND deleted_at_hlc IS NULL;",
+                params![file_id, hlc_ts],
+            )
+            .map_err(db_err)?;
+        Ok(affected)
+    }
+
+    pub fn set_preference(
+        &self,
+        key: &str,
+        scope: PreferenceScope,
+        device_id: &str,
+        value: &serde_json::Value,
+        hlc_ts: &str,
+    ) -> Result<(), AppError> {
+        let value_json =
+            serde_json::to_string(value).map_err(|e| AppError::internal(format!("json: {e}")))?;
+        let now = now_epoch_secs();
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT INTO preferences (key, scope, device_id, value_json, hlc_ts, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(key) DO UPDATE SET
+                 scope = excluded.scope,
+                 device_id = excluded.device_id,
+                 value_json = excluded.value_json,
+                 hlc_ts = excluded.hlc_ts,
+                 updated_at = excluded.updated_at;",
+            params![key, scope.as_str(), device_id, value_json, hlc_ts, now],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_preference(
+        &self,
+        key: &str,
+    ) -> Result<Option<(String, serde_json::Value)>, AppError> {
+        let conn = self.lock_conn();
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT scope, value_json FROM preferences WHERE key = ?1;",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        match row {
+            Some((scope, raw)) => {
+                let val = serde_json::from_str(&raw)
+                    .map_err(|e| AppError::internal(format!("decode pref: {e}")))?;
+                Ok(Some((scope, val)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Exposes FTS5 compilation check for Phase 3 readiness without creating Phase 3 tables in V001.
+    pub fn check_fts5_compiled(&self) -> Result<bool, AppError> {
+        let conn = self.lock_conn();
+        let ok: i64 = conn
+            .query_row(
+                "SELECT sqlite_compileoption_used('ENABLE_FTS5');",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(ok == 1)
+    }
+
+    pub fn raw_connection_execute_for_test(&self, sql: &str) -> Result<usize, rusqlite::Error> {
+        let conn = self.lock_conn();
+        conn.execute(sql, [])
+    }
+}
+
+fn anchors_match(lhs: &AnchorCoordinate, rhs: &AnchorCoordinate) -> bool {
+    if lhs == rhs {
+        return true;
+    }
+    matches!(
+        (lhs, rhs),
+        (
+            AnchorCoordinate::TextByteRange {
+                line_hint: Some(a),
+                ..
+            },
+            AnchorCoordinate::TextByteRange {
+                line_hint: Some(b),
+                ..
+            }
+        ) if a == b
+    )
+}
+
+fn db_err(err: rusqlite::Error) -> AppError {
+    AppError::internal(format!("sqlite error: {err}"))
+}
+
+fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn verifies_wal_idempotency_fts5_decoupling_and_preferences_scope() {
+        let dir = std::env::temp_dir().join(format!("omniview_storage_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("omniview.db");
+
+        // First open + migrate
+        let repo = StorageRepo::open(&db_path).expect("open repo 1");
+        assert!(repo.check_fts5_compiled().expect("fts5 check"));
+
+        // Second open verifies idempotent migration
+        drop(repo);
+        let repo = StorageRepo::open(&db_path).expect("open repo 2");
+
+        let uri_win = ResourceUri::parse("file:///D:/books/spec.pdf").expect("win uri");
+        let rec = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri_win,
+                "fp_abc123",
+                Some(2048),
+                "pdf",
+                "spec.pdf",
+                "0000000000000100-00000-dev-win",
+            )
+            .expect("upsert win file");
+        assert!(rec.last_anchor.is_none());
+
+        let anchor_win = AnchorCoordinate::PdfPageRect {
+            page_index: 42,
+            x: 0.1,
+            y: 0.2,
+            w: 0.5,
+            h: 0.1,
+        };
+        repo.save_reading_state(
+            &rec.file_id,
+            "dev-win",
+            Some(&anchor_win),
+            1.25,
+            None,
+            "0000000000000200-00000-dev-win",
+        )
+        .expect("save win reading state");
+
+        // Second device opens same fingerprint from different local URI
+        let uri_ipad = ResourceUri::parse("file:///var/mobile/spec_copy.pdf").expect("ipad uri");
+        let rec_ipad = repo
+            .upsert_opened_file(
+                "dev-ipad",
+                &uri_ipad,
+                "fp_abc123",
+                Some(2048),
+                "pdf",
+                "spec_copy.pdf",
+                "0000000000000300-00000-dev-ipad",
+            )
+            .expect("upsert ipad file");
+        assert_eq!(rec_ipad.file_id, rec.file_id);
+        assert_eq!(rec_ipad.last_anchor, Some(anchor_win.clone()));
+
+        // Independent per-device reading state check
+        let anchor_ipad = AnchorCoordinate::PdfPageRect {
+            page_index: 50,
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        repo.save_reading_state(
+            &rec.file_id,
+            "dev-ipad",
+            Some(&anchor_ipad),
+            1.0,
+            None,
+            "0000000000000400-00000-dev-ipad",
+        )
+        .expect("save ipad state");
+        assert_eq!(
+            repo.get_reading_state(&rec.file_id, "dev-win")
+                .expect("get win")
+                .map(|r| r.0),
+            Some(anchor_win)
+        );
+        assert_eq!(
+            repo.get_reading_state(&rec.file_id, "dev-ipad")
+                .expect("get ipad")
+                .map(|r| r.0),
+            Some(anchor_ipad)
+        );
+
+        // Preferences scope constraint test
+        repo.set_preference(
+            "ui.theme",
+            PreferenceScope::GlobalSync,
+            "dev-win",
+            &serde_json::json!("paper"),
+            "0000000000000500-00000-dev-win",
+        )
+        .expect("valid preference scope");
+
+        let bad_scope = repo.raw_connection_execute_for_test(
+            "INSERT INTO preferences (key, scope, device_id, value_json, hlc_ts, updated_at)
+             VALUES ('bad', 'invalid_scope', 'dev-win', '1', '0', 0);",
+        );
+        assert!(
+            bad_scope.is_err(),
+            "CHECK constraint must reject invalid scope"
+        );
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bookmarks_upsert_deduplicates_and_soft_deletes_with_tombstones() {
+        let dir = std::env::temp_dir().join(format!("omniview_bm_storage_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("omniview.db");
+        let repo = StorageRepo::open(&db_path).expect("open repo");
+
+        let uri = ResourceUri::parse("file:///D:/logs/app.log").expect("uri");
+        let rec = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "fp_bm_01",
+                Some(512),
+                "log",
+                "app.log",
+                "0000000000000100-00000-dev-win",
+            )
+            .expect("upsert file");
+
+        let anchor_a = AnchorCoordinate::TextByteRange {
+            start_byte: 100,
+            end_byte: 140,
+            line_hint: Some(4),
+        };
+        let created_a = repo
+            .upsert_bookmark(
+                &rec.file_id,
+                "dev-win",
+                None,
+                "",
+                &anchor_a,
+                "0000000000000200-00000-dev-win",
+            )
+            .expect("insert bookmark a");
+
+        // Upserting on same line_hint deduplicates and preserves ID while updating title
+        let updated_a = repo
+            .upsert_bookmark(
+                &rec.file_id,
+                "dev-win",
+                None,
+                "Root timeout",
+                &AnchorCoordinate::TextByteRange {
+                    start_byte: 100,
+                    end_byte: 100,
+                    line_hint: Some(4),
+                },
+                "0000000000000300-00000-dev-win",
+            )
+            .expect("dedup update bookmark a");
+        assert_eq!(updated_a.id, created_a.id);
+        assert_eq!(updated_a.title, "Root timeout");
+
+        let anchor_b = AnchorCoordinate::TextByteRange {
+            start_byte: 240,
+            end_byte: 280,
+            line_hint: Some(9),
+        };
+        let created_b = repo
+            .upsert_bookmark(
+                &rec.file_id,
+                "dev-win",
+                None,
+                "Retry failed",
+                &anchor_b,
+                "0000000000000400-00000-dev-win",
+            )
+            .expect("insert bookmark b");
+
+        let listed = repo.list_bookmarks(&rec.file_id).expect("list bookmarks");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].title, "Root timeout");
+        assert_eq!(listed[1].id, created_b.id);
+
+        // Soft delete single bookmark and verify tombstone row persists physically
+        let deleted = repo
+            .soft_delete_bookmark(
+                &rec.file_id,
+                &created_a.id,
+                "0000000000000500-00000-dev-win",
+            )
+            .expect("soft delete a");
+        assert!(deleted);
+        let remaining = repo
+            .list_bookmarks(&rec.file_id)
+            .expect("list after delete");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, created_b.id);
+
+        let cleared = repo
+            .soft_delete_all_bookmarks(&rec.file_id, "0000000000000600-00000-dev-win")
+            .expect("soft delete all");
+        assert_eq!(cleared, 1);
+        assert!(repo
+            .list_bookmarks(&rec.file_id)
+            .expect("list after clear")
+            .is_empty());
+
+        let tombstone_count: i64 = {
+            let conn = repo.lock_conn();
+            conn.query_row(
+                "SELECT COUNT(*) FROM bookmarks WHERE file_id = ?1 AND deleted_at_hlc IS NOT NULL;",
+                params![rec.file_id],
+                |r| r.get(0),
+            )
+            .expect("count tombstones")
+        };
+        assert_eq!(tombstone_count, 2);
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_v001_to_v002_and_persists_view_state_without_clobbering() {
+        let dir = std::env::temp_dir().join(format!("omniview_v002_mig_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("omniview.db");
+
+        // Simulate legacy V001-only database without view_state_json column
+        {
+            let conn = Connection::open(&db_path).expect("open raw v1");
+            conn.execute_batch(include_str!("../migrations/V001__init.sql"))
+                .expect("apply v1 sql");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, 100);",
+                [],
+            )
+            .expect("record v1");
+        }
+
+        let repo = StorageRepo::open(&db_path).expect("upgrade to v2");
+        let v2_applied: i64 = {
+            let conn = repo.lock_conn();
+            conn.query_row(
+                "SELECT version FROM schema_migrations WHERE version = 2;",
+                [],
+                |r| r.get(0),
+            )
+            .expect("v2 row")
+        };
+        assert_eq!(v2_applied, 2);
+
+        let uri = ResourceUri::parse("file:///D:/logs/service.log").expect("uri");
+        let rec = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "fp_v2",
+                Some(1024),
+                "log",
+                "service.log",
+                "0000000000000100-00000-dev-win",
+            )
+            .expect("upsert file");
+        assert!(rec.view_state.is_none());
+
+        let anchor = AnchorCoordinate::TextByteRange {
+            start_byte: 500,
+            end_byte: 500,
+            line_hint: Some(12),
+        };
+        let state_json = serde_json::json!({
+            "wrap": true,
+            "fontSize": 16,
+            "searchMode": "filter",
+            "highlightRules": [{"id": "h1", "pattern": "timeout", "slot": 1, "enabled": true}]
+        });
+        repo.save_reading_state(
+            &rec.file_id,
+            "dev-win",
+            Some(&anchor),
+            1.14,
+            Some(&state_json),
+            "0000000000000200-00000-dev-win",
+        )
+        .expect("save state with view_state");
+
+        // Saving anchor-only (view_state = None) preserves existing view_state_json
+        let anchor2 = AnchorCoordinate::TextByteRange {
+            start_byte: 900,
+            end_byte: 900,
+            line_hint: Some(25),
+        };
+        repo.save_reading_state(
+            &rec.file_id,
+            "dev-win",
+            Some(&anchor2),
+            1.14,
+            None,
+            "0000000000000300-00000-dev-win",
+        )
+        .expect("anchor-only update");
+
+        assert_eq!(
+            repo.get_reading_view_state(&rec.file_id, "dev-win")
+                .expect("get view state"),
+            Some(state_json.clone())
+        );
+
+        // Saving view_state-only (anchor = None, e.g. ImageViewer) preserves existing anchor_json
+        let state_json_2 = serde_json::json!({
+            "wrap": false,
+            "fontSize": 18
+        });
+        repo.save_reading_state(
+            &rec.file_id,
+            "dev-win",
+            None,
+            1.28,
+            Some(&state_json_2),
+            "0000000000000400-00000-dev-win",
+        )
+        .expect("view-state-only update");
+
+        let reopened = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "fp_v2",
+                Some(1024),
+                "log",
+                "service.log",
+                "0000000000000500-00000-dev-win",
+            )
+            .expect("reopen file");
+        assert_eq!(reopened.last_anchor, Some(anchor2));
+        assert!((reopened.zoom_scale - 1.28).abs() < 1e-6);
+        assert_eq!(reopened.view_state, Some(state_json_2));
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

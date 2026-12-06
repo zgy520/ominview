@@ -1,0 +1,2231 @@
+use crate::link_repair::DocumentLinkContext;
+use crate::pdfium_ffi::{normalize_rotation_code, OpenPdfError, PdfiumDoc};
+use crate::precheck::{validate_pdf_stream, validate_pdf_structure};
+use crate::scheduler::{PdfiumScheduler, RenderPriority};
+use omniview_core::{AppError, CancelToken, EventSink, ResourceHandle};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+const MAX_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const DEFAULT_GLOBAL_RENDER_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_TEXT_CACHE_PAGES: usize = 64;
+const MAX_CONTENT_BOX_CACHE_PAGES: usize = 256;
+const MAX_LINKS_CACHE_PAGES: usize = 128;
+const MAX_ANNOTATIONS_CACHE_PAGES: usize = 128;
+const STREAMING_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024 - 1;
+
+static NEXT_PDF_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfPageMetric {
+    pub page_index: u32,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfOutlineItem {
+    pub title: String,
+    pub level: u16,
+    #[serde(default)]
+    pub page_index: Option<u32>,
+    #[serde(default)]
+    pub target_y: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PdfDocumentMetadata {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
+    pub creator: Option<String>,
+    pub producer: Option<String>,
+    pub creation_date: Option<String>,
+    pub mod_date: Option<String>,
+    pub pdf_version: Option<String>,
+    pub permissions: u32,
+    pub encrypted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfAttachmentItem {
+    pub index: u32,
+    pub name: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub modified_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfDocumentInfo {
+    pub plugin_installed: bool,
+    pub password_required: bool,
+    pub page_count: u32,
+    pub title: String,
+    pub pages: Vec<PdfPageMetric>,
+    pub outline: Vec<PdfOutlineItem>,
+    #[serde(default)]
+    pub metadata: PdfDocumentMetadata,
+    #[serde(default)]
+    pub attachments: Vec<PdfAttachmentItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "target_kind", rename_all = "snake_case")]
+pub enum PdfLinkTarget {
+    InternalPage {
+        page_index: u32,
+        #[serde(default)]
+        target_y: Option<f32>,
+    },
+    ExternalUri {
+        uri: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfPageLink {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub target: PdfLinkTarget,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfPageAnnotation {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub kind: String,
+    pub contents: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub modified_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfDocumentAnnotationItem {
+    pub page_index: u32,
+    pub annot_index: u32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub kind: String,
+    pub contents: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub modified_date: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PdfRenderedPrintPage {
+    pub width: u32,
+    pub height: u32,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub bgra: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PdfSearchMatchRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfSearchMatch {
+    pub page_index: u32,
+    pub rects: Vec<PdfSearchMatchRect>,
+    pub snippet_before: String,
+    pub snippet_match: String,
+    pub snippet_after: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfSearchResponse {
+    pub total_matches: usize,
+    pub truncated: bool,
+    pub matches: Vec<PdfSearchMatch>,
+    #[serde(default)]
+    pub scanned_no_text: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PdfContentBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl PdfContentBox {
+    pub fn full() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfTextSpan {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Intrinsic clockwise text orientation in degrees (`0`, `90`, `180`, `270`) derived from the page `/Rotate`.
+    #[serde(default)]
+    pub angle_deg: u16,
+}
+
+/// Normalized `[0.0, 1.0]` sub-page crop region for high-zoom viewport rendering (Scheme A).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PdfRenderCrop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PdfRenderRequest {
+    pub page_index: u32,
+    pub scale: f32,
+    pub rotation_deg: u16,
+    pub crop: Option<PdfRenderCrop>,
+    pub priority: RenderPriority,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct QuantizedCrop {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+}
+
+impl QuantizedCrop {
+    fn from_crop(crop: PdfRenderCrop) -> Self {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 1000.0).round() as u16;
+        Self {
+            x: q(crop.x),
+            y: q(crop.y),
+            w: q(crop.w),
+            h: q(crop.h),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RenderKey {
+    page_index: u32,
+    scale_milli: u32,
+    rotation_code: u8,
+    crop: Option<QuantizedCrop>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct GlobalRenderKey {
+    session_id: u64,
+    key: RenderKey,
+}
+
+struct CachedEncodedPage {
+    bytes: Arc<[u8]>,
+    mime: &'static str,
+}
+
+struct PagePngLruCache {
+    map: HashMap<GlobalRenderKey, CachedEncodedPage>,
+    order: VecDeque<GlobalRenderKey>,
+    total_bytes: usize,
+    budget_bytes: usize,
+}
+
+impl PagePngLruCache {
+    fn new(budget_bytes: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            total_bytes: 0,
+            budget_bytes,
+        }
+    }
+
+    fn contains(&self, key: GlobalRenderKey) -> bool {
+        self.map.contains_key(&key)
+    }
+
+    fn get(&mut self, key: GlobalRenderKey) -> Option<(Arc<[u8]>, &'static str)> {
+        if let Some(hit) = self.map.get(&key) {
+            let out = (Arc::clone(&hit.bytes), hit.mime);
+            if let Some(pos) = self.order.iter().position(|&k| k == key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key);
+            return Some(out);
+        }
+        None
+    }
+
+    fn insert(&mut self, key: GlobalRenderKey, bytes: Arc<[u8]>, mime: &'static str) {
+        let len = bytes.len();
+        if len > self.budget_bytes {
+            return;
+        }
+        if let Some(old) = self.map.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes.len());
+            if let Some(pos) = self.order.iter().position(|&k| k == key) {
+                self.order.remove(pos);
+            }
+        }
+        while self.total_bytes + len > self.budget_bytes {
+            let Some(evict) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(ev_entry) = self.map.remove(&evict) {
+                self.total_bytes = self.total_bytes.saturating_sub(ev_entry.bytes.len());
+            }
+        }
+        self.total_bytes += len;
+        self.map.insert(key, CachedEncodedPage { bytes, mime });
+        self.order.push_back(key);
+    }
+
+    fn evict_session(&mut self, session_id: u64) {
+        self.order.retain(|k| k.session_id != session_id);
+        let mut removed_bytes = 0usize;
+        self.map.retain(|k, v| {
+            if k.session_id == session_id {
+                removed_bytes = removed_bytes.saturating_add(v.bytes.len());
+                false
+            } else {
+                true
+            }
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(removed_bytes);
+    }
+}
+
+/// Shared multi-tab PDF page render LRU cache enforcing a global memory budget across all open PDFs.
+pub struct GlobalPdfRenderCache {
+    inner: Mutex<PagePngLruCache>,
+}
+
+impl GlobalPdfRenderCache {
+    pub fn new(budget_bytes: usize) -> Self {
+        Self {
+            inner: Mutex::new(PagePngLruCache::new(budget_bytes)),
+        }
+    }
+
+    pub fn default_shared() -> Arc<Self> {
+        Arc::new(Self::new(DEFAULT_GLOBAL_RENDER_CACHE_BYTES))
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .total_bytes
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .map
+            .len()
+    }
+
+    pub fn evict_session(&self, session_id: u64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .evict_session(session_id);
+    }
+
+    fn contains(&self, key: GlobalRenderKey) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(key)
+    }
+
+    fn get(&self, key: GlobalRenderKey) -> Option<(Arc<[u8]>, &'static str)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+    }
+
+    fn insert(&self, key: GlobalRenderKey, bytes: Arc<[u8]>, mime: &'static str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, bytes, mime);
+    }
+}
+
+struct BoundedPageLru<T: Clone> {
+    map: HashMap<u32, T>,
+    order: VecDeque<u32>,
+    max_pages: usize,
+}
+
+impl<T: Clone> BoundedPageLru<T> {
+    fn new(max_pages: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            max_pages: max_pages.max(1),
+        }
+    }
+
+    fn get(&mut self, page_index: u32) -> Option<T> {
+        if let Some(hit) = self.map.get(&page_index).cloned() {
+            if let Some(pos) = self.order.iter().position(|&k| k == page_index) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(page_index);
+            return Some(hit);
+        }
+        None
+    }
+
+    fn insert(&mut self, page_index: u32, value: T) {
+        if self.map.contains_key(&page_index) {
+            if let Some(pos) = self.order.iter().position(|&k| k == page_index) {
+                self.order.remove(pos);
+            }
+        } else if self.order.len() >= self.max_pages {
+            if let Some(evict) = self.order.pop_front() {
+                self.map.remove(&evict);
+            }
+        }
+        self.map.insert(page_index, value);
+        self.order.push_back(page_index);
+    }
+}
+
+enum LockedBacking {
+    Memory(Vec<u8>),
+    Stream { total_len: u64 },
+}
+
+enum PdfState {
+    PendingPlugin,
+    Locked {
+        library_path: PathBuf,
+        backing: LockedBacking,
+    },
+    Ready {
+        doc: Arc<PdfiumDoc>,
+    },
+}
+
+pub struct PdfViewerSession {
+    session_id: u64,
+    handle: Arc<dyn ResourceHandle>,
+    title: String,
+    stream_threshold_bytes: u64,
+    state: Mutex<PdfState>,
+    info_cache: Mutex<Option<PdfDocumentInfo>>,
+    render_cache: Arc<GlobalPdfRenderCache>,
+    text_cache: Mutex<BoundedPageLru<Vec<PdfTextSpan>>>,
+    content_box_cache: Mutex<BoundedPageLru<PdfContentBox>>,
+    links_cache: Mutex<BoundedPageLru<Vec<PdfPageLink>>>,
+    annotations_cache: Mutex<BoundedPageLru<Vec<PdfPageAnnotation>>>,
+    link_context: Mutex<Option<Arc<DocumentLinkContext>>>,
+    prefetch_cancel: Mutex<CancelToken>,
+    was_encrypted: Mutex<bool>,
+}
+
+impl Drop for PdfViewerSession {
+    fn drop(&mut self) {
+        self.render_cache.evict_session(self.session_id);
+    }
+}
+
+impl PdfViewerSession {
+    pub fn open(
+        handle: Arc<dyn ResourceHandle>,
+        title: String,
+        pdfium_entry_path: Option<&Path>,
+    ) -> Result<Self, AppError> {
+        Self::open_with_options(
+            handle,
+            title,
+            pdfium_entry_path,
+            STREAMING_THRESHOLD_BYTES,
+            Arc::new(GlobalPdfRenderCache::new(MAX_RENDER_CACHE_BYTES)),
+        )
+    }
+
+    pub fn open_with_shared_cache(
+        handle: Arc<dyn ResourceHandle>,
+        title: String,
+        pdfium_entry_path: Option<&Path>,
+        shared_cache: Arc<GlobalPdfRenderCache>,
+    ) -> Result<Self, AppError> {
+        Self::open_with_options(
+            handle,
+            title,
+            pdfium_entry_path,
+            STREAMING_THRESHOLD_BYTES,
+            shared_cache,
+        )
+    }
+
+    pub fn open_with_stream_threshold(
+        handle: Arc<dyn ResourceHandle>,
+        title: String,
+        pdfium_entry_path: Option<&Path>,
+        stream_threshold_bytes: u64,
+    ) -> Result<Self, AppError> {
+        Self::open_with_options(
+            handle,
+            title,
+            pdfium_entry_path,
+            stream_threshold_bytes,
+            Arc::new(GlobalPdfRenderCache::new(MAX_RENDER_CACHE_BYTES)),
+        )
+    }
+
+    fn open_with_options(
+        handle: Arc<dyn ResourceHandle>,
+        title: String,
+        pdfium_entry_path: Option<&Path>,
+        stream_threshold_bytes: u64,
+        render_cache: Arc<GlobalPdfRenderCache>,
+    ) -> Result<Self, AppError> {
+        let size_hint = resolve_stream_size(handle.as_ref());
+        if let Some(sz) = size_hint {
+            if sz > MAX_PDF_STREAM_BYTES {
+                return Err(AppError::corrupted_document("PDF exceeds 2GB safety limit"));
+            }
+        }
+
+        let use_streaming = size_hint.is_some_and(|sz| sz > stream_threshold_bytes);
+
+        let initial_state = if use_streaming {
+            let total_len = size_hint.unwrap_or(0);
+            let mut reader = handle.open_seekable_reader()?;
+            validate_pdf_stream(reader.as_mut(), total_len)?;
+            match pdfium_entry_path {
+                Some(entry) => match PdfiumDoc::open_stream(entry, reader, total_len, None) {
+                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
+                    Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
+                        library_path: entry.to_path_buf(),
+                        backing: LockedBacking::Stream { total_len },
+                    },
+                    Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
+                        library_path: entry.to_path_buf(),
+                        backing: LockedBacking::Memory(locked_bytes),
+                    },
+                    Err(OpenPdfError::App(e)) => return Err(e),
+                },
+                None => PdfState::PendingPlugin,
+            }
+        } else {
+            let bytes = read_all_bytes(handle.as_ref(), size_hint)?;
+            // Immediately validates PDF header, EOF, and startxref before touching FFI;
+            // also releases Windows file handle right after reading.
+            validate_pdf_structure(&bytes)?;
+
+            match pdfium_entry_path {
+                Some(entry) => match PdfiumDoc::open_memory(entry, bytes, None) {
+                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
+                    Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
+                        library_path: entry.to_path_buf(),
+                        backing: LockedBacking::Memory(locked_bytes),
+                    },
+                    Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
+                        library_path: entry.to_path_buf(),
+                        backing: LockedBacking::Stream {
+                            total_len: size_hint.unwrap_or(0),
+                        },
+                    },
+                    Err(OpenPdfError::App(e)) => return Err(e),
+                },
+                None => PdfState::PendingPlugin,
+            }
+        };
+
+        let initial_encrypted = matches!(initial_state, PdfState::Locked { .. });
+
+        Ok(Self {
+            session_id: NEXT_PDF_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            handle,
+            title,
+            stream_threshold_bytes,
+            state: Mutex::new(initial_state),
+            info_cache: Mutex::new(None),
+            render_cache,
+            text_cache: Mutex::new(BoundedPageLru::new(MAX_TEXT_CACHE_PAGES)),
+            content_box_cache: Mutex::new(BoundedPageLru::new(MAX_CONTENT_BOX_CACHE_PAGES)),
+            links_cache: Mutex::new(BoundedPageLru::new(MAX_LINKS_CACHE_PAGES)),
+            annotations_cache: Mutex::new(BoundedPageLru::new(MAX_ANNOTATIONS_CACHE_PAGES)),
+            link_context: Mutex::new(None),
+            prefetch_cancel: Mutex::new(CancelToken::new()),
+            was_encrypted: Mutex::new(initial_encrypted),
+        })
+    }
+
+    pub fn is_streaming(&self) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        match &*guard {
+            PdfState::Ready { doc } => doc.is_streaming(),
+            PdfState::Locked {
+                backing: LockedBacking::Stream { .. },
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    pub fn attach_pdfium(&self, library_path: &Path) -> Result<PdfDocumentInfo, AppError> {
+        let needs_load = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            matches!(*guard, PdfState::PendingPlugin)
+        };
+        if needs_load {
+            let size_hint = resolve_stream_size(self.handle.as_ref());
+            let use_streaming = size_hint.is_some_and(|sz| sz > self.stream_threshold_bytes);
+            let next_state = if use_streaming {
+                let total_len = size_hint.unwrap_or(0);
+                let mut reader = self.handle.open_seekable_reader()?;
+                validate_pdf_stream(reader.as_mut(), total_len)?;
+                match PdfiumDoc::open_stream(library_path, reader, total_len, None) {
+                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
+                    Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
+                        library_path: library_path.to_path_buf(),
+                        backing: LockedBacking::Stream { total_len },
+                    },
+                    Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
+                        library_path: library_path.to_path_buf(),
+                        backing: LockedBacking::Memory(locked_bytes),
+                    },
+                    Err(OpenPdfError::App(e)) => return Err(e),
+                }
+            } else {
+                let bytes = read_all_bytes(self.handle.as_ref(), size_hint)?;
+                validate_pdf_structure(&bytes)?;
+                match PdfiumDoc::open_memory(library_path, bytes, None) {
+                    Ok(doc) => PdfState::Ready { doc: Arc::new(doc) },
+                    Err(OpenPdfError::PasswordRequiredMemory(locked_bytes)) => PdfState::Locked {
+                        library_path: library_path.to_path_buf(),
+                        backing: LockedBacking::Memory(locked_bytes),
+                    },
+                    Err(OpenPdfError::PasswordRequiredStream) => PdfState::Locked {
+                        library_path: library_path.to_path_buf(),
+                        backing: LockedBacking::Stream {
+                            total_len: size_hint.unwrap_or(0),
+                        },
+                    },
+                    Err(OpenPdfError::App(e)) => return Err(e),
+                }
+            };
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if matches!(*guard, PdfState::PendingPlugin) {
+                if matches!(next_state, PdfState::Locked { .. }) {
+                    *self.was_encrypted.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                }
+                *guard = next_state;
+                *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            }
+        }
+        self.info()
+    }
+
+    /// Unlocks a password-protected PDF in memory without persisting the password anywhere.
+    pub fn unlock(&self, password: &str) -> Result<PdfDocumentInfo, AppError> {
+        enum UnlockSource {
+            Memory(PathBuf, Vec<u8>),
+            Stream(PathBuf, u64),
+        }
+
+        let source = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::PendingPlugin => {
+                    return Err(AppError::plugin_not_installed("omniview.viewer.pdfium"))
+                }
+                PdfState::Ready { .. } => {
+                    drop(guard);
+                    return self.info();
+                }
+                PdfState::Locked {
+                    library_path,
+                    backing: LockedBacking::Memory(bytes),
+                } => UnlockSource::Memory(library_path.clone(), bytes.clone()),
+                PdfState::Locked {
+                    library_path,
+                    backing: LockedBacking::Stream { total_len },
+                } => UnlockSource::Stream(library_path.clone(), *total_len),
+            }
+        };
+
+        let open_res = match source {
+            UnlockSource::Memory(library_path, bytes_clone) => {
+                PdfiumDoc::open_memory(&library_path, bytes_clone, Some(password))
+            }
+            UnlockSource::Stream(library_path, total_len) => {
+                let reader = self.handle.open_seekable_reader()?;
+                PdfiumDoc::open_stream(&library_path, reader, total_len, Some(password))
+            }
+        };
+
+        match open_res {
+            Ok(doc) => {
+                let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                *guard = PdfState::Ready { doc: Arc::new(doc) };
+                *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                drop(guard);
+                self.info()
+            }
+            Err(OpenPdfError::PasswordRequiredMemory(_) | OpenPdfError::PasswordRequiredStream) => {
+                Err(AppError::permission_denied("pdf_password_incorrect"))
+            }
+            Err(OpenPdfError::App(e)) => Err(e),
+        }
+    }
+
+    pub fn info(&self) -> Result<PdfDocumentInfo, AppError> {
+        let doc_opt = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match &*guard {
+                PdfState::PendingPlugin => {
+                    return Ok(PdfDocumentInfo {
+                        plugin_installed: false,
+                        password_required: false,
+                        page_count: 0,
+                        title: self.title.clone(),
+                        pages: Vec::new(),
+                        outline: Vec::new(),
+                        metadata: PdfDocumentMetadata::default(),
+                        attachments: Vec::new(),
+                    });
+                }
+                PdfState::Locked { .. } => {
+                    return Ok(PdfDocumentInfo {
+                        plugin_installed: true,
+                        password_required: true,
+                        page_count: 0,
+                        title: self.title.clone(),
+                        pages: Vec::new(),
+                        outline: Vec::new(),
+                        metadata: PdfDocumentMetadata {
+                            encrypted: true,
+                            ..PdfDocumentMetadata::default()
+                        },
+                        attachments: Vec::new(),
+                    });
+                }
+                PdfState::Ready { doc } => Arc::clone(doc),
+            }
+        };
+
+        {
+            let cached = self.info_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(info) = cached.as_ref() {
+                return Ok(info.clone());
+            }
+        }
+
+        let pages = doc_opt.page_metrics()?;
+        let outline = doc_opt.outline()?;
+        let attachments = doc_opt.list_attachments().unwrap_or_default();
+        let mut metadata = doc_opt.metadata()?;
+        if *self.was_encrypted.lock().unwrap_or_else(|p| p.into_inner()) {
+            metadata.encrypted = true;
+        }
+        {
+            let mut ctx_guard = self.link_context.lock().unwrap_or_else(|p| p.into_inner());
+            if ctx_guard.is_none() {
+                *ctx_guard = Some(Arc::new(DocumentLinkContext::from_outline(
+                    &outline,
+                    pages.len() as u32,
+                )));
+            }
+        }
+        let built = PdfDocumentInfo {
+            plugin_installed: true,
+            password_required: false,
+            page_count: pages.len() as u32,
+            title: self.title.clone(),
+            pages,
+            outline,
+            metadata,
+            attachments,
+        };
+        *self.info_cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(built.clone());
+        Ok(built)
+    }
+
+    fn get_ready_doc(&self) -> Result<Arc<PdfiumDoc>, AppError> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        match &*guard {
+            PdfState::PendingPlugin => {
+                Err(AppError::plugin_not_installed("omniview.viewer.pdfium"))
+            }
+            PdfState::Locked { .. } => Err(AppError::permission_denied("pdf_password_required")),
+            PdfState::Ready { doc } => Ok(Arc::clone(doc)),
+        }
+    }
+
+    fn build_render_key(req: PdfRenderRequest) -> RenderKey {
+        let max_scale = if req.crop.is_some() { 8.0 } else { 4.0 };
+        RenderKey {
+            page_index: req.page_index,
+            scale_milli: (req.scale.clamp(0.2, max_scale) * 1000.0).round() as u32,
+            rotation_code: normalize_rotation_code(req.rotation_deg) as u8,
+            crop: req.crop.map(QuantizedCrop::from_crop),
+        }
+    }
+
+    fn global_render_key(&self, req: PdfRenderRequest) -> GlobalRenderKey {
+        GlobalRenderKey {
+            session_id: self.session_id,
+            key: Self::build_render_key(req),
+        }
+    }
+
+    pub fn render_page(
+        &self,
+        page_index: u32,
+        scale: f32,
+        cancel: &CancelToken,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let (bytes, mime) = self.render_page_with_options(
+            PdfRenderRequest {
+                page_index,
+                scale,
+                rotation_deg: 0,
+                crop: None,
+                priority: if scale <= 0.35 {
+                    RenderPriority::Low
+                } else {
+                    RenderPriority::High
+                },
+            },
+            cancel,
+        )?;
+        Ok((bytes.to_vec(), mime))
+    }
+
+    pub fn render_page_with_options(
+        &self,
+        req: PdfRenderRequest,
+        cancel: &CancelToken,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        let key = self.global_render_key(req);
+        if let Some((hit_bytes, hit_mime)) = self.render_cache.get(key) {
+            return Ok((hit_bytes, hit_mime));
+        }
+
+        let doc = self.get_ready_doc()?;
+        let (encoded_vec, mime) = doc.render_page_encoded(
+            req.page_index,
+            req.scale,
+            req.rotation_deg,
+            req.crop,
+            req.priority,
+            cancel,
+        )?;
+        let encoded: Arc<[u8]> = Arc::from(encoded_vec);
+
+        self.render_cache.insert(key, Arc::clone(&encoded), mime);
+        Ok((encoded, mime))
+    }
+
+    /// Cancels any previous prefetch batch for this session and returns a fresh token.
+    pub fn reset_prefetch_token(&self) -> CancelToken {
+        let mut guard = self
+            .prefetch_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.cancel();
+        let next = CancelToken::new();
+        *guard = next.clone();
+        next
+    }
+
+    /// Background best-effort prefetch for adjacent pages at `Normal` priority.
+    /// Automatically yields if high-priority visible renders are waiting or cancelled.
+    pub fn prefetch_pages(&self, page_indices: &[u32], scale: f32, rotation_deg: u16) {
+        let cancel = self.reset_prefetch_token();
+        self.prefetch_pages_with_cancel(page_indices, scale, rotation_deg, &cancel);
+    }
+
+    pub fn prefetch_pages_with_cancel(
+        &self,
+        page_indices: &[u32],
+        scale: f32,
+        rotation_deg: u16,
+        cancel: &CancelToken,
+    ) {
+        let Ok(doc) = self.get_ready_doc() else {
+            return;
+        };
+        for &page_index in page_indices.iter().take(4) {
+            if cancel.is_cancelled() || PdfiumScheduler::global().has_high_priority_waiter() {
+                break;
+            }
+            let req = PdfRenderRequest {
+                page_index,
+                scale: scale.clamp(0.2, 3.0),
+                rotation_deg,
+                crop: None,
+                priority: RenderPriority::Normal,
+            };
+            let key = self.global_render_key(req);
+            if self.render_cache.contains(key) {
+                continue;
+            }
+            if let Ok((encoded_vec, mime)) = doc.render_page_encoded(
+                req.page_index,
+                req.scale,
+                req.rotation_deg,
+                None,
+                RenderPriority::Normal,
+                cancel,
+            ) {
+                self.render_cache.insert(key, Arc::from(encoded_vec), mime);
+            }
+        }
+    }
+
+    pub fn get_page_text(&self, page_index: u32) -> Result<Vec<PdfTextSpan>, AppError> {
+        {
+            let mut cache = self.text_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(page_index) {
+                return Ok(hit);
+            }
+        }
+        let doc = self.get_ready_doc()?;
+        let spans = doc.extract_page_text_spans(page_index)?;
+        let mut cache = self.text_cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.insert(page_index, spans.clone());
+        Ok(spans)
+    }
+
+    pub fn get_page_content_box(&self, page_index: u32) -> Result<PdfContentBox, AppError> {
+        {
+            let mut cache = self
+                .content_box_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(page_index) {
+                return Ok(hit);
+            }
+        }
+        let doc = self.get_ready_doc()?;
+        let bbox = doc.compute_page_content_box(page_index)?;
+        let mut cache = self
+            .content_box_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cache.insert(page_index, bbox);
+        Ok(bbox)
+    }
+
+    fn get_or_build_link_context(
+        &self,
+        doc: &PdfiumDoc,
+    ) -> Result<Arc<DocumentLinkContext>, AppError> {
+        {
+            let guard = self.link_context.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(ctx) = &*guard {
+                return Ok(Arc::clone(ctx));
+            }
+        }
+        let pages = doc.page_metrics()?;
+        let outline = doc.outline()?;
+        let built = Arc::new(DocumentLinkContext::from_outline(
+            &outline,
+            pages.len() as u32,
+        ));
+        let mut guard = self.link_context.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(Arc::clone(guard.get_or_insert_with(|| Arc::clone(&built))))
+    }
+
+    pub fn get_page_links(&self, page_index: u32) -> Result<Vec<PdfPageLink>, AppError> {
+        {
+            let mut cache = self.links_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(page_index) {
+                return Ok(hit);
+            }
+        }
+        let doc = self.get_ready_doc()?;
+        let ctx = self.get_or_build_link_context(&doc)?;
+        let raw_links = doc.extract_page_links_with_text(page_index)?;
+        let links = ctx.repair_page_links(page_index, raw_links);
+        let mut cache = self.links_cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.insert(page_index, links.clone());
+        Ok(links)
+    }
+
+    pub fn get_page_annotations(
+        &self,
+        page_index: u32,
+    ) -> Result<Vec<PdfPageAnnotation>, AppError> {
+        {
+            let mut cache = self
+                .annotations_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(page_index) {
+                return Ok(hit);
+            }
+        }
+        let doc = self.get_ready_doc()?;
+        let annots = doc.extract_page_annotations(page_index)?;
+        let mut cache = self
+            .annotations_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cache.insert(page_index, annots.clone());
+        Ok(annots)
+    }
+
+    pub fn list_all_annotations(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Vec<PdfDocumentAnnotationItem>, AppError> {
+        let info = self.info()?;
+        const MAX_DOC_ANNOTS: usize = 1000;
+        let mut all = Vec::new();
+        for p_idx in 0..info.page_count {
+            if cancel.is_cancelled() || all.len() >= MAX_DOC_ANNOTS {
+                break;
+            }
+            let page_annots = self.get_page_annotations(p_idx)?;
+            for (annot_idx, a) in page_annots.into_iter().enumerate() {
+                if all.len() >= MAX_DOC_ANNOTS {
+                    break;
+                }
+                all.push(PdfDocumentAnnotationItem {
+                    page_index: p_idx,
+                    annot_index: annot_idx as u32,
+                    x: a.x,
+                    y: a.y,
+                    w: a.w,
+                    h: a.h,
+                    kind: a.kind,
+                    contents: a.contents,
+                    author: a.author,
+                    modified_date: a.modified_date,
+                });
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn extract_attachment(&self, index: u32) -> Result<(String, Vec<u8>), AppError> {
+        let doc = self.get_ready_doc()?;
+        doc.extract_attachment(index)
+    }
+
+    pub fn render_page_for_print(
+        &self,
+        page_index: u32,
+        max_dim_px: u32,
+        cancel: &CancelToken,
+    ) -> Result<PdfRenderedPrintPage, AppError> {
+        let doc = self.get_ready_doc()?;
+        doc.render_page_bgra_for_print(page_index, max_dim_px, cancel)
+    }
+
+    pub fn search_detailed(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        cancel: &CancelToken,
+    ) -> Result<PdfSearchResponse, AppError> {
+        let doc = self.get_ready_doc()?;
+        doc.search_document_detailed(query, case_sensitive, whole_word, cancel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_detailed_streaming(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        doc_id: u64,
+        request_id: u64,
+        cancel: &CancelToken,
+        sink: &dyn EventSink,
+    ) -> Result<PdfSearchResponse, AppError> {
+        let doc = self.get_ready_doc()?;
+        doc.search_document_detailed_streaming(
+            query,
+            case_sensitive,
+            whole_word,
+            cancel,
+            Some((doc_id, request_id, sink)),
+        )
+    }
+
+    pub fn search(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        doc_id: u64,
+        request_id: u64,
+        cancel: &CancelToken,
+        sink: &dyn EventSink,
+    ) -> Result<usize, AppError> {
+        let doc = self.get_ready_doc()?;
+        doc.search_document(query, case_sensitive, doc_id, request_id, cancel, sink)
+    }
+}
+
+fn resolve_stream_size(handle: &dyn ResourceHandle) -> Option<u64> {
+    if let Some(sz) = handle.size_bytes() {
+        return Some(sz);
+    }
+    let mut reader = handle.open_seekable_reader().ok()?;
+    reader.seek(SeekFrom::End(0)).ok()
+}
+
+fn read_all_bytes(
+    handle: &dyn ResourceHandle,
+    size_hint: Option<u64>,
+) -> Result<Vec<u8>, AppError> {
+    let mut reader = handle.open_reader()?;
+    let mut bytes = Vec::with_capacity(size_hint.unwrap_or(8192).min(16 * 1024 * 1024) as usize);
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| AppError::internal(format!("read pdf: {e}")))?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::{ErrorCode, ReadSeek, ResourceUri};
+    use std::io::Cursor;
+
+    struct MemPdf {
+        uri: ResourceUri,
+        bytes: Vec<u8>,
+    }
+    impl ResourceHandle for MemPdf {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+    }
+
+    #[test]
+    fn enforces_lru_render_cache_budget_with_zero_copy_arc() {
+        let mut cache = PagePngLruCache::new(100);
+        let key0 = GlobalRenderKey {
+            session_id: 1,
+            key: RenderKey {
+                page_index: 0,
+                scale_milli: 500,
+                rotation_code: 0,
+                crop: None,
+            },
+        };
+        let key1 = GlobalRenderKey {
+            session_id: 2,
+            key: RenderKey {
+                page_index: 1,
+                scale_milli: 500,
+                rotation_code: 1,
+                crop: Some(QuantizedCrop {
+                    x: 0,
+                    y: 0,
+                    w: 500,
+                    h: 500,
+                }),
+            },
+        };
+        cache.insert(key0, Arc::from(vec![1u8; 60]), "image/png");
+        cache.insert(key1, Arc::from(vec![2u8; 60]), "image/jpeg");
+        assert!(cache.get(key0).is_none());
+        let (hit_bytes, hit_mime) = cache.get(key1).expect("key1 retained");
+        assert_eq!(hit_bytes.len(), 60);
+        assert_eq!(hit_mime, "image/jpeg");
+
+        // Evicting session 2 releases its bytes immediately.
+        cache.evict_session(2);
+        assert_eq!(cache.total_bytes, 0);
+        assert!(cache.get(key1).is_none());
+
+        // BoundedPageLru evicts least-recently-used page when exceeding capacity.
+        let mut lru: BoundedPageLru<u32> = BoundedPageLru::new(2);
+        lru.insert(0, 10);
+        lru.insert(1, 20);
+        assert_eq!(lru.get(0), Some(10));
+        lru.insert(2, 30);
+        assert_eq!(lru.get(1), None);
+        assert_eq!(lru.get(0), Some(10));
+        assert_eq!(lru.get(2), Some(30));
+    }
+
+    #[test]
+    fn opens_valid_pdf_in_pending_plugin_mode_and_rejects_broken_pdf() {
+        let valid_uri = ResourceUri::parse("file:///D:/valid.pdf").unwrap();
+        let valid_bytes =
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n10\n%%EOF\n".to_vec();
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: valid_uri,
+                bytes: valid_bytes,
+            }),
+            "valid.pdf".to_string(),
+            None,
+        )
+        .expect("pending plugin session");
+        let info = session.info().expect("info");
+        assert!(!info.plugin_installed);
+        assert!(!info.password_required);
+
+        let bad_uri = ResourceUri::parse("file:///D:/bad.pdf").unwrap();
+        let err = match PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: bad_uri,
+                bytes: b"%PDF-CORRUPT".to_vec(),
+            }),
+            "bad.pdf".to_string(),
+            None,
+        ) {
+            Ok(_) => panic!("corrupted pdf must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, ErrorCode::CorruptedDocument);
+    }
+
+    fn build_broken_toc_test_pdf() -> Vec<u8> {
+        // 10-page PDF (0..9):
+        //   p0: Cover
+        //   p1: Contents with chapter-relative corrupted GoTo links:
+        //       "Chapter 1 Alpha" -> dest 0 (true: 3)
+        //       "1.1 Intro"       -> dest 1 (true: 4)
+        //       "1.2 Nested"      -> dest 2 (true: 5, not in outline)
+        //       "Chapter 2 Beta"  -> dest 0 (true: 7)
+        //       "2.1 Deep Dive"   -> dest 1 (true: 8)
+        //   Outlines accurately point to p1, p3, p4, p7, p8.
+        let page_count = 10usize;
+        let mut objs: Vec<Option<Vec<u8>>> = vec![None; 64];
+        let font_id = 3usize;
+        let pages_id = 2usize;
+        let first_page_id = 4usize; // pages: 4..13
+        let first_content_id = 14usize; // contents: 14..23
+        let first_annot_id = 24usize; // 5 link annots on page 1: 24..28
+        let outlines_id = 29usize;
+        let bm_base = 30usize; // 5 outline items: 30..34
+
+        objs[font_id] = Some(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+
+        let toc_lines = [
+            ("Chapter 1 Alpha", 0usize, 700),
+            ("1.1 Intro", 1usize, 660),
+            ("1.2 Nested", 2usize, 620),
+            ("Chapter 2 Beta", 0usize, 580),
+            ("2.1 Deep Dive", 1usize, 540),
+        ];
+
+        for (i, &(_, raw_dest_idx, y)) in toc_lines.iter().enumerate() {
+            let dest_page_obj = first_page_id + raw_dest_idx;
+            let annot = format!(
+                "<< /Type /Annot /Subtype /Link /Rect [60 {} 320 {}] /Border [0 0 0] /A << /S /GoTo /D [{} 0 R /Fit] >> >>",
+                y - 4,
+                y + 18,
+                dest_page_obj
+            );
+            objs[first_annot_id + i] = Some(annot.into_bytes());
+        }
+
+        let mut kids = String::new();
+        for p in 0..page_count {
+            let pid = first_page_id + p;
+            let cid = first_content_id + p;
+            kids.push_str(&format!("{pid} 0 R "));
+
+            let stream_text = if p == 1 {
+                let mut s = String::from("BT /F1 14 Tf\n");
+                for (label, _, y) in &toc_lines {
+                    s.push_str(&format!("1 0 0 1 70 {y} Tm ({label}) Tj\n"));
+                }
+                s.push_str("ET\n");
+                s
+            } else {
+                format!("BT /F1 14 Tf 70 700 Tm (Page {}) Tj ET\n", p + 1)
+            };
+            objs[cid] = Some(
+                format!(
+                    "<< /Length {} >>\nstream\n{}endstream",
+                    stream_text.len(),
+                    stream_text
+                )
+                .into_bytes(),
+            );
+
+            let annots_part = if p == 1 {
+                format!(
+                    " /Annots [{} 0 R {} 0 R {} 0 R {} 0 R {} 0 R]",
+                    first_annot_id,
+                    first_annot_id + 1,
+                    first_annot_id + 2,
+                    first_annot_id + 3,
+                    first_annot_id + 4
+                )
+            } else {
+                String::new()
+            };
+            objs[pid] = Some(
+                format!(
+                    "<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {cid} 0 R{annots_part} >>"
+                )
+                .into_bytes(),
+            );
+        }
+
+        objs[pages_id] = Some(
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.trim(),
+                page_count
+            )
+            .into_bytes(),
+        );
+
+        // Flat outline items (level 1): Contents(1), Chapter 1. Alpha(3), 1.1 Intro(4), Chapter 2. Beta(7), 2.1 Deep Dive(8)
+        // Nest 1.1 under Chapter 1 and 2.1 under Chapter 2 so chapter ranges [3..7) and [7..10) are cleanly structured.
+        let bm_contents = bm_base;
+        let bm_ch1 = bm_base + 1;
+        let bm_s11 = bm_base + 2;
+        let bm_ch2 = bm_base + 3;
+        let bm_s21 = bm_base + 4;
+
+        objs[outlines_id] = Some(
+            format!("<< /Type /Outlines /First {bm_contents} 0 R /Last {bm_ch2} 0 R /Count 5 >>")
+                .into_bytes(),
+        );
+        objs[bm_contents] = Some(
+            format!(
+                "<< /Title (Contents) /Parent {outlines_id} 0 R /Next {bm_ch1} 0 R /Dest [{} 0 R /Fit] >>",
+                first_page_id + 1
+            )
+            .into_bytes(),
+        );
+        objs[bm_ch1] = Some(
+            format!(
+                "<< /Title (Chapter 1. Alpha) /Parent {outlines_id} 0 R /Prev {bm_contents} 0 R /Next {bm_ch2} 0 R /First {bm_s11} 0 R /Last {bm_s11} 0 R /Count 1 /Dest [{} 0 R /Fit] >>",
+                first_page_id + 3
+            )
+            .into_bytes(),
+        );
+        objs[bm_s11] = Some(
+            format!(
+                "<< /Title (1.1 Intro) /Parent {bm_ch1} 0 R /Dest [{} 0 R /Fit] >>",
+                first_page_id + 4
+            )
+            .into_bytes(),
+        );
+        objs[bm_ch2] = Some(
+            format!(
+                "<< /Title (Chapter 2. Beta) /Parent {outlines_id} 0 R /Prev {bm_ch1} 0 R /First {bm_s21} 0 R /Last {bm_s21} 0 R /Count 1 /Dest [{} 0 R /Fit] >>",
+                first_page_id + 7
+            )
+            .into_bytes(),
+        );
+        objs[bm_s21] = Some(
+            format!(
+                "<< /Title (2.1 Deep Dive) /Parent {bm_ch2} 0 R /Dest [{} 0 R /Fit] >>",
+                first_page_id + 8
+            )
+            .into_bytes(),
+        );
+
+        objs[1] = Some(
+            format!("<< /Type /Catalog /Pages {pages_id} 0 R /Outlines {outlines_id} 0 R >>")
+                .into_bytes(),
+        );
+
+        let max_id = bm_s21;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = vec![0usize; max_id + 1];
+        for id in 1..=max_id {
+            offsets[id] = out.len();
+            let body = objs[id].as_ref().expect("object present");
+            out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_pos = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", max_id + 1).as_bytes());
+        for &off in &offsets[1..=max_id] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                max_id + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn self_heals_broken_chapter_relative_toc_links_with_real_pdfium() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+        let uri = ResourceUri::parse("file:///D:/broken_toc.pdf").unwrap();
+        let bytes = build_broken_toc_test_pdf();
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf { uri, bytes }),
+            "broken_toc.pdf".to_string(),
+            Some(&dll),
+        )
+        .expect("open synthetic broken-toc pdf");
+        let info = session.info().expect("info");
+        assert_eq!(info.page_count, 10);
+        assert_eq!(info.outline.len(), 5);
+
+        let links = session.get_page_links(1).expect("page 1 links");
+        assert_eq!(links.len(), 5);
+        let dests: Vec<u32> = links
+            .iter()
+            .map(|l| match l.target {
+                PdfLinkTarget::InternalPage { page_index, .. } => page_index,
+                PdfLinkTarget::ExternalUri { .. } => panic!("expected internal link"),
+            })
+            .collect();
+        // Raw destinations were [0, 1, 2, 0, 1]; repaired targets must be [3, 4, 5, 7, 8].
+        assert_eq!(dests, vec![3, 4, 5, 7, 8]);
+    }
+
+    fn build_xyz_dest_test_pdf() -> Vec<u8> {
+        // 3-page PDF where outline item "Midway Section" and a page-0 link both use
+        // `/XYZ 0 396 0` on page 2 (height 792 -> normalized top-down Y = 0.5).
+        let mut objs: Vec<Option<Vec<u8>>> = vec![None; 16];
+        objs[2] = Some(b"<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R] /Count 3 >>".to_vec());
+        objs[3] = Some(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+        let mk_stream = |s: &str| -> Vec<u8> {
+            format!("<< /Length {} >>\nstream\n{}endstream", s.len(), s).into_bytes()
+        };
+        objs[7] = Some(mk_stream(
+            "BT /F1 14 Tf 1 0 0 1 70 700 Tm (Jump to Midway) Tj ET\n",
+        ));
+        objs[8] = Some(mk_stream(
+            "BT /F1 14 Tf 1 0 0 1 70 700 Tm (Page Two) Tj ET\n",
+        ));
+        objs[9] = Some(mk_stream(
+            "BT /F1 14 Tf 1 0 0 1 70 396 Tm (Midway Target) Tj ET\n",
+        ));
+        objs[10] = Some(
+            b"<< /Type /Annot /Subtype /Link /Rect [60 690 260 720] /Border [0 0 0] /Dest [6 0 R /XYZ 0 396 0] >>".to_vec(),
+        );
+        objs[4] = Some(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R /Annots [10 0 R] >>".to_vec(),
+        );
+        objs[5] = Some(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>".to_vec(),
+        );
+        objs[6] = Some(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>".to_vec(),
+        );
+        objs[11] = Some(b"<< /Type /Outlines /First 12 0 R /Last 12 0 R /Count 1 >>".to_vec());
+        objs[12] = Some(
+            b"<< /Title (Midway Section) /Parent 11 0 R /Dest [6 0 R /XYZ 0 396 0] >>".to_vec(),
+        );
+        objs[1] = Some(b"<< /Type /Catalog /Pages 2 0 R /Outlines 11 0 R >>".to_vec());
+
+        let max_id = 12usize;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = vec![0usize; max_id + 1];
+        for id in 1..=max_id {
+            offsets[id] = out.len();
+            let body = objs[id].as_ref().expect("obj");
+            out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_pos = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", max_id + 1).as_bytes());
+        for &off in &offsets[1..=max_id] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                max_id + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn streams_pdf_via_custom_document_and_extracts_xyz_target_y_with_real_pdfium() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+        let uri = ResourceUri::parse("file:///D:/xyz_stream.pdf").unwrap();
+        let bytes = build_xyz_dest_test_pdf();
+        // Force streaming path (`threshold = 0`) to exercise `FPDF_LoadCustomDocument`.
+        let session = PdfViewerSession::open_with_stream_threshold(
+            Arc::new(MemPdf { uri, bytes }),
+            "xyz_stream.pdf".to_string(),
+            Some(&dll),
+            0,
+        )
+        .expect("open streaming pdf");
+        assert!(session.is_streaming());
+
+        let info = session.info().expect("info");
+        assert_eq!(info.page_count, 3);
+        assert_eq!(info.outline.len(), 1);
+        assert_eq!(info.outline[0].page_index, Some(2));
+        let outline_y = info.outline[0].target_y.expect("outline target_y");
+        assert!((outline_y - 0.5).abs() < 0.02, "got outline_y={outline_y}");
+
+        let links = session.get_page_links(0).expect("page 0 links");
+        assert_eq!(links.len(), 1);
+        match links[0].target {
+            PdfLinkTarget::InternalPage {
+                page_index,
+                target_y,
+            } => {
+                assert_eq!(page_index, 2);
+                let y = target_y.expect("link target_y");
+                assert!((y - 0.5).abs() < 0.02, "got link target_y={y}");
+            }
+            _ => panic!("expected internal link"),
+        }
+
+        // Verify rendering and search both work seamlessly over the custom stream.
+        let (png, mime) = session
+            .render_page(2, 1.0, &CancelToken::new())
+            .expect("render streamed page");
+        assert_eq!(mime, "image/png");
+        assert!(png.starts_with(b"\x89PNG"));
+
+        let search = session
+            .search_detailed("Midway Target", false, false, &CancelToken::new())
+            .expect("search streamed pdf");
+        assert_eq!(search.total_matches, 1);
+        assert_eq!(search.matches[0].page_index, 2);
+
+        // Verify per-char merged text extraction preserves complete line text without truncation
+        let spans = session.get_page_text(2).expect("extract page 2 text");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "Midway Target");
+        assert!(spans[0].w > 0.05 && spans[0].h > 0.01);
+    }
+
+    fn assemble_test_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = vec![0usize; objects.len() + 1];
+        for (idx, body) in objects.iter().enumerate() {
+            let id = idx + 1;
+            offsets[id] = out.len();
+            out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_pos = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for &off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn dark_pixel_bbox(png_bytes: &[u8]) -> (f32, f32, f32, f32) {
+        let img = image::load_from_memory(png_bytes)
+            .expect("decode png")
+            .to_rgb8();
+        let (w, h) = img.dimensions();
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+        for y in 0..h {
+            for x in 0..w {
+                let p = img.get_pixel(x, y);
+                if p[0] < 220 || p[1] < 220 || p[2] < 220 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        (
+            min_x as f32 / w as f32,
+            min_y as f32 / h as f32,
+            (max_x + 1 - min_x) as f32 / w as f32,
+            (max_y + 1 - min_y) as f32 / h as f32,
+        )
+    }
+
+    #[test]
+    fn aligns_text_links_search_and_dest_on_rotated_and_cropbox_pdfs_with_real_pdfium() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+
+        // 1) Intrinsic /Rotate 90 page
+        let rot_stream = "0 0 0 rg BT /F1 18 Tf 100 700 Td (IntrinsicRotatedText) Tj ET\n";
+        let rot_pdf = assemble_test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 90 /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [8 0 R] >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{rot_stream}endstream",
+                rot_stream.len()
+            )
+            .into_bytes(),
+            b"<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>".to_vec(),
+            b"<< /Title (TopOfRotatedPage) /Parent 6 0 R /Dest [4 0 R /XYZ 100 700 0] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Link /Rect [95 690 290 725] /Border [0 0 0] /A << /S /URI /URI (https://example.com/rot90) >> >>".to_vec(),
+        ]);
+
+        let rot_session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/rot90_verify.pdf").unwrap(),
+                bytes: rot_pdf,
+            }),
+            "rot90_verify.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open rotated pdf");
+
+        let (rot_png, _) = rot_session
+            .render_page(0, 1.0, &CancelToken::new())
+            .expect("render rot90");
+        let (rx, ry, _rw, _rh) = dark_pixel_bbox(&rot_png);
+        let rot_spans = rot_session.get_page_text(0).expect("rot90 text");
+        assert_eq!(rot_spans.len(), 1);
+        assert_eq!(rot_spans[0].angle_deg, 90);
+        assert!(
+            (rot_spans[0].x - rx).abs() < 0.04 && (rot_spans[0].y - ry).abs() < 0.04,
+            "rot90 span {:?} must align with rendered text ({rx:.3}, {ry:.3})",
+            rot_spans[0]
+        );
+        assert!(
+            rot_spans[0].h > rot_spans[0].w,
+            "rot90 span must be vertical"
+        );
+
+        let rot_links = rot_session.get_page_links(0).expect("rot90 links");
+        assert_eq!(rot_links.len(), 1);
+        assert!(
+            (rot_links[0].x - rx).abs() < 0.05 && (rot_links[0].y - ry).abs() < 0.05,
+            "rot90 link {:?} must align with rendered text ({rx:.3}, {ry:.3})",
+            rot_links[0]
+        );
+
+        let rot_search = rot_session
+            .search_detailed("IntrinsicRotatedText", false, false, &CancelToken::new())
+            .expect("rot90 search");
+        assert_eq!(rot_search.total_matches, 1);
+        let srect = rot_search.matches[0].rects[0];
+        assert!(
+            (srect.x - rx).abs() < 0.04 && (srect.y - ry).abs() < 0.04,
+            "rot90 search rect {:?} must align with rendered text ({rx:.3}, {ry:.3})",
+            srect
+        );
+
+        let rot_info = rot_session.info().expect("rot90 info");
+        let rot_dest_y = rot_info.outline[0].target_y.expect("rot90 target_y");
+        assert!(
+            (rot_dest_y - ry).abs() < 0.04,
+            "rot90 outline target_y={rot_dest_y} should match ry={ry}"
+        );
+
+        // 2) Non-zero /CropBox [100 100 500 700] inside /MediaBox [0 0 612 792]
+        let crop_stream = "0 0 0 rg BT /F1 16 Tf 150 650 Td (CropBoxText) Tj ET\n";
+        let crop_pdf = assemble_test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [100 100 500 700] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [8 0 R] >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{crop_stream}endstream",
+                crop_stream.len()
+            )
+            .into_bytes(),
+            b"<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>".to_vec(),
+            b"<< /Title (CropHeading) /Parent 6 0 R /Dest [4 0 R /XYZ 150 650 0] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Link /Rect [145 640 270 670] /Border [0 0 0] /A << /S /URI /URI (https://example.com/crop) >> >>".to_vec(),
+        ]);
+
+        let crop_session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/cropbox_verify.pdf").unwrap(),
+                bytes: crop_pdf,
+            }),
+            "cropbox_verify.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open cropbox pdf");
+
+        let (crop_png, _) = crop_session
+            .render_page(0, 2.0, &CancelToken::new())
+            .expect("render cropbox 2x");
+        // Verify compact RGB8 + Default + Sub PNG encoding (well under 200 KB for sparse 2x page)
+        assert!(
+            crop_png.len() < 128 * 1024,
+            "2x PNG must be compact RGB8 compressed, got {} bytes",
+            crop_png.len()
+        );
+        let (cx, cy, _cw, _ch) = dark_pixel_bbox(&crop_png);
+        let crop_spans = crop_session.get_page_text(0).expect("crop text");
+        assert_eq!(crop_spans.len(), 1);
+        assert_eq!(crop_spans[0].angle_deg, 0);
+        assert!(
+            (crop_spans[0].x - cx).abs() < 0.04 && (crop_spans[0].y - cy).abs() < 0.04,
+            "cropbox span {:?} must align with rendered text ({cx:.3}, {cy:.3})",
+            crop_spans[0]
+        );
+        // Second call hits text LRU cache with identical spans
+        assert_eq!(crop_session.get_page_text(0).unwrap().len(), 1);
+
+        let crop_links = crop_session.get_page_links(0).expect("crop links");
+        assert_eq!(crop_links.len(), 1);
+        assert!(
+            (crop_links[0].x - cx).abs() < 0.05 && (crop_links[0].y - cy).abs() < 0.05,
+            "cropbox link {:?} must align with rendered text ({cx:.3}, {cy:.3})",
+            crop_links[0]
+        );
+
+        let crop_info = crop_session.info().expect("crop info");
+        let crop_dest_y = crop_info.outline[0].target_y.expect("crop target_y");
+        assert!(
+            (crop_dest_y - 0.0833).abs() < 0.03,
+            "cropbox target_y={crop_dest_y} should be ~0.0833"
+        );
+    }
+
+    #[test]
+    fn preserves_null_dest_outline_containers_as_none_with_real_pdfium() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+        let mut objs: Vec<Vec<u8>> = Vec::new();
+        objs.push(b"<< /Type /Catalog /Pages 2 0 R /Outlines 12 0 R >>".to_vec());
+        objs.push(b"<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R 10 0 R] /Count 4 >>".to_vec());
+        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+        for i in 0..4 {
+            let content_id = 5 + i * 2;
+            objs.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+                )
+                .into_bytes(),
+            );
+            let s = format!("BT /F1 14 Tf 70 700 Td (Page {}) Tj ET\n", i + 1);
+            objs.push(format!("<< /Length {} >>\nstream\n{s}endstream", s.len()).into_bytes());
+        }
+        objs.push(b"<< /Type /Outlines /First 13 0 R /Last 14 0 R /Count 3 >>".to_vec());
+        objs.push(
+            b"<< /Title (Chapter 1) /Parent 12 0 R /Next 14 0 R /Dest [6 0 R /Fit] >>".to_vec(),
+        );
+        objs.push(
+            b"<< /Title (Part II Container) /Parent 12 0 R /Prev 13 0 R /First 15 0 R /Last 15 0 R /Count 1 >>"
+                .to_vec(),
+        );
+        objs.push(b"<< /Title (Chapter 2) /Parent 14 0 R /Dest [10 0 R /Fit] >>".to_vec());
+
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/nulldest_verify.pdf").unwrap(),
+                bytes: assemble_test_pdf(&objs),
+            }),
+            "nulldest_verify.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open nulldest pdf");
+
+        let info = session.info().expect("info");
+        assert_eq!(info.outline.len(), 3);
+        assert_eq!(info.outline[0].page_index, Some(1));
+        assert_eq!(info.outline[1].title, "Part II Container");
+        assert_eq!(info.outline[1].page_index, None);
+        assert_eq!(info.outline[2].page_index, Some(3));
+    }
+
+    #[test]
+    fn renders_acroform_text_field_without_ap_stream_and_reports_rotate_270_with_real_pdfium() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+
+        // 1) Blank page with an AcroForm /Tx widget containing /V but NO /AP appearance stream.
+        let form_pdf = assemble_test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /NeedAppearances true /DR << /Font << /Helv 3 0 R >> >> /DA (/Helv 18 Tf 0 g) >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (FullName) /V (OmniFormValue) /DA (/Helv 18 Tf 0 g) /Rect [100 600 420 660] /P 4 0 R >>".to_vec(),
+        ]);
+
+        let form_session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/acroform_no_ap.pdf").unwrap(),
+                bytes: form_pdf,
+            }),
+            "acroform_no_ap.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open acroform pdf");
+
+        let (form_img, mime) = form_session
+            .render_page(0, 1.5, &CancelToken::new())
+            .expect("render acroform page");
+        assert_eq!(mime, "image/png");
+        let (fx, fy, fw, fh) = dark_pixel_bbox(&form_img);
+        // Widget rect [100 600 420 660] on 612x792 maps to x in [0.16, 0.69], y in [0.16, 0.24].
+        assert!(
+            fw > 0.05
+                && fh > 0.005
+                && (0.14..=0.30).contains(&fx)
+                && (0.14..=0.28).contains(&fy),
+            "expected rendered AcroForm text inside widget rect, got bbox=({fx:.3}, {fy:.3}, {fw:.3}, {fh:.3})"
+        );
+
+        // 2) Intrinsic /Rotate 270 page reports angle_deg == 270 on extracted spans.
+        let rot270_stream = "0 0 0 rg BT /F1 18 Tf 100 700 Td (Rotated270Text) Tj ET\n";
+        let rot270_pdf = assemble_test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 270 /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{rot270_stream}endstream",
+                rot270_stream.len()
+            )
+            .into_bytes(),
+        ]);
+        let rot270_session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/rot270_verify.pdf").unwrap(),
+                bytes: rot270_pdf,
+            }),
+            "rot270_verify.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open rot270 pdf");
+        let spans270 = rot270_session.get_page_text(0).expect("rot270 text");
+        assert_eq!(spans270.len(), 1);
+        assert_eq!(spans270[0].angle_deg, 270);
+    }
+
+    #[test]
+    fn switches_high_entropy_scanned_page_to_jpeg_and_preserves_mime_in_cache() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+
+        // Deterministic photographic gradient + subtle paper grain to simulate a scanned PDF page.
+        let img_w: u32 = 512;
+        let img_h: u32 = 512;
+        let mut raw_rgb = Vec::with_capacity((img_w * img_h * 3) as usize);
+        let mut state: u32 = 0x1234_5678;
+        for y in 0..img_h {
+            let fy = y as f32 / img_h as f32;
+            for x in 0..img_w {
+                let fx = x as f32 / img_w as f32;
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let grain = ((state >> 24) as i32 % 13) - 6;
+                let r = (128.0 + 95.0 * (fx * 9.0 + fy * 3.0).sin() + grain as f32)
+                    .clamp(0.0, 255.0) as u8;
+                let g = (128.0 + 90.0 * (fy * 11.0 - fx * 4.0).cos() + grain as f32)
+                    .clamp(0.0, 255.0) as u8;
+                let b =
+                    (128.0 + 85.0 * ((fx + fy) * 7.0).sin() + grain as f32).clamp(0.0, 255.0) as u8;
+                raw_rgb.push(r);
+                raw_rgb.push(g);
+                raw_rgb.push(b);
+            }
+        }
+        let mut img_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width {img_w} /Height {img_h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            raw_rgb.len()
+        )
+        .into_bytes();
+        img_obj.extend_from_slice(&raw_rgb);
+        img_obj.extend_from_slice(b"\nendstream");
+
+        let draw_stream = "q 612 0 0 792 0 0 cm /Im0 Do Q\n";
+        let scanned_pdf = assemble_test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{draw_stream}endstream",
+                draw_stream.len()
+            )
+            .into_bytes(),
+            img_obj,
+        ]);
+
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/scanned_photo.pdf").unwrap(),
+                bytes: scanned_pdf,
+            }),
+            "scanned_photo.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open scanned pdf");
+
+        let (first_bytes, first_mime) = session
+            .render_page(0, 1.5, &CancelToken::new())
+            .expect("render scanned page");
+        assert_eq!(first_mime, "image/jpeg");
+        assert!(
+            first_bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+            "expected JPEG SOI header"
+        );
+        assert!(
+            first_bytes.len() < 450 * 1024,
+            "JPEG payload should be compact, got {} bytes",
+            first_bytes.len()
+        );
+
+        // Cache hit must preserve `image/jpeg` MIME and exact payload.
+        let (cached_bytes, cached_mime) = session
+            .render_page(0, 1.5, &CancelToken::new())
+            .expect("render cached scanned page");
+        assert_eq!(cached_mime, "image/jpeg");
+        assert_eq!(cached_bytes, first_bytes);
+    }
+
+    #[test]
+    fn extracts_readonly_annotations_and_evicts_shared_cache_on_drop_with_real_pdfium() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+
+        let pdf_bytes = assemble_test_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [6 0 R 7 0 R 8 0 R] >>".to_vec(),
+            b"<< /Length 41 >>\nstream\nBT /F1 16 Tf 80 700 Td (Annotated) Tj ET\nendstream".to_vec(),
+            b"<< /Type /Annot /Subtype /Text /Rect [100 680 124 704] /T (Alice) /Contents (Check theorem 2 proof) /M (D:20260501120000Z) >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Highlight /Rect [78 695 180 718] /T (Bob) /Contents (Key citation) >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Highlight /Rect [78 650 180 670] >>".to_vec(),
+        ]);
+
+        let shared_cache = Arc::new(GlobalPdfRenderCache::new(1024 * 1024));
+        let session_a = PdfViewerSession::open_with_shared_cache(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/annot_a.pdf").unwrap(),
+                bytes: pdf_bytes.clone(),
+            }),
+            "annot_a.pdf".into(),
+            Some(&dll),
+            Arc::clone(&shared_cache),
+        )
+        .expect("open annot_a");
+
+        let annots = session_a.get_page_annotations(0).expect("extract annots");
+        // Empty-contents highlight (obj 8) is skipped; Text + Highlight with Contents remain.
+        assert_eq!(annots.len(), 2);
+        assert_eq!(annots[0].kind, "note");
+        assert_eq!(annots[0].author.as_deref(), Some("Alice"));
+        assert_eq!(annots[0].contents, "Check theorem 2 proof");
+        assert_eq!(annots[1].kind, "highlight");
+        assert_eq!(annots[1].author.as_deref(), Some("Bob"));
+        assert_eq!(annots[1].contents, "Key citation");
+
+        // Shared cache tracks both sessions and frees session_a's entries immediately upon Drop.
+        let session_b = PdfViewerSession::open_with_shared_cache(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/annot_b.pdf").unwrap(),
+                bytes: pdf_bytes,
+            }),
+            "annot_b.pdf".into(),
+            Some(&dll),
+            Arc::clone(&shared_cache),
+        )
+        .expect("open annot_b");
+
+        let _ = session_a.render_page(0, 1.0, &CancelToken::new()).unwrap();
+        let _ = session_b.render_page(0, 1.0, &CancelToken::new()).unwrap();
+        assert_eq!(shared_cache.entry_count(), 2);
+        let bytes_both = shared_cache.total_bytes();
+        assert!(bytes_both > 0);
+
+        drop(session_a);
+        assert_eq!(shared_cache.entry_count(), 1);
+        assert!(shared_cache.total_bytes() < bytes_both);
+
+        drop(session_b);
+        assert_eq!(shared_cache.entry_count(), 0);
+        assert_eq!(shared_cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn streams_pdf_search_progress_batches_and_honors_cancel_with_real_pdfium() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+
+        // Build an 18-page PDF so the 16-page periodic progress flush + final done flush both trigger.
+        let mut objs: Vec<Vec<u8>> = Vec::new();
+        objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+        let mut kids = String::new();
+        for i in 0..18 {
+            let page_id = 4 + i * 2;
+            if i > 0 {
+                kids.push(' ');
+            }
+            kids.push_str(&format!("{page_id} 0 R"));
+        }
+        objs.push(format!("<< /Type /Pages /Kids [{kids}] /Count 18 >>").into_bytes());
+        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+        for i in 0..18 {
+            let content_id = 5 + i * 2;
+            objs.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+                )
+                .into_bytes(),
+            );
+            let txt = if i == 2 || i == 17 {
+                format!(
+                    "BT /F1 14 Tf 70 700 Td (OmniStreamNeedle page {}) Tj ET\n",
+                    i + 1
+                )
+            } else {
+                format!("BT /F1 14 Tf 70 700 Td (Filler page {}) Tj ET\n", i + 1)
+            };
+            objs.push(format!("<< /Length {} >>\nstream\n{txt}endstream", txt.len()).into_bytes());
+        }
+
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/stream_search.pdf").unwrap(),
+                bytes: assemble_test_pdf(&objs),
+            }),
+            "stream_search.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open stream search pdf");
+
+        struct VecSink(Mutex<Vec<omniview_core::EngineEvent>>);
+        impl EventSink for VecSink {
+            fn emit(&self, event: omniview_core::EngineEvent) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+
+        let sink = VecSink(Mutex::new(Vec::new()));
+        let res = session
+            .search_detailed_streaming(
+                "OmniStreamNeedle",
+                false,
+                false,
+                99,
+                777,
+                &CancelToken::new(),
+                &sink,
+            )
+            .expect("streaming search");
+        assert_eq!(res.total_matches, 2);
+
+        let events = sink.0.lock().unwrap();
+        let progress_events: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                omniview_core::EngineEvent::PdfSearchProgress {
+                    request_id,
+                    doc_id,
+                    scanned_pages,
+                    total_pages,
+                    matches,
+                    done,
+                    ..
+                } => Some((
+                    *request_id,
+                    *doc_id,
+                    *scanned_pages,
+                    *total_pages,
+                    matches.as_array().map_or(0, Vec::len),
+                    *done,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            progress_events.len() >= 2,
+            "expected periodic + final progress events, got {progress_events:?}"
+        );
+        assert!(progress_events
+            .iter()
+            .any(|e| !e.5 && e.2 == 16 && e.3 == 18));
+        let last = progress_events.last().unwrap();
+        assert_eq!(last.0, 777);
+        assert_eq!(last.1, 99);
+        assert_eq!(last.2, 18);
+        assert_eq!(last.3, 18);
+        assert!(last.5);
+        let streamed_total: usize = progress_events.iter().map(|e| e.4).sum();
+        assert_eq!(streamed_total, 2);
+
+        // Pre-cancelled token bails immediately without emitting any events.
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let cancel_sink = VecSink(Mutex::new(Vec::new()));
+        let cancelled_res = session.search_detailed_streaming(
+            "OmniStreamNeedle",
+            false,
+            false,
+            99,
+            778,
+            &cancelled,
+            &cancel_sink,
+        );
+        assert!(cancelled_res.is_err());
+        assert!(cancel_sink.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn extracts_attachments_lists_all_annotations_renders_print_bitmap_and_detects_scanned_pdf() {
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+        let attached_payload = b"invoice,amount\nINV-001,199.00\n";
+        // Build a 2-page no-text (scanned-style) PDF with an embedded CSV attachment and a page-2 comment annotation.
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 6 0 R >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [9 0 R] >>"
+                .to_vec(),
+            // Pure vector rectangle (0 text characters) -> simulates image-only/scanned PDF
+            b"<< /Length 28 >>\nstream\n0.2 0.3 0.4 rg 50 50 100 100 re f\nendstream".to_vec(),
+            b"<< /Names [(invoice.csv) 7 0 R] >>".to_vec(),
+            b"<< /Type /Filespec /F (../invoice.csv) /UF (../invoice.csv) /EF << /F 8 0 R >> >>"
+                .to_vec(),
+            format!(
+                "<< /Type /EmbeddedFile /Length {} >>\nstream\n{}\nendstream",
+                attached_payload.len(),
+                std::str::from_utf8(attached_payload).unwrap()
+            )
+            .into_bytes(),
+            b"<< /Type /Annot /Subtype /Text /Rect [100 600 124 624] /T (Reviewer) /Contents (Check total amount) >>"
+                .to_vec(),
+        ];
+
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/combo_a.pdf").unwrap(),
+                bytes: assemble_test_pdf(&objects),
+            }),
+            "combo-a.pdf".to_string(),
+            Some(&dll),
+        )
+        .expect("open");
+
+        // 1. Embedded attachment listed with path-traversal sanitized filename & exact extracted bytes
+        let info = session.info().expect("info");
+        assert_eq!(info.attachments.len(), 1);
+        assert_eq!(info.attachments[0].name, "invoice.csv");
+        assert_eq!(
+            info.attachments[0].size_bytes,
+            attached_payload.len() as u64
+        );
+        let (safe_name, raw_bytes) = session.extract_attachment(0).expect("extract attachment");
+        assert_eq!(safe_name, "invoice.csv");
+        assert_eq!(raw_bytes, attached_payload);
+
+        // 2. Document-wide annotations overview finds annotation on page 2 (index 1)
+        let all_annots = session
+            .list_all_annotations(&CancelToken::new())
+            .expect("list all annotations");
+        assert_eq!(all_annots.len(), 1);
+        assert_eq!(all_annots[0].page_index, 1);
+        assert_eq!(all_annots[0].author.as_deref(), Some("Reviewer"));
+        assert!(all_annots[0].contents.contains("Check total amount"));
+
+        // 3. Print BGRA bitmap renders crisply within requested dimension cap
+        let print_bmp = session
+            .render_page_for_print(0, 1200, &CancelToken::new())
+            .expect("render print page");
+        assert!(print_bmp.width > 0 && print_bmp.height <= 1200);
+        assert_eq!(
+            print_bmp.bgra.len(),
+            (print_bmp.width as usize) * (print_bmp.height as usize) * 4
+        );
+
+        // 4. Searching a 0-character scanned PDF sets scanned_no_text = true
+        let search_res = session
+            .search_detailed("anything", false, false, &CancelToken::new())
+            .expect("search");
+        assert_eq!(search_res.total_matches, 0);
+        assert!(search_res.scanned_no_text);
+    }
+}

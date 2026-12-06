@@ -1,0 +1,244 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EpubViewer } from '../components/EpubViewer';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+
+const baseEpubTab: DocOpenResponse = {
+  doc_id: 20,
+  file_id: 'epub-1',
+  uri: 'file:///D:/epubs/standard.epub',
+  viewer_kind: 'epub',
+  capabilities: {
+    read: true,
+    search: false,
+    outline: true,
+    text_extract: false,
+    edit: false,
+    export: false,
+  },
+  metadata: { title: 'standard.epub', mime_or_ext: 'epub', size_bytes: 5562 },
+  fast_fingerprint: 'fp-epub-1',
+  canonical_key: null,
+  last_anchor: null,
+  open_ms: 3,
+};
+
+describe('EpubViewer component', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({ tabs: [], activeDocId: null, epubViewStates: {} });
+  });
+
+  it('renders TOC, rewrites embedded asset URLs without script tags, and navigates chapters on click', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'OmniView Engineering Handbook',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1: Architecture', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Chapter 2: Performance', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+    });
+    const readSpy = vi
+      .spyOn(engineClient, 'epubReadChapter')
+      .mockImplementation(async (_docId, idx) =>
+        idx === 0
+          ? {
+              spine_index: 0,
+              title: 'Chapter 1: Architecture',
+              href: 'OEBPS/ch1.xhtml',
+              html: '<h1 data-ov-block="0">Chapter 1 Body</h1><img src="omniview-epub://res/OEBPS/images/cover.png" alt="Cover"/>',
+              prev_index: null,
+              next_index: 1,
+            }
+          : {
+              spine_index: 1,
+              title: 'Chapter 2: Performance',
+              href: 'OEBPS/ch2.xhtml',
+              html: '<h1 data-ov-block="0">Chapter 2 Body</h1><p data-ov-block="1">Fast zero-copy streaming.</p>',
+              prev_index: 0,
+              next_index: null,
+            },
+      );
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={baseEpubTab} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Chapter 1 Body')).toBeInTheDocument();
+    const coverImg = screen.getByAltText('Cover');
+    expect(coverImg.getAttribute('src')).toContain('/20/OEBPS/images/cover.png');
+    expect(screen.getByText('Ch 1 / 2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Chapter 2: Performance'));
+    expect(await screen.findByText('Chapter 2 Body')).toBeInTheDocument();
+    expect(readSpy).toHaveBeenCalledWith(20, 1);
+
+    fireEvent.click(screen.getByText('Single Page'));
+    expect(screen.getByText('Page 1 / 1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Two Pages'));
+    const stage = screen.getByTestId('epub-reading-stage');
+    const article = screen.getByTestId('epub-chapter-article');
+    expect(stage.className).toContain('overflow-x-auto');
+    expect(article.style.columnCount).toBe('2');
+    expect(article.style.padding).toBe('0px');
+  });
+
+  it('auto-activates vertical-rl mode with Ruby annotations and restores saved CFI chapter', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: '縱書注音測試集',
+      author: 'CJK Team',
+      language: 'ja',
+      page_progression: 'rtl',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'v1', href: 'OEBPS/v1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'v2', href: 'OEBPS/v2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: '第一幕', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/v1.xhtml' },
+        { title: '第二幕', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/v2.xhtml' },
+      ],
+    });
+    const resolveSpy = vi.spyOn(engineClient, 'epubResolveCfi').mockResolvedValue({
+      spine_index: 1,
+      block_index: 1,
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 1,
+      title: '第二幕',
+      href: 'OEBPS/v2.xhtml',
+      html: '<h1 data-ov-block="0">第二幕</h1><p data-ov-block="1"><ruby>閱讀<rt>ㄩㄝˋ ㄉㄨˊ</rt></ruby></p>',
+      prev_index: 0,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 21,
+            last_anchor: { kind: 'epub_cfi', spine_index: 1, cfi: 'epubcfi(/6/4!/4/1)' },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(resolveSpy).toHaveBeenCalledWith(21, 'epubcfi(/6/4!/4/1)');
+    });
+    const article = await screen.findByTestId('epub-chapter-article');
+    expect(article.className).toContain('ov-epub-vertical');
+    expect(article.innerHTML).toContain('<ruby>');
+    expect(screen.getByText('Vertical RTL')).toBeInTheDocument();
+  });
+
+  it('keeps stage.scrollTop at 0 in Two Pages spread, sets exact trackWidth, and never snaps back when tab.last_anchor updates', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Spread Stability Test',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+      ],
+    });
+    const readSpy = vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Chapter 1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<h1 data-ov-block="0">Spread Heading</h1><p data-ov-block="1">Body content</p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    const initialTab: DocOpenResponse = {
+      ...baseEpubTab,
+      doc_id: 22,
+      last_anchor: null,
+    };
+
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={initialTab} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Spread Heading')).toBeInTheDocument();
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    const stage = screen.getByTestId('epub-reading-stage');
+    Object.defineProperty(stage, 'clientWidth', { value: 1000, configurable: true });
+    Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
+    stage.scrollTop = 340;
+
+    // Switch to Two Pages spread
+    fireEvent.click(screen.getByText('Two Pages'));
+
+    const article = screen.getByTestId('epub-chapter-article');
+    Object.defineProperty(article, 'scrollWidth', { value: 2600, configurable: true });
+
+    // Open progressive-disclosure Aa popover and trigger re-measurement with 2600px width (1000 + 48 = 1048 stride -> 3 spreads)
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    fireEvent.click(screen.getByLabelText('Larger Font'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+    });
+
+    expect(stage.scrollTop).toBe(0);
+    expect(article.className).toContain('ov-epub-paginated');
+    const track = screen.getByTestId('epub-paginated-track');
+    // 3 * (1000 + 48) - 48 = 3096px
+    expect(track.style.minWidth).toBe('3096px');
+
+    // Advance to Page 2 / 3
+    fireEvent.click(screen.getByText('Next Page'));
+    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+    expect(stage.scrollLeft).toBe(1048);
+    expect(stage.scrollTop).toBe(0);
+
+    // Simulate debounced CFI save updating tab.last_anchor on the parent tab prop
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...initialTab,
+            last_anchor: { kind: 'epub_cfi', spine_index: 0, cfi: 'epubcfi(/6/2!/4/1)' },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+    expect(stage.scrollLeft).toBe(1048);
+  });
+});

@@ -1,0 +1,417 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import { FileTypeBadgeIcon, IconClose } from './Icons';
+import type { DocOpenResponse } from '../types/engine';
+import { formatResourceUriLocation } from '../utils/resourceUri';
+
+interface OpenTabsBarProps {
+  tabs: DocOpenResponse[];
+  activeDocId: number | null;
+  tabMenuOpen: boolean;
+  tabMenuWrapRef: RefObject<HTMLDivElement | null>;
+  onSelectTab: (docId: number) => void;
+  onCloseTab: (docId: number) => void;
+  onCloseOtherTabs: () => void;
+  onCloseAllTabs: () => void;
+  onToggleTabMenu: () => void;
+  onCloseTabMenu: () => void;
+  onOpenContextMenu: (e: ReactMouseEvent, uri: string, docId: number) => void;
+}
+
+interface OverflowMetrics {
+  canLeft: boolean;
+  canRight: boolean;
+  thumbWidthPct: number;
+  thumbStartPct: number;
+}
+
+export function OpenTabsBar({
+  tabs,
+  activeDocId,
+  tabMenuOpen,
+  tabMenuWrapRef,
+  onSelectTab,
+  onCloseTab,
+  onCloseOtherTabs,
+  onCloseAllTabs,
+  onToggleTabMenu,
+  onCloseTabMenu,
+  onOpenContextMenu,
+}: OpenTabsBarProps) {
+  const { t } = useTranslation('common');
+  const stripRef = useRef<HTMLElement | null>(null);
+  const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const [filterText, setFilterText] = useState('');
+  const [overflow, setOverflow] = useState<OverflowMetrics>({
+    canLeft: false,
+    canRight: false,
+    thumbWidthPct: 100,
+    thumbStartPct: 0,
+  });
+
+  const recomputeOverflow = useCallback(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const { scrollLeft, scrollWidth, clientWidth } = el;
+    const hasH = scrollWidth > clientWidth + 1;
+    const canLeft = hasH && scrollLeft > 1;
+    const canRight = hasH && scrollLeft + clientWidth < scrollWidth - 1;
+    const thumbWidthPct = hasH ? Math.max(10, Math.min(100, (clientWidth / scrollWidth) * 100)) : 100;
+    const maxScroll = Math.max(1, scrollWidth - clientWidth);
+    const thumbStartPct = hasH ? (scrollLeft / maxScroll) * (100 - thumbWidthPct) : 0;
+    setOverflow((prev) => {
+      if (
+        prev.canLeft === canLeft &&
+        prev.canRight === canRight &&
+        Math.abs(prev.thumbWidthPct - thumbWidthPct) < 0.5 &&
+        Math.abs(prev.thumbStartPct - thumbStartPct) < 0.5
+      ) {
+        return prev;
+      }
+      return { canLeft, canRight, thumbWidthPct, thumbStartPct };
+    });
+  }, []);
+
+  // Track strip resize & tab count changes
+  useEffect(() => {
+    recomputeOverflow();
+    const el = stripRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(recomputeOverflow);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [tabs.length, recomputeOverflow]);
+
+  // Convert vertical mouse wheel over tab strip into smooth horizontal scrolling
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+        recomputeOverflow();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [recomputeOverflow]);
+
+  // Auto-reveal active tab whenever activeDocId or tabs change
+  useEffect(() => {
+    if (activeDocId === null) return;
+    const target = tabElsRef.current.get(activeDocId);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+    const timer = window.setTimeout(recomputeOverflow, 180);
+    return () => window.clearTimeout(timer);
+  }, [activeDocId, tabs.length, recomputeOverflow]);
+
+  // Reset & focus search input when All-Tabs popover opens
+  useEffect(() => {
+    if (!tabMenuOpen) {
+      setFilterText('');
+      return;
+    }
+    if (tabs.length >= 5) {
+      window.setTimeout(() => filterInputRef.current?.focus(), 0);
+    }
+  }, [tabMenuOpen, tabs.length]);
+
+  const scrollStripBy = (direction: -1 | 1) => {
+    const el = stripRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.round(el.clientWidth * 0.6));
+    if (typeof el.scrollBy === 'function') {
+      el.scrollBy({ left: direction * step, behavior: 'smooth' });
+    } else {
+      el.scrollLeft += direction * step;
+    }
+    window.setTimeout(recomputeOverflow, 200);
+  };
+
+  const tabMetaList = useMemo(
+    () =>
+      tabs.map((tab) => ({
+        tab,
+        loc: formatResourceUriLocation(tab.uri, tab.metadata.title),
+      })),
+    [tabs],
+  );
+
+  const filteredTabs = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return tabMetaList;
+    return tabMetaList.filter(
+      ({ tab, loc }) =>
+        tab.metadata.title.toLowerCase().includes(q) ||
+        loc.directory.toLowerCase().includes(q),
+    );
+  }, [tabMetaList, filterText]);
+
+  const hasOverflow = overflow.canLeft || overflow.canRight;
+
+  return (
+    <div className="group/tabbar relative z-20 flex h-[34px] shrink-0 items-center gap-0.5 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1.5">
+      {overflow.canLeft && (
+        <button
+          type="button"
+          data-testid="tab-scroll-left-btn"
+          aria-label={t('app_shell.tabs_scroll_left')}
+          title={t('app_shell.tabs_scroll_left')}
+          onClick={() => scrollStripBy(-1)}
+          className="ov-btn-ghost h-6 w-6 shrink-0 justify-center px-0 text-sm leading-none"
+        >
+          ‹
+        </button>
+      )}
+
+      <div className="relative flex min-w-0 flex-1 items-center overflow-hidden">
+        {overflow.canLeft && (
+          <div
+            aria-hidden="true"
+            className="ov-tab-fade-start pointer-events-none absolute inset-y-0 start-0 z-10 w-5"
+          />
+        )}
+
+        <nav
+          ref={stripRef}
+          data-testid="tab-bar"
+          onScroll={recomputeOverflow}
+          className="ov-tab-strip flex min-w-0 flex-1 items-center overflow-x-auto"
+          aria-label={t('app.name')}
+        >
+          {tabs.map((tab) => {
+            const isActive = tab.doc_id === activeDocId;
+            return (
+              <div
+                key={tab.doc_id}
+                ref={(node) => {
+                  if (node) tabElsRef.current.set(tab.doc_id, node);
+                  else tabElsRef.current.delete(tab.doc_id);
+                }}
+                data-testid={`open-tab-${tab.doc_id}`}
+                onContextMenu={(e) => onOpenContextMenu(e, tab.uri, tab.doc_id)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    onCloseTab(tab.doc_id);
+                  }
+                }}
+                className={`group ov-tab ${isActive ? 'ov-tab-active' : ''}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectTab(tab.doc_id)}
+                  title={tab.metadata.title}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-start"
+                >
+                  <FileTypeBadgeIcon
+                    ext={tab.metadata.mime_or_ext}
+                    viewerKind={tab.viewer_kind}
+                    size={13}
+                  />
+                  <span className="truncate">{tab.metadata.title}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('toolbar.close_tab')}
+                  onClick={() => onCloseTab(tab.doc_id)}
+                  className={`rounded p-0.5 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] ${
+                    isActive ? 'opacity-65' : 'opacity-0 group-hover:opacity-65'
+                  }`}
+                >
+                  <IconClose size={10} />
+                </button>
+              </div>
+            );
+          })}
+        </nav>
+
+        {overflow.canRight && (
+          <div
+            aria-hidden="true"
+            className="ov-tab-fade-end pointer-events-none absolute inset-y-0 end-0 z-10 w-5"
+          />
+        )}
+
+        {/* Razor-thin 2px hover scroll position indicator (VS Code style) */}
+        {hasOverflow && (
+          <div
+            aria-hidden="true"
+            data-testid="tab-scroll-indicator"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] opacity-0 transition-opacity duration-150 group-hover/tabbar:opacity-100"
+          >
+            <div
+              className="h-full rounded-full bg-[var(--ov-muted)]/45"
+              style={{
+                width: `${overflow.thumbWidthPct}%`,
+                marginInlineStart: `${overflow.thumbStartPct}%`,
+              }}
+            />
+          </div>
+        )}
+      </div>
+
+      {overflow.canRight && (
+        <button
+          type="button"
+          data-testid="tab-scroll-right-btn"
+          aria-label={t('app_shell.tabs_scroll_right')}
+          title={t('app_shell.tabs_scroll_right')}
+          onClick={() => scrollStripBy(1)}
+          className="ov-btn-ghost h-6 w-6 shrink-0 justify-center px-0 text-sm leading-none"
+        >
+          ›
+        </button>
+      )}
+
+      {tabs.length > 1 && (
+        <div ref={tabMenuWrapRef} className="relative shrink-0">
+          <button
+            type="button"
+            data-testid="tab-list-menu-btn"
+            aria-label={t('app_shell.close_other_tabs')}
+            title={t('app_shell.tabs_all_open', { count: tabs.length })}
+            aria-expanded={tabMenuOpen}
+            aria-haspopup="menu"
+            onClick={onToggleTabMenu}
+            className={`ov-btn-ghost h-6 gap-1 px-1.5 font-mono text-[11px] ${
+              tabMenuOpen || hasOverflow ? 'text-[var(--ov-fg)]' : ''
+            }`}
+          >
+            <span className="ov-num">{tabs.length}</span>
+            <span className="text-[10px] opacity-75">▾</span>
+          </button>
+
+          {tabMenuOpen && (
+            <div
+              data-testid="tab-overflow-popover"
+              className="ov-popover absolute end-0 top-full z-40 mt-1 flex w-72 flex-col rounded-lg p-1.5 text-xs"
+            >
+              <div className="flex items-center justify-between px-2 pb-1 text-[11px] font-semibold text-[var(--ov-muted)]">
+                <span>{t('app_shell.tabs_all_open', { count: tabs.length })}</span>
+              </div>
+
+              {tabs.length >= 5 && (
+                <div className="px-1 pb-1.5">
+                  <input
+                    ref={filterInputRef}
+                    type="text"
+                    data-testid="tab-list-filter-input"
+                    value={filterText}
+                    onChange={(e) => setFilterText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && filteredTabs.length > 0) {
+                        e.preventDefault();
+                        onSelectTab(filteredTabs[0].tab.doc_id);
+                        onCloseTabMenu();
+                      } else if (e.key === 'Escape') {
+                        onCloseTabMenu();
+                      }
+                    }}
+                    placeholder={t('app_shell.tabs_filter_placeholder')}
+                    className="ov-input h-6 w-full text-[11px]"
+                  />
+                </div>
+              )}
+
+              <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
+                {filteredTabs.length === 0 ? (
+                  <div className="px-2 py-3 text-center text-[11px] text-[var(--ov-muted)]">
+                    {t('app_shell.tabs_no_match')}
+                  </div>
+                ) : (
+                  filteredTabs.map(({ tab, loc }) => {
+                    const isActive = tab.doc_id === activeDocId;
+                    return (
+                      <div
+                        key={tab.doc_id}
+                        data-testid={`tab-list-item-${tab.doc_id}`}
+                        className={`group flex items-center gap-1.5 rounded px-2 py-1 transition-colors ${
+                          isActive
+                            ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]'
+                            : 'hover:bg-[var(--ov-popover-hover)] text-[var(--ov-popover-fg)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectTab(tab.doc_id);
+                            onCloseTabMenu();
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-start"
+                        >
+                          <FileTypeBadgeIcon
+                            ext={tab.metadata.mime_or_ext}
+                            viewerKind={tab.viewer_kind}
+                            size={13}
+                          />
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span
+                              className={`truncate text-xs ${isActive ? 'font-semibold' : ''}`}
+                            >
+                              {tab.metadata.title}
+                            </span>
+                            {loc.directory && (
+                              <span className="truncate font-mono text-[10px] text-[var(--ov-muted)]">
+                                {loc.directory}
+                              </span>
+                            )}
+                          </span>
+                          {isActive && (
+                            <span className="shrink-0 text-[11px] font-semibold opacity-80">✓</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`tab-list-close-${tab.doc_id}`}
+                          aria-label={t('toolbar.close_tab')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCloseTab(tab.doc_id);
+                          }}
+                          className="shrink-0 rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                        >
+                          <IconClose size={10} />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+
+              <button
+                type="button"
+                onClick={onCloseOtherTabs}
+                className="ov-menu-item"
+              >
+                {t('app_shell.close_other_tabs')}
+              </button>
+              <button
+                type="button"
+                onClick={onCloseAllTabs}
+                className="ov-menu-item ov-menu-item-danger"
+              >
+                {t('app_shell.close_all_tabs')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

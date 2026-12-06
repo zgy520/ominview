@@ -1,0 +1,21 @@
+[package]
+name = "omniview-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omniview-core.workspace = true
+omniview-vfs.workspace = true
+omniview-storage.workspace = true
+omniview-viewer-text.workspace = true
+omniview-viewer-image.workspace = true
+omniview-viewer-epub.workspace = true
+omniview-plugin-host.workspace = true
+omniview-viewer-pdf.workspace = true
+omniview-viewer-office.workspace = true
+omniview-entitlement.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

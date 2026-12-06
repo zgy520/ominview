@@ -1,0 +1,76 @@
+use crate::document::VfsProvider;
+use crate::error::AppError;
+use crate::uri::ResourceUri;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformKind {
+    Windows,
+    MacOs,
+    Linux,
+    Android,
+    Ios,
+    IpadOs,
+    Other(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormFactor {
+    Desktop,
+    Tablet,
+    Phone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginPolicy {
+    DynamicDownload,
+    StaticBundled,
+    HostNativeBridge,
+}
+
+/// OS capabilities injected into the headless engine by each native/desktop shell.
+pub trait PlatformHost: Send + Sync {
+    fn platform_kind(&self) -> PlatformKind;
+    fn form_factor(&self) -> FormFactor;
+    fn plugin_policy(&self) -> PluginPolicy;
+    fn device_id(&self) -> &str;
+    fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError>;
+    fn cache_dir_uri(&self) -> Result<ResourceUri, AppError>;
+    fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError>;
+    fn log_dir_uri(&self) -> Result<ResourceUri, AppError>;
+    fn system_locale(&self) -> Option<String>;
+    fn secure_store_get(&self, key: &str) -> Result<Option<String>, AppError>;
+    fn secure_store_set(&self, key: &str, value: &str) -> Result<(), AppError>;
+    fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>>;
+
+    /// Optional read-only directory where OS-bundled binary assets (e.g. `pdfium.dll`) reside.
+    fn bundled_resource_dir_uri(&self) -> Result<Option<ResourceUri>, AppError> {
+        Ok(None)
+    }
+
+    /// Optional OS-level HTTPS/file download hook for on-demand plugins (desktop dynamic download).
+    fn download_file(
+        &self,
+        _url: &str,
+        _dest_path: &std::path::Path,
+        _on_progress: &dyn Fn(u64, Option<u64>),
+    ) -> Result<(), AppError> {
+        Err(AppError::unsupported_scheme("https"))
+    }
+}
+
+/// Platform-neutral pixel buffer rendered by headless viewers for native/web shells.
+#[derive(Debug, Clone)]
+pub struct RenderPixelBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub bytes_rgba8: Vec<u8>,
+}
+
+/// Generates a random UUID v4 identifier for first-run device registration.
+pub fn new_device_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}

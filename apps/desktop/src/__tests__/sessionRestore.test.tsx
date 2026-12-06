@@ -1,0 +1,381 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { TextViewer } from '../components/TextViewer';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+import { flushViewerState } from '../utils/viewerFlush';
+
+describe('Full workspace session & per-file view state restoration', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({
+      tabs: [],
+      activeDocId: null,
+      tabViewStates: {},
+      imageViewStates: {},
+      epubViewStates: {},
+      pdfViewStates: {},
+      officeViewStates: {},
+      recentFiles: [],
+      theme: 'light',
+      locale: 'en',
+      entitlement: { tier: 'free', offline_grace_active: false },
+      lastError: null,
+    });
+  });
+
+  it('restores complete TextViewer troubleshooting state on reopen and flushes full viewState snapshot', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    const restoredTab: DocOpenResponse = {
+      doc_id: 701,
+      file_id: 'f-restore-text',
+      uri: 'file:///D:/logs/prod.log',
+      viewer_kind: 'text',
+      capabilities: {
+        read: true,
+        search: true,
+        outline: false,
+        text_extract: true,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'prod.log', mime_or_ext: 'log', size_bytes: 4096 },
+      fast_fingerprint: 'fp-restore-text',
+      canonical_key: null,
+      last_anchor: {
+        kind: 'text_byte_range',
+        start_byte: 40,
+        end_byte: 40,
+        line_hint: 1,
+      },
+      zoom_scale: 18 / 14,
+      view_state: {
+        startLine: 1,
+        colStart: 0,
+        wrap: true,
+        fontSize: 18,
+        viewMode: 'source',
+        encodingOverride: 'GB18030',
+        foldAllStacks: true,
+        highlightRules: [
+          { id: 'hl-1', pattern: 'timeout', slot: 1, enabled: true, caseSensitive: false },
+        ],
+        searchOpen: true,
+        searchMode: 'filter',
+        searchQuery: '',
+        excludeQuery: '',
+        includeChips: [{ id: 'c1', term: 'gateway', enabled: true }],
+        excludeChips: [{ id: 'c2', term: 'healthcheck', enabled: true }],
+        includeMode: 'all',
+        selectedLevels: ['ERROR'],
+        includeStackTraces: true,
+        caseSensitive: false,
+        useRegex: false,
+        histogramOpen: true,
+        bookmarksOpen: false,
+        filterStartIndex: 0,
+      },
+      open_ms: 3,
+    };
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([
+      {
+        id: 'bm-1',
+        title: 'Keep note even if panel collapsed',
+        anchor: { kind: 'text_byte_range', start_byte: 0, end_byte: 30, line_hint: 0 },
+        preview: '2026-12-05T01:00:00Z INFO ok',
+        stale: false,
+        created_at: 1733300000,
+      },
+    ]);
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8', 'GB18030'],
+      total_lines: 20,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 4096,
+    });
+    const setEncSpy = vi.spyOn(engineClient, 'textSetEncoding').mockResolvedValue({
+      encoding: 'GB18030',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8', 'GB18030'],
+      total_lines: 20,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 4096,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 1,
+      total_lines: 20,
+      indexing_complete: true,
+      lines: [
+        {
+          line_number: 1,
+          byte_offset: 40,
+          text: '2026-12-05T01:00:01Z ERROR [gateway] timeout upstream',
+          truncated: false,
+          total_line_bytes: 53,
+        },
+      ],
+    });
+    const filterSpy = vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({
+      active: true,
+      matched_lines: 1,
+      scanned_lines: 20,
+      level_counts: { error: 1, warn: 0, info: 19, debug: 0, other: 0 },
+      truncated: false,
+      attached_stack_lines: 0,
+      scanning: false,
+    });
+    vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
+      start_index: 0,
+      total_matched: 1,
+      total_lines: 20,
+      lines: [
+        {
+          line_number: 1,
+          byte_offset: 40,
+          text: '2026-12-05T01:00:01Z ERROR [gateway] timeout upstream',
+          truncated: false,
+          total_line_bytes: 53,
+        },
+      ],
+    });
+    vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
+      total_lines: 20,
+      buckets: [],
+      sampled: false,
+    });
+    vi.spyOn(engineClient, 'textGetTimeHistogram').mockResolvedValue({
+      has_timestamps: true,
+      min_ms: 1764896400000,
+      max_ms: 1764896460000,
+      buckets: [],
+      sampled: false,
+      total_matched: 1,
+      total_errors: 1,
+      total_warns: 0,
+      filtered: true,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={restoredTab} />
+      </I18nextProvider>,
+    );
+
+    // Manual encoding override & active multi-term filter restored automatically
+    await waitFor(() => {
+      expect(setEncSpy).toHaveBeenCalledWith(701, 'GB18030');
+    });
+    await waitFor(() => {
+      expect(filterSpy).toHaveBeenCalledWith(
+        701,
+        expect.objectContaining({
+          include_terms: ['gateway'],
+          exclude_terms: ['healthcheck'],
+          levels: ['ERROR'],
+        }),
+        expect.any(Number),
+      );
+    });
+
+    // Highlight chips, filter chips, histogram panel, and font size restored; explicit bookmarksOpen=false honored
+    expect(await screen.findByTestId('highlight-chip-1')).toHaveTextContent('timeout');
+    expect(screen.getByTestId('include-chip-toggle-0')).toHaveTextContent('gateway');
+    expect(screen.getByTestId('exclude-chip-toggle-0')).toHaveTextContent('!healthcheck');
+    expect(screen.getByTestId('log-histogram-panel')).toBeInTheDocument();
+    expect(screen.queryByTestId('log-bookmarks-panel')).not.toBeInTheDocument();
+
+    // Flushing viewer state persists the full viewState payload
+    await flushViewerState(701);
+    expect(saveSpy).toHaveBeenCalledWith(
+      701,
+      expect.objectContaining({ kind: 'text_byte_range' }),
+      18 / 14,
+      expect.objectContaining({
+        wrap: true,
+        fontSize: 18,
+        encodingOverride: 'GB18030',
+        foldAllStacks: true,
+        searchMode: 'filter',
+        histogramOpen: true,
+        bookmarksOpen: false,
+      }),
+    );
+  });
+
+  it('restores workspace open tabs across app restart, skips missing files, and flushes state before closing tabs or window', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const callOrder: string[] = [];
+
+    const tabA: DocOpenResponse = {
+      doc_id: 801,
+      file_id: 'f-a',
+      uri: 'file:///D:/docs/a.log',
+      viewer_kind: 'text',
+      capabilities: {
+        read: true,
+        search: true,
+        outline: false,
+        text_extract: true,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'a.log', mime_or_ext: 'log', size_bytes: 512 },
+      fast_fingerprint: 'fp-a',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 2,
+    };
+
+    const tabB: DocOpenResponse = {
+      doc_id: 802,
+      file_id: 'f-b',
+      uri: 'file:///D:/docs/b.png',
+      viewer_kind: 'image',
+      capabilities: {
+        read: true,
+        search: false,
+        outline: false,
+        text_extract: false,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'b.png', mime_or_ext: 'png', size_bytes: 1024 },
+      fast_fingerprint: 'fp-b',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 3,
+    };
+
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'workspace_session') {
+        return {
+          open_uris: [tabA.uri, 'file:///D:/docs/deleted.log', tabB.uri],
+          active_uri: tabA.uri,
+        } as never;
+      }
+      return null;
+    });
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      if (uri === tabA.uri) return tabA;
+      if (uri === tabB.uri) return tabB;
+      throw { code: 'FILE_NOT_FOUND', params: {}, recoverable: true };
+    });
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 2,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 100,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 2,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: 'hello', truncated: false, total_line_bytes: 5 },
+      ],
+    });
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 64,
+      height: 64,
+      format: 'png',
+      color_space: 'RGBA8',
+      file_size: 1024,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 0,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 64,
+      preview_height: 64,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+
+    vi.spyOn(engineClient, 'docSaveReadingState').mockImplementation(async (docId) => {
+      callOrder.push(`save:${docId}`);
+    });
+    vi.spyOn(engineClient, 'docClose').mockImplementation(async (docId) => {
+      callOrder.push(`close:${docId}`);
+    });
+    const winCloseSpy = vi.spyOn(engineClient, 'windowClose').mockImplementation(async () => {
+      callOrder.push('window_close');
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    // Both valid tabs restored and tabA selected; missing file silently skipped (no error banner)
+    const tabBar = await screen.findByTestId('tab-bar');
+    await waitFor(() => {
+      expect(within(tabBar).getByText('a.log')).toBeInTheDocument();
+      expect(within(tabBar).getByText('b.png')).toBeInTheDocument();
+    });
+    expect(useAppStore.getState().activeDocId).toBe(801);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+
+    // Closing active tab a.log flushes save:801 BEFORE close:801
+    const closeTabBtns = within(tabBar).getAllByLabelText('Close Tab');
+    fireEvent.click(closeTabBtns[0]);
+    await waitFor(() => {
+      expect(callOrder).toContain('close:801');
+    });
+    const saveIdx = callOrder.indexOf('save:801');
+    const closeIdx = callOrder.indexOf('close:801');
+    expect(saveIdx).toBeGreaterThanOrEqual(0);
+    expect(saveIdx).toBeLessThan(closeIdx);
+
+    // Closing the window flushes remaining active viewer & workspace_session before windowClose
+    const titlebar = screen.getByTestId('app-titlebar');
+    fireEvent.click(within(titlebar).getByLabelText('Close'));
+    await waitFor(() => {
+      expect(winCloseSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(prefsSetSpy).toHaveBeenCalledWith(
+      'workspace_session',
+      expect.objectContaining({ open_uris: [tabB.uri], active_uri: tabB.uri }),
+    );
+  });
+});

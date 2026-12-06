@@ -1,0 +1,1682 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PdfViewer } from '../components/PdfViewer';
+import {
+  buildOutlineTree,
+  findActiveOutlineIndex,
+} from '../components/pdf/PdfSidebarPanel';
+import { resolvePageQuery } from '../components/pdf/PdfGoToPagePopover';
+import {
+  computeFullPageRenderScale,
+  computeNormalizedViewportCrop,
+  stepPdfZoom,
+  transformRectForRotation,
+} from '../components/pdf/pdfGeometry';
+import {
+  buildSpreadRows,
+  extractPdfSelectionText,
+  findSpreadRowIndex,
+  resolvePdfPaperVisual,
+  smartJoinPdfSelection,
+  unifySpreadPairContentBoxes,
+} from '../components/pdf/pdfReadingHelpers';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse } from '../types/engine';
+
+const basePdfTab: DocOpenResponse = {
+  doc_id: 30,
+  file_id: 'pdf-1',
+  uri: 'file:///D:/pdfs/standard_5p.pdf',
+  viewer_kind: 'pdf',
+  capabilities: {
+    read: true,
+    search: true,
+    outline: true,
+    text_extract: true,
+    edit: false,
+    export: false,
+  },
+  metadata: { title: 'standard_5p.pdf', mime_or_ext: 'pdf', size_bytes: 3366 },
+  fast_fingerprint: 'fp-pdf-1',
+  canonical_key: null,
+  last_anchor: null,
+  open_ms: 2,
+};
+
+describe('pdfGeometry helpers', () => {
+  it('maps normalized rects accurately across 90/180/270 clockwise rotations', () => {
+    const r = { x: 0.1, y: 0.2, w: 0.3, h: 0.1 };
+    const r90 = transformRectForRotation(r, 90);
+    expect(r90.x).toBeCloseTo(0.7, 4);
+    expect(r90.y).toBeCloseTo(0.1, 4);
+    expect(r90.w).toBeCloseTo(0.1, 4);
+    expect(r90.h).toBeCloseTo(0.3, 4);
+
+    const r180 = transformRectForRotation(r, 180);
+    expect(r180.x).toBeCloseTo(0.6, 4);
+    expect(r180.y).toBeCloseTo(0.7, 4);
+
+    const r270 = transformRectForRotation(r, 270);
+    expect(r270.x).toBeCloseTo(0.2, 4);
+    expect(r270.y).toBeCloseTo(0.6, 4);
+  });
+
+  it('computes overscanned normalized viewport crop for zoomed pages', () => {
+    const crop = computeNormalizedViewportCrop(
+      { left: 20, top: 20, width: 3200, height: 4200 },
+      { scrollLeft: 620, scrollTop: 1020, width: 800, height: 600 },
+    );
+    expect(crop).not.toBeNull();
+    expect(crop!.x).toBeGreaterThanOrEqual(0);
+    expect(crop!.y).toBeGreaterThanOrEqual(0);
+    expect(crop!.w).toBeLessThan(0.5);
+    expect(crop!.h).toBeLessThan(0.4);
+  });
+
+  it('unwraps PDF hyphenations & CJK hard line breaks while keeping paragraphs and lists', () => {
+    const raw =
+      'Modern architec-\nture enables fast\nrendering.\n\n深度学习\n系统架构\n- item one\n- item two';
+    expect(smartJoinPdfSelection(raw)).toBe(
+      'Modern architecture enables fast rendering.\n\n深度学习系统架构\n- item one\n- item two',
+    );
+  });
+
+  it('builds spread rows with solo cover page and resolves paper tones cleanly', () => {
+    const withCover = buildSpreadRows(5, true);
+    expect(withCover).toEqual([[0], [1, 2], [3, 4]]);
+    expect(findSpreadRowIndex(withCover, 2)).toBe(1);
+    expect(buildSpreadRows(5, false)).toEqual([[0, 1], [2, 3], [4]]);
+
+    const darkAuto = resolvePdfPaperVisual('theme', 'dark');
+    expect(darkAuto.isDarkSurface).toBe(true);
+    expect(darkAuto.imageFilter).toContain('invert(');
+    expect(resolvePdfPaperVisual('original', 'dark').imageFilter).toBe('none');
+    expect(resolvePdfPaperVisual('theme', 'sepia').mixBlendMode).toBe('multiply');
+
+    // Facing spread pages with unequal raw margins unify to identical height & width
+    const [uL, uR] = unifySpreadPairContentBoxes(
+      { x: 0.1, y: 0.08, w: 0.78, h: 0.72 },
+      { x: 0.08, y: 0.05, w: 0.84, h: 0.86 },
+    );
+    expect(uL).not.toBeNull();
+    expect(uR).not.toBeNull();
+    expect(uL!.y).toBeCloseTo(0.05, 4);
+    expect(uR!.y).toBeCloseTo(0.05, 4);
+    expect(uL!.h).toBeCloseTo(uR!.h, 4);
+    expect(uL!.w).toBeCloseTo(uR!.w, 4);
+  });
+
+  it('builds nested outline trees, tracks active chapter, and resolves page labels', () => {
+    const flat = [
+      { title: 'Part I', level: 1, page_index: 0 },
+      { title: 'Chapter 1', level: 2, page_index: 2 },
+      { title: 'Part II (Header Only)', level: 1, page_index: null },
+      { title: 'Chapter 2', level: 2, page_index: 8 },
+    ];
+    const tree = buildOutlineTree(flat);
+    expect(tree).toHaveLength(2);
+    expect(tree[0].children).toHaveLength(1);
+    expect(tree[1].children).toHaveLength(1);
+    // Container with null destination must NOT steal active highlight from Chapter 1
+    expect(findActiveOutlineIndex(flat, 5)).toBe(1);
+    expect(findActiveOutlineIndex(flat, 9)).toBe(3);
+
+    const pages = [
+      { page_index: 0, width_pt: 612, height_pt: 792, label: 'i' },
+      { page_index: 1, width_pt: 612, height_pt: 792, label: 'ii' },
+      { page_index: 2, width_pt: 612, height_pt: 792, label: '1' },
+    ];
+    expect(resolvePageQuery('ii', 3, pages)).toBe(1);
+    expect(resolvePageQuery('3', 3, pages)).toBe(2);
+    expect(resolvePageQuery('99', 3, pages)).toBeNull();
+  });
+});
+
+describe('PdfViewer component', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({ tabs: [], activeDocId: null, pdfViewStates: {} });
+  });
+
+  it('shows on-demand PDFium install card when missing and transitions cleanly after install', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    let installed = false;
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockImplementation(async () =>
+      installed
+        ? {
+            plugin_installed: true,
+            password_required: false,
+            page_count: 2,
+            title: 'standard_5p.pdf',
+            pages: [
+              { page_index: 0, width_pt: 612, height_pt: 792 },
+              { page_index: 1, width_pt: 612, height_pt: 792 },
+            ],
+            outline: [{ title: 'Chapter 1', level: 1, page_index: 0 }],
+          }
+        : {
+            plugin_installed: false,
+            password_required: false,
+            page_count: 0,
+            title: 'standard_5p.pdf',
+            pages: [],
+            outline: [],
+          },
+    );
+    const installSpy = vi.spyOn(engineClient, 'pluginInstall').mockImplementation(async () => {
+      installed = true;
+      return {
+        plugin_id: 'omniview.viewer.pdfium',
+        installed: true,
+        version: '1.0.0',
+        abi_version: 1,
+        policy: 'dynamic_download',
+        entry_ready: true,
+        sha256: 'abc',
+      };
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={basePdfTab} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('pdf-plugin-install-card')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Download & Install PDF Engine'));
+
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith('omniview.viewer.pdfium', null);
+    });
+    expect(await screen.findByTestId('pdf-page-0')).toBeInTheDocument();
+    expect(screen.getByText('Page 1 / 2')).toBeInTheDocument();
+  });
+
+  it('renders two-stage 0.5x->1.5x bitmap, transparent text spans, outline jump, and anchor restore', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 5,
+      title: 'standard_5p.pdf',
+      pages: Array.from({ length: 5 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [
+        { title: 'Section Page 1', level: 1, page_index: 0 },
+        { title: 'Section Page 4', level: 1, page_index: 3 },
+      ],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
+      { text: 'Selectable PDF text', x: 0.1, y: 0.1, w: 0.4, h: 0.04 },
+    ]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer
+          tab={{
+            ...basePdfTab,
+            doc_id: 31,
+            last_anchor: { kind: 'pdf_page_rect', page_index: 3, x: 0, y: 0, w: 1, h: 1 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    const page3 = await screen.findByTestId('pdf-page-3');
+    expect(page3).toBeInTheDocument();
+    expect(screen.getByText('Page 4 / 5')).toBeInTheDocument();
+    expect(await within(page3).findByText('Selectable PDF text')).toBeInTheDocument();
+
+    // Wait > 60ms for second-stage HiDPI image mount
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    const hiImg = await screen.findByTestId('pdf-page-hi-3');
+    expect(hiImg.getAttribute('src')).toContain('/pdf/31/page/3?scale=1.50');
+
+    // Click outline item for page 1
+    fireEvent.click(screen.getByText('Section Page 1'));
+    expect(screen.getByText('Page 1 / 5')).toBeInTheDocument();
+  });
+
+  it('unlocks password-protected PDF cleanly and surfaces error on wrong password', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: true,
+      page_count: 0,
+      title: 'secret.pdf',
+      pages: [],
+      outline: [],
+    });
+    const unlockSpy = vi.spyOn(engineClient, 'pdfUnlock').mockImplementation(async (_id, pw) => {
+      if (pw !== 'omniview123') {
+        throw new Error('PERMISSION_DENIED');
+      }
+      return {
+        plugin_installed: true,
+        password_required: false,
+        page_count: 1,
+        title: 'secret.pdf',
+        pages: [{ page_index: 0, width_pt: 612, height_pt: 792 }],
+        outline: [],
+      };
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 32 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('pdf-password-gate')).toBeInTheDocument();
+    const input = screen.getByTestId('pdf-password-input');
+
+    fireEvent.change(input, { target: { value: 'wrong' } });
+    fireEvent.click(screen.getByTestId('pdf-password-submit'));
+    expect(await screen.findByTestId('pdf-password-error')).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'omniview123' } });
+    fireEvent.click(screen.getByTestId('pdf-password-submit'));
+    await waitFor(() => {
+      expect(unlockSpy).toHaveBeenCalledWith(32, 'omniview123');
+    });
+    expect(await screen.findByTestId('pdf-page-0')).toBeInTheDocument();
+  });
+
+  it('supports rotation, Scheme A high-zoom crop overlay, hand mode, and GoTo page popover', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 5,
+      title: 'standard_5p.pdf',
+      pages: Array.from({ length: 5 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [],
+    });
+    const textSpy = vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 33 }} />
+      </I18nextProvider>,
+    );
+
+    const page0 = await screen.findByTestId('pdf-page-0');
+    const initW = Number.parseInt(page0.style.width, 10);
+    const initH = Number.parseInt(page0.style.height, 10);
+    expect(initH).toBeGreaterThan(initW);
+
+    // Rotate 90° CW via keyboard shortcut ']'
+    fireEvent.keyDown(window, { key: ']' });
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-rotation-badge')).toHaveTextContent('90°');
+    });
+    const rotW = Number.parseInt(screen.getByTestId('pdf-page-0').style.width, 10);
+    const rotH = Number.parseInt(screen.getByTestId('pdf-page-0').style.height, 10);
+    expect(rotW).toBeGreaterThan(rotH);
+
+    // Switch to Hand tool via 'h'
+    fireEvent.keyDown(window, { key: 'h' });
+    expect(screen.getByTestId('pdf-viewport-stage').className).toContain('cursor-grab');
+
+    // Zoom to 400% via zoom popover -> triggers Scheme A cropped overlay without refetching page text
+    const textCallsBeforeZoom = textSpy.mock.calls.length;
+    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-400'));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 90));
+    });
+    const cropImg = await screen.findByTestId('pdf-page-crop-0');
+    const cropSrc = cropImg.getAttribute('src') ?? '';
+    expect(cropSrc).toContain('cx=');
+    expect(cropSrc).toContain('rot=90');
+    expect(textSpy.mock.calls.length).toBe(textCallsBeforeZoom);
+
+    // Open GoTo page popover via status bar trigger and jump to page 4
+    fireEvent.click(screen.getByTestId('pdf-page-jump-trigger'));
+    const gotoInput = await screen.findByTestId('pdf-goto-input');
+    fireEvent.change(gotoInput, { target: { value: '4' } });
+    fireEvent.click(screen.getByTestId('pdf-goto-submit'));
+    expect(screen.getByText('Page 4 / 5')).toBeInTheDocument();
+  });
+
+  it('supports eye-care paper tones, spread cover page, auto margin trim, and selection context menu', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    useAppStore.setState({ theme: 'dark', tabs: [], activeDocId: null, pdfViewStates: {} });
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 5,
+      title: 'paper.pdf',
+      pages: Array.from({ length: 5 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
+      { text: 'architec-\nture', x: 0.15, y: 0.15, w: 0.5, h: 0.05 },
+    ]);
+    const trimSpy = vi
+      .spyOn(engineClient, 'pdfGetPageContentBox')
+      .mockResolvedValue({ x: 0.1, y: 0.1, w: 0.8, h: 0.8 });
+    const searchSpy = vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
+      total_matches: 1,
+      truncated: false,
+      matches: [
+        {
+          page_index: 0,
+          rects: [{ x: 0.15, y: 0.15, w: 0.2, h: 0.04 }],
+          snippet_before: 'Modern ',
+          snippet_match: 'architecture',
+          snippet_after: ' design',
+        },
+      ],
+    });
+    const bookmarkSpy = vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
+      id: 'bm-1',
+      title: 'architecture',
+      anchor: { kind: 'pdf_page_rect', page_index: 0, x: 0, y: 0, w: 1, h: 1 },
+      preview: null,
+      stale: false,
+      created_at: 1,
+    });
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 34 }} />
+      </I18nextProvider>,
+    );
+
+    const page0 = await screen.findByTestId('pdf-page-0');
+    const visual0 = screen.getByTestId('pdf-page-visual-0');
+    // Default paperTone='theme' under dark theme applies smart dark invert filter
+    expect(visual0.style.filter).toContain('invert(');
+
+    // Cycle paper tone to Original via View menu -> removes filter
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-paper-tone-btn'));
+    expect(screen.getByTestId('pdf-page-visual-0').style.filter).toBe('none');
+
+    // Toggle Auto Margin Trim (View menu stays open) -> shrinks outer page width by 0.8x
+    const origW = Number.parseInt(page0.style.width, 10);
+    fireEvent.click(screen.getByTestId('pdf-trim-margins-btn'));
+    await waitFor(() => {
+      expect(trimSpy).toHaveBeenCalledWith(34, 0);
+      expect(screen.getByTestId('pdf-page-0').getAttribute('data-trimmed')).toBe('true');
+    });
+    const trimmedW = Number.parseInt(screen.getByTestId('pdf-page-0').style.width, 10);
+    expect(trimmedW).toBeLessThan(origW);
+
+    // Switch to Two Pages spread -> with Cover Page ON by default, page 0 renders solo
+    fireEvent.click(screen.getByTestId('pdf-layout-spread'));
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    expect(await screen.findByTestId('pdf-cover-page-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('pdf-page-0')).toBeInTheDocument();
+    expect(screen.queryByTestId('pdf-page-1')).toBeNull();
+    // Toggle Cover Page OFF -> page 0 & page 1 pair together
+    fireEvent.click(screen.getByTestId('pdf-cover-page-toggle'));
+    expect(screen.getByTestId('pdf-page-1')).toBeInTheDocument();
+
+    // Right-click with active text selection -> open context menu -> Smart Copy & Bookmark & Search
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => 'architec-\nture',
+    } as unknown as Selection);
+
+    fireEvent.contextMenu(screen.getByTestId('pdf-page-0'), { clientX: 200, clientY: 200 });
+    expect(await screen.findByTestId('pdf-selection-context-menu')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pdf-ctx-copy-smart'));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith('architecture');
+    });
+
+    fireEvent.contextMenu(screen.getByTestId('pdf-page-0'), { clientX: 200, clientY: 200 });
+    fireEvent.click(await screen.findByTestId('pdf-ctx-bookmark'));
+    await waitFor(() => {
+      expect(bookmarkSpy).toHaveBeenCalled();
+    });
+
+    fireEvent.contextMenu(screen.getByTestId('pdf-page-0'), { clientX: 200, clientY: 200 });
+    fireEvent.click(await screen.findByTestId('pdf-ctx-search'));
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith(34, 'architecture', false, false, expect.any(Number));
+    });
+  });
+
+  it('supports links, Back/Forward history, collapsible outline, virtualized thumbs, bookmarks, rich search, and properties', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, pdfViewStates: {} });
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 150,
+      title: 'academic.pdf',
+      pages: Array.from({ length: 150 }, (_, i) => ({
+        page_index: i,
+        width_pt: 595,
+        height_pt: 842,
+        label: i === 0 ? 'i' : i === 1 ? 'ii' : String(i - 1),
+      })),
+      outline: [
+        { title: 'Part I', level: 1, page_index: 0 },
+        { title: 'Chapter 1', level: 2, page_index: 5 },
+      ],
+      metadata: {
+        title: 'Academic Research',
+        author: 'Dr. Ada',
+        pdf_version: '1.7',
+        encrypted: false,
+      },
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockImplementation(async (_docId, pIdx) =>
+      pIdx === 0
+        ? [
+            {
+              x: 0.1,
+              y: 0.1,
+              w: 0.2,
+              h: 0.05,
+              target: { target_kind: 'internal_page', page_index: 12 },
+            },
+            {
+              x: 0.4,
+              y: 0.1,
+              w: 0.2,
+              h: 0.05,
+              target: { target_kind: 'external_uri', uri: 'https://example.com/ref' },
+            },
+          ]
+        : [],
+    );
+    const openExtSpy = vi.spyOn(engineClient, 'openExternalUrl').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const upsertBmSpy = vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
+      id: 'bm-12',
+      title: 'Page 11',
+      anchor: { kind: 'pdf_page_rect', page_index: 12, x: 0, y: 0, w: 1, h: 1 },
+      preview: null,
+      stale: false,
+      created_at: 100,
+    });
+    const delBmSpy = vi.spyOn(engineClient, 'docDeleteBookmark').mockResolvedValue(true);
+    const richSearchSpy = vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
+      total_matches: 2,
+      truncated: false,
+      matches: [
+        {
+          page_index: 0,
+          rects: [{ x: 0.1, y: 0.2, w: 0.2, h: 0.03 }],
+          snippet_before: 'First ',
+          snippet_match: 'Quantum',
+          snippet_after: ' result',
+        },
+        {
+          page_index: 12,
+          rects: [
+            { x: 0.7, y: 0.4, w: 0.2, h: 0.03 },
+            { x: 0.1, y: 0.44, w: 0.15, h: 0.03 },
+          ],
+          snippet_before: 'Second ',
+          snippet_match: 'Quantum',
+          snippet_after: ' wrapped hit',
+        },
+      ],
+    });
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 35 }} />
+      </I18nextProvider>,
+    );
+
+    // Status bar displays Roman page label "i · Page 1 / 150"
+    expect(await screen.findByTestId('pdf-page-jump-trigger')).toHaveTextContent('i · Page 1 / 150');
+
+    // Click external link -> invokes validated openExternalUrl
+    const extLink = await screen.findByTestId('pdf-link-0-1');
+    fireEvent.click(extLink);
+    expect(openExtSpy).toHaveBeenCalledWith('https://example.com/ref');
+
+    // Click internal link -> jumps to page 13 (index 12) and enables Back button in More menu
+    fireEvent.click(screen.getByTestId('pdf-link-0-0'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('11 · Page 13 / 150');
+    });
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    expect(await screen.findByTestId('pdf-nav-back')).not.toBeDisabled();
+
+    // Alt+Left navigates back to page 1 (index 0) and enables Forward button
+    fireEvent.keyDown(window, { key: 'ArrowLeft', altKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('i · Page 1 / 150');
+    });
+    expect(screen.getByTestId('pdf-nav-forward')).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId('pdf-nav-forward'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('11 · Page 13 / 150');
+    });
+
+    // Collapsible outline & filter
+    fireEvent.click(screen.getByTestId('pdf-outline-toggle-0'));
+    expect(screen.queryByTestId('pdf-outline-item-1')).toBeNull();
+    fireEvent.change(screen.getByTestId('pdf-outline-filter'), { target: { value: 'Chapter' } });
+    expect(screen.getByTestId('pdf-outline-item-1')).toBeInTheDocument();
+
+    // Switch to Bookmarks tab -> Ctrl+D adds bookmark -> delete removes it
+    fireEvent.click(screen.getByTestId('pdf-sidebar-tab-bookmarks'));
+    fireEvent.keyDown(window, { key: 'd', ctrlKey: true });
+    await waitFor(() => {
+      expect(upsertBmSpy).toHaveBeenCalled();
+      expect(screen.getByTestId('pdf-bookmark-item-bm-12')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('pdf-bookmark-delete-bm-12'));
+    await waitFor(() => {
+      expect(delBmSpy).toHaveBeenCalledWith(35, 'bm-12');
+    });
+
+    // Switch to Thumbnails tab -> shows all 150 pages virtualized (not capped at 100)
+    fireEvent.click(screen.getByTestId('pdf-sidebar-tab-thumbs'));
+    expect(screen.getByText('150 pages')).toBeInTheDocument();
+
+    // Ctrl+F -> toggle Case + Whole Word -> run rich search -> sidebar grouped results
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = await screen.findByTestId('pdf-search-input');
+    fireEvent.change(searchInput, { target: { value: 'Quantum' } });
+    fireEvent.click(screen.getByTestId('pdf-search-case'));
+    fireEvent.click(screen.getByTestId('pdf-search-whole'));
+    await waitFor(() => {
+      expect(richSearchSpy).toHaveBeenCalledWith(35, 'Quantum', true, true, expect.any(Number));
+    });
+    fireEvent.click(screen.getByTestId('pdf-search-sidebar-btn'));
+    expect(await screen.findByTestId('pdf-search-result-1')).toBeInTheDocument();
+
+    // Open Document Properties modal via More Tools menu
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-properties-btn'));
+    const modal = await screen.findByTestId('pdf-properties-modal');
+    expect(within(modal).getByText('Academic Research')).toBeInTheDocument();
+    expect(within(modal).getByText('Dr. Ada')).toBeInTheDocument();
+    expect(within(modal).getByText('PDF 1.7')).toBeInTheDocument();
+  });
+
+  it('supports P3 target_y landing flash, Split View comparison, Presentation Mode (F5), and Reading Guide (G)', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, pdfViewStates: {} });
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 6,
+      title: 'p3-suite.pdf',
+      pages: Array.from({ length: 6 }, (_, i) => ({
+        page_index: i,
+        width_pt: 595,
+        height_pt: 842,
+      })),
+      outline: [
+        { title: 'Chapter 1', level: 1, page_index: 0, target_y: 0.1 },
+        { title: 'Section 2.3 Deep Anchor', level: 1, page_index: 3, target_y: 0.55 },
+      ],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockImplementation(async (_docId, pIdx) =>
+      pIdx === 0
+        ? [
+            {
+              x: 0.1,
+              y: 0.2,
+              w: 0.3,
+              h: 0.04,
+              target: { target_kind: 'internal_page', page_index: 2, target_y: 0.48 },
+            },
+          ]
+        : [],
+    );
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 36 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 1 / 6');
+
+    // 1) Click outline item with target_y -> jumps to page 4 (idx 3) and flashes landing band
+    fireEvent.click(screen.getByTestId('pdf-outline-item-1'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 4 / 6');
+      expect(screen.getByTestId('pdf-landing-flash-3')).toBeInTheDocument();
+    });
+
+    // 2) Toggle Split View via More Tools menu -> independent page stepping, outline send-to-split, and close
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-split-toggle'));
+    const splitPane = await screen.findByTestId('pdf-split-pane');
+    expect(within(splitPane).getByTestId('pdf-split-page-indicator')).toHaveTextContent('4 / 6');
+    fireEvent.click(screen.getByTestId('pdf-split-next'));
+    expect(screen.getByTestId('pdf-split-page-indicator')).toHaveTextContent('5 / 6');
+    // Main view stays independently on Page 4
+    expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 4 / 6');
+    // Send outline item 0 to split pane
+    fireEvent.click(screen.getByTestId('pdf-outline-split-0'));
+    expect(screen.getByTestId('pdf-split-page-indicator')).toHaveTextContent('1 / 6');
+    fireEvent.click(screen.getByTestId('pdf-split-close'));
+    expect(screen.queryByTestId('pdf-split-pane')).toBeNull();
+
+    // 3) Toggle Reading Guide via 'G' shortcut, cycle band height in More menu, toggle off
+    fireEvent.keyDown(window, { key: 'g', code: 'KeyG' });
+    const guide = await screen.findByTestId('pdf-reading-guide-overlay');
+    expect(guide).toHaveAttribute('data-band-height', '64');
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-reading-guide-size'));
+    expect(screen.getByTestId('pdf-reading-guide-overlay')).toHaveAttribute('data-band-height', '96');
+    fireEvent.click(screen.getByTestId('pdf-reading-guide-toggle'));
+    expect(screen.queryByTestId('pdf-reading-guide-overlay')).toBeNull();
+
+    // 4) Enter Presentation Mode via F5, advance with ArrowRight, exit via Escape
+    fireEvent.keyDown(window, { key: 'F5' });
+    const pres = await screen.findByTestId('pdf-presentation-overlay');
+    expect(within(pres).getByTestId('pdf-presentation-page')).toHaveTextContent('4 / 6');
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-presentation-page')).toHaveTextContent('5 / 6');
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('pdf-presentation-overlay')).toBeNull();
+    });
+  });
+
+  it('extracts multi-line PDF selections with accurate line and paragraph breaks', () => {
+    const container = document.createElement('div');
+    container.innerHTML = [
+      '<span data-pdf-span="1" data-pdf-page="0" data-pdf-y="0.100" data-pdf-h="0.015">First line of paragraph</span>',
+      '<span data-pdf-span="1" data-pdf-page="0" data-pdf-y="0.118" data-pdf-h="0.015">Second line of paragraph</span>',
+      '<span data-pdf-span="1" data-pdf-page="0" data-pdf-y="0.160" data-pdf-h="0.015">Next paragraph line</span>',
+      '<span data-pdf-span="1" data-pdf-page="1" data-pdf-y="0.100" data-pdf-h="0.015">Page two text</span>',
+    ].join('');
+    document.body.appendChild(container);
+    try {
+      const spans = container.querySelectorAll('span');
+      const range = document.createRange();
+      range.setStart(spans[0].firstChild!, 6); // "line of paragraph"
+      range.setEnd(spans[3].firstChild!, 8); // "Page two"
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+
+      const extracted = extractPdfSelectionText(sel, container);
+      expect(extracted).toBe(
+        'line of paragraph\nSecond line of paragraph\n\nNext paragraph line\n\nPage two',
+      );
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      container.remove();
+    }
+  });
+
+  it('keeps Presentation Mode alive across slide turns with real async fullscreen, click-to-advance, Shift+Space, and clickable links', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 5,
+      title: 'slides.pdf',
+      pages: Array.from({ length: 5 }, (_, i) => ({ page_index: i, width_pt: 612, height_pt: 792 })),
+      outline: [],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockImplementation(async (_docId, pIdx) =>
+      pIdx === 0
+        ? [
+            {
+              x: 0.1,
+              y: 0.1,
+              w: 0.3,
+              h: 0.05,
+              target: { target_kind: 'internal_page', page_index: 3 },
+            },
+          ]
+        : [],
+    );
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    let fsEl: Element | null = null;
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fsEl });
+    const exitFsSpy = vi.fn(async () => {
+      await Promise.resolve();
+      fsEl = null;
+      document.dispatchEvent(new Event('fullscreenchange'));
+    });
+    Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exitFsSpy });
+    HTMLElement.prototype.requestFullscreen = vi.fn(async function (this: Element) {
+      fsEl = this;
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 37 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pdf-page-0');
+
+    fireEvent.keyDown(window, { key: 'F5' });
+    const pres = await screen.findByTestId('pdf-presentation-overlay');
+
+    // Links remain rendered & clickable inside Presentation Mode
+    const link = await within(pres).findByTestId('pdf-link-0-0');
+    expect(link).toBeInTheDocument();
+
+    // Advancing via ArrowRight must NOT exit fullscreen or close presentation
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(screen.getByTestId('pdf-presentation-overlay')).toBeInTheDocument();
+    expect(screen.getByTestId('pdf-presentation-page')).toHaveTextContent('2 / 5');
+    expect(exitFsSpy).not.toHaveBeenCalled();
+
+    // Shift+Space navigates backward cleanly
+    fireEvent.keyDown(window, { key: ' ', shiftKey: true });
+    expect(screen.getByTestId('pdf-presentation-page')).toHaveTextContent('1 / 5');
+
+    // Clicking the right two-thirds of the actual slide surface advances to page 2
+    vi.spyOn(pres, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1000,
+      height: 800,
+      right: 1000,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const slideSurface = within(pres).getByTestId('pdf-page-0');
+    fireEvent.click(slideSurface, { clientX: 800, clientY: 400 });
+    expect(screen.getByTestId('pdf-presentation-page')).toHaveTextContent('2 / 5');
+  });
+
+  it('preserves deep zoom anchor, zoom-independent Back history, layout switch scroll, low-zoom last page, and 2-page spread stepping', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 200,
+      title: 'deep-200p.pdf',
+      pages: Array.from({ length: 200 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 38 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pdf-page-0');
+    const stage = screen.getByTestId('pdf-viewport-stage');
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 800 });
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 900 });
+
+    // Jump to Page 101 (index 100) and zoom 100% -> 200%: viewport-center pixel stays pinned (zero gap drift)
+    fireEvent.click(screen.getByTestId('pdf-page-jump-trigger'));
+    fireEvent.change(await screen.findByTestId('pdf-goto-input'), { target: { value: '101' } });
+    fireEvent.click(screen.getByTestId('pdf-goto-submit'));
+    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-200'));
+    // Before zoom, viewport center (y=400) was 384px into Page 101 (1056px tall).
+    // At 200% (2112px tall), keeping that exact line at viewport center places scrollTop at pageTop + 768 - 400 + 16 = pageTop + 384.
+    const expectedPage100TopAt200 = 20 + 100 * (2112 + 16);
+    expect(Math.abs(stage.scrollTop - (expectedPage100TopAt200 + 384))).toBeLessThan(4);
+    fireEvent.scroll(stage);
+    expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 101 / 200');
+
+    // Navigate to Page 150, change zoom to 50%, press Back -> lands accurately on Page 101 at 50%
+    fireEvent.click(screen.getByTestId('pdf-page-jump-trigger'));
+    fireEvent.change(await screen.findByTestId('pdf-goto-input'), { target: { value: '150' } });
+    fireEvent.click(screen.getByTestId('pdf-goto-submit'));
+    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-50'));
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-nav-back'));
+    const expectedPage100TopAt50 = 20 + 100 * (528 + 16);
+    expect(Math.abs(stage.scrollTop - expectedPage100TopAt50)).toBeLessThan(120);
+    expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 101 / 200');
+
+    // Low-zoom (25%) End key jump + browser clamped bottom scroll preserves last page (Page 200 / 200)
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.keyDown(window, { key: '-', ctrlKey: true });
+    }
+    fireEvent.keyDown(window, { key: 'End' });
+    Object.defineProperty(stage, 'scrollHeight', { configurable: true, value: 56040 });
+    stage.scrollTop = 55240; // clamped max scrollTop at bottom
+    fireEvent.scroll(stage);
+    expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 200 / 200');
+
+    // Switch to Single -> back to Continuous via View menu: scrollTop aligns back to Page 200 instead of 0
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-layout-single'));
+    expect(stage.scrollTop).toBe(0);
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-layout-continuous'));
+    expect(stage.scrollTop).toBeGreaterThan(50000);
+    unmount();
+
+    // 2-page PDF in continuous_spread with Cover Page ON -> status-bar Next Page button is enabled
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 2,
+      title: 'two-page.pdf',
+      pages: [
+        { page_index: 0, width_pt: 612, height_pt: 792 },
+        { page_index: 1, width_pt: 612, height_pt: 792 },
+      ],
+      outline: [],
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 39 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pdf-page-0');
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-layout-continuous_spread'));
+    const nextBtn = screen.getByTestId('pdf-next-page-btn') as HTMLButtonElement;
+    expect(nextBtn.disabled).toBe(false);
+    fireEvent.click(nextBtn);
+    expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 2 / 2');
+  });
+
+  it('rotates text spans cleanly at 90°, scrolls single-page search hits, fetches split-pane trim box, and handles search/error/modal isolation', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    // 1) Load failure shows error + Retry button and recovers cleanly
+    const infoSpy = vi
+      .spyOn(engineClient, 'pdfGetInfo')
+      .mockRejectedValueOnce(new Error('IO_ERR'))
+      .mockResolvedValue({
+        plugin_installed: true,
+        password_required: false,
+        page_count: 6,
+        title: 'slice-b.pdf',
+        pages: Array.from({ length: 6 }, (_, i) => ({
+          page_index: i,
+          width_pt: 612,
+          height_pt: 792,
+        })),
+        outline: [],
+      });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
+      { text: 'Rotated Span Text', x: 0.1, y: 0.1, w: 0.4, h: 0.03 },
+    ]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    const trimSpy = vi
+      .spyOn(engineClient, 'pdfGetPageContentBox')
+      .mockResolvedValue({ x: 0.1, y: 0.1, w: 0.8, h: 0.8 });
+    const searchSpy = vi.spyOn(engineClient, 'pdfSearchDetailed').mockImplementation(async (_id, q) => ({
+      total_matches: 2,
+      truncated: false,
+      matches: [
+        { page_index: 2, rects: [{ x: 0.1, y: 0.85, w: 0.2, h: 0.03 }], snippet_before: '', snippet_match: q, snippet_after: ' 1' },
+        { page_index: 4, rects: [{ x: 0.1, y: 0.2, w: 0.2, h: 0.03 }], snippet_before: '', snippet_match: q, snippet_after: ' 2' },
+      ],
+    }));
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 40 }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByTestId('pdf-load-error')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pdf-load-retry'));
+    expect(await screen.findByTestId('pdf-page-0')).toBeInTheDocument();
+    expect(infoSpy).toHaveBeenCalledTimes(2);
+
+    // 2) Rotate 90° CW -> text span carries CSS rotate(90deg)
+    const span = await screen.findByText('Rotated Span Text');
+    fireEvent.keyDown(window, { key: ']' });
+    await waitFor(() => expect(span.style.transform).toContain('rotate(90deg)'));
+    fireEvent.keyDown(window, { key: '[' });
+
+    // 3) Single mode 200% zoom -> Sidebar Search tab has direct input -> search scrolls to y=0.85
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-layout-single'));
+    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-200'));
+    const stage = screen.getByTestId('pdf-viewport-stage');
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 600 });
+    stage.scrollTop = 0;
+
+    fireEvent.click(screen.getByTestId('pdf-sidebar-tab-search'));
+    const sideInput = await screen.findByTestId('pdf-sidebar-search-input');
+    fireEvent.change(sideInput, { target: { value: 'Alpha' } });
+    fireEvent.keyDown(sideInput, { key: 'Enter' });
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(40, 'Alpha', false, false, expect.any(Number)));
+    expect(stage.scrollTop).toBeGreaterThan(1000);
+
+    // Immediately change query to "Beta" and press Enter BEFORE debounce -> runs Beta, not stale Alpha step!
+    searchSpy.mockClear();
+    fireEvent.change(sideInput, { target: { value: 'Beta' } });
+    fireEvent.keyDown(sideInput, { key: 'Enter' });
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(40, 'Beta', false, false, expect.any(Number)));
+
+    // 4) Split pane + Trim Margins fetches contentBox for off-screen splitPage (page 3)
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-trim-margins-btn'));
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-split-toggle'));
+    await screen.findByTestId('pdf-split-pane');
+    fireEvent.click(screen.getByTestId('pdf-split-next'));
+    await waitFor(() => {
+      expect(trimSpy).toHaveBeenCalledWith(40, 3);
+    });
+
+    // 5) Foreign modal dialog isolates PdfViewer shortcuts (Ctrl+G & F5 blocked)
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modal);
+    try {
+      fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
+      fireEvent.keyDown(window, { key: 'F5' });
+      expect(screen.queryByTestId('pdf-goto-dialog')).toBeNull();
+      expect(screen.queryByTestId('pdf-presentation-overlay')).toBeNull();
+    } finally {
+      modal.remove();
+    }
+  });
+
+  it('uses cacheable HiDPI URLs, adaptive low-zoom scale, CSS-var Reading Guide, intra-page normY restore, full properties, and password error clear', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    // 1) Adaptive low-zoom render scale avoids 1.5x oversampling at 25% zoom while keeping 1.5x at 100%
+    expect(computeFullPageRenderScale(0.25, 1)).toBe(0.75);
+    expect(computeFullPageRenderScale(1.0, 1)).toBe(1.5);
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 4,
+      title: 'slice-c.pdf',
+      pages: Array.from({ length: 4 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [],
+      metadata: {
+        title: 'Slice C Doc',
+        author: 'QA',
+        creation_date: 'D:20260115103000Z',
+        mod_date: 'D:20260620144500Z',
+        pdf_version: '1.7',
+        permissions: 0x04, // Print only
+        encrypted: true,
+      },
+    });
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer
+          tab={{
+            ...basePdfTab,
+            doc_id: 41,
+            view_state: { currentPage: 1, scrollNormY: 0.5, zoom: 1.0, layout: 'continuous' },
+          }}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pdf-page-1');
+
+    // 2) Intra-page scrollNormY restored (page 1 starts at 20 + 1088 = 1108; +0.5*1056 ≈ 1636)
+    const stage = screen.getByTestId('pdf-viewport-stage');
+    expect(stage.scrollTop).toBeGreaterThan(1500);
+
+    // 3) HiDPI URL is deterministic & cacheable (NO &req= query param), and onError cleans up cleanly
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 70));
+    });
+    const hiImg = await screen.findByTestId('pdf-page-hi-1');
+    const hiSrc = hiImg.getAttribute('src') ?? '';
+    expect(hiSrc).toContain('/pdf/41/page/1?scale=1.50');
+    expect(hiSrc).not.toContain('req=');
+    fireEvent.error(hiImg);
+    expect(screen.queryByTestId('pdf-page-hi-1')).toBeNull();
+
+    // 4) Reading Guide updates DOM CSS variable directly via pointerMove
+    fireEvent.keyDown(window, { key: 'g', code: 'KeyG' });
+    const guide = await screen.findByTestId('pdf-reading-guide-overlay');
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 50,
+      width: 900,
+      height: 700,
+      right: 900,
+      bottom: 750,
+      x: 0,
+      y: 50,
+      toJSON: () => ({}),
+    });
+    const moveEvt = new MouseEvent('pointermove', { bubbles: true, clientX: 200, clientY: 350 });
+    stage.dispatchEvent(moveEvt);
+    expect(guide).toHaveAttribute('data-center-y', '300');
+    expect(guide.style.getPropertyValue('--ov-guide-y')).toBe('300px');
+
+    // 5) Properties modal displays formatted dates & decoded permissions
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-properties-btn'));
+    const propModal = await screen.findByTestId('pdf-properties-modal');
+    expect(within(propModal).getAllByText(/2026/)).toHaveLength(2);
+    expect(within(propModal).getByText('Print')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pdf-properties-close'));
+    unmount();
+
+    // 6) PasswordGate clears error immediately upon re-typing
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: true,
+      page_count: 0,
+      title: 'locked-c.pdf',
+      pages: [],
+      outline: [],
+    });
+    vi.spyOn(engineClient, 'pdfUnlock').mockRejectedValue(new Error('PERMISSION_DENIED'));
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 42 }} />
+      </I18nextProvider>,
+    );
+    const pwInput = await screen.findByTestId('pdf-password-input');
+    fireEvent.change(pwInput, { target: { value: 'bad' } });
+    fireEvent.click(screen.getByTestId('pdf-password-submit'));
+    expect(await screen.findByTestId('pdf-password-error')).toBeInTheDocument();
+    fireEvent.change(pwInput, { target: { value: 'better' } });
+    expect(screen.queryByTestId('pdf-password-error')).toBeNull();
+  });
+
+  it('combines intrinsic /Rotate span angle with manual rotation, supports single-mode scroll-first + edge wheel, stepped zoom, and dblclick smart zoom', async () => {
+    // 1) Logarithmic zoom step helper progression
+    expect(stepPdfZoom(0.25, 1)).toBe(0.33);
+    expect(stepPdfZoom(1.0, 1)).toBe(1.1);
+    expect(stepPdfZoom(1.1, 1)).toBe(1.25);
+    expect(stepPdfZoom(1.0, -1)).toBe(0.9);
+    expect(stepPdfZoom(0.25, -1)).toBe(0.25);
+    expect(stepPdfZoom(5.0, 1)).toBe(5.0);
+
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 4,
+      title: 'slice_e_test.pdf',
+      pages: Array.from({ length: 4 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
+      { text: 'Intrinsic90Line', x: 0.72, y: 0.12, w: 0.04, h: 0.32, angle_deg: 90 },
+    ]);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer
+          tab={{
+            ...basePdfTab,
+            doc_id: 43,
+            view_state: { currentPage: 0, zoom: 1.0, layout: 'single' },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    // 2) Intrinsic /Rotate 90 text span rotates 90deg at user rotation=0, then cancels to 0deg at user rotation=270
+    const span = await screen.findByText('Intrinsic90Line');
+    expect(span).toHaveAttribute('data-pdf-angle', '90');
+    expect(span.style.transform).toContain('rotate(90deg)');
+
+    fireEvent.keyDown(window, { key: '[', code: 'BracketLeft' });
+    await waitFor(() => {
+      expect(screen.getByText('Intrinsic90Line')).toHaveAttribute('data-pdf-angle', '0');
+    });
+    expect(screen.getByText('Intrinsic90Line').style.transform).not.toContain('rotate(');
+
+    // Reset rotation back to 0° for layout & zoom tests
+    fireEvent.keyDown(window, { key: ']', code: 'BracketRight' });
+    await waitFor(() => {
+      expect(screen.getByText('Intrinsic90Line')).toHaveAttribute('data-pdf-angle', '90');
+    });
+
+    // 3) Single mode zoomed-in: PageDown/Space scrolls first before turning page; edge wheel turns with cooldown
+    const stage = screen.getByTestId('pdf-viewport-stage');
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 900 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(stage, 'scrollHeight', { configurable: true, value: 1600 });
+    stage.scrollTop = 0;
+
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(stage.scrollTop).toBeGreaterThan(0);
+    expect(screen.getByText('Page 1 / 4')).toBeInTheDocument();
+
+    // Jump to bottom edge -> PageDown advances to Page 2
+    stage.scrollTop = 1000;
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    await waitFor(() => {
+      expect(screen.getByText('Page 2 / 4')).toBeInTheDocument();
+    });
+
+    // Page 2 bottom edge -> wheel down turns to Page 3, immediate second wheel within cooldown stays on Page 3
+    stage.scrollTop = 1000;
+    fireEvent.wheel(stage, { deltaY: 120 });
+    await waitFor(() => {
+      expect(screen.getByText('Page 3 / 4')).toBeInTheDocument();
+    });
+    stage.scrollTop = 1000;
+    fireEvent.wheel(stage, { deltaY: 120 });
+    expect(screen.getByText('Page 3 / 4')).toBeInTheDocument();
+
+    // 4) Toolbar +/- uses logarithmic ZOOM_STEPS (100% -> 110% -> 125% -> 110%)
+    const zoomInBtn = screen.getByLabelText('Zoom In');
+    const zoomOutBtn = screen.getByLabelText('Zoom Out');
+    const zoomTrigger = screen.getByTestId('pdf-zoom-trigger');
+    fireEvent.click(zoomInBtn);
+    await waitFor(() => {
+      expect(zoomTrigger).toHaveTextContent('110%');
+    });
+    fireEvent.click(zoomInBtn);
+    await waitFor(() => {
+      expect(zoomTrigger).toHaveTextContent('125%');
+    });
+    fireEvent.click(zoomOutBtn);
+    await waitFor(() => {
+      expect(zoomTrigger).toHaveTextContent('110%');
+    });
+
+    // 5) Double-clicking a text span in Select mode does NOT zoom; double-clicking empty stage zooms to 200% then back to Fit Width
+    fireEvent.doubleClick(screen.getByText('Intrinsic90Line'));
+    expect(zoomTrigger).toHaveTextContent('110%');
+
+    fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
+    await waitFor(() => {
+      expect(zoomTrigger).toHaveTextContent('200%');
+    });
+
+    fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
+    await waitFor(() => {
+      expect(zoomTrigger).not.toHaveTextContent('200%');
+    });
+  });
+
+  it('renders read-only annotation popovers, resizable sidebar, outline expand/collapse all, and narrow-window overflow menu', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([
+      {
+        x: 0.15,
+        y: 0.2,
+        w: 0.04,
+        h: 0.04,
+        kind: 'note',
+        author: 'Dr. Ada',
+        contents: 'Verify equation (4) boundary condition.',
+        modified_date: 'D:20260501120000Z',
+      },
+    ]);
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 3,
+      title: 'slice_g_test.pdf',
+      pages: Array.from({ length: 3 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [
+        { title: 'Part 1', level: 1, page_index: 0 },
+        { title: 'Section 1.1', level: 2, page_index: 1 },
+        { title: 'Part 2', level: 1, page_index: 2 },
+      ],
+    });
+
+    const origWidth = window.innerWidth;
+    try {
+      render(
+        <I18nextProvider i18n={i18n}>
+          <PdfViewer
+            tab={{
+              ...basePdfTab,
+              doc_id: 44,
+              view_state: { currentPage: 0, zoom: 1.0, layout: 'single', sidebar: 'outline' },
+            }}
+          />
+        </I18nextProvider>,
+      );
+
+      // 1) Read-only annotation badge opens popover with author & contents, closes cleanly
+      const annotBtn = await screen.findByTestId('pdf-annot-0-0');
+      fireEvent.click(annotBtn);
+      const popover = await screen.findByTestId('pdf-annot-popover');
+      expect(within(popover).getByText('Dr. Ada')).toBeInTheDocument();
+      expect(
+        within(popover).getByText('Verify equation (4) boundary condition.'),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('pdf-annot-close'));
+      expect(screen.queryByTestId('pdf-annot-popover')).toBeNull();
+
+      // 2) Outline Collapse All / Expand All
+      expect(screen.getByText('Section 1.1')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('pdf-outline-collapse-all'));
+      expect(screen.queryByText('Section 1.1')).toBeNull();
+      fireEvent.click(screen.getByTestId('pdf-outline-expand-all'));
+      expect(screen.getByText('Section 1.1')).toBeInTheDocument();
+
+      // 3) Resizable sidebar drag & double-click reset to 256px
+      const sidebar = screen.getByTestId('pdf-sidebar');
+      const resizer = screen.getByTestId('pdf-sidebar-resizer');
+      expect(sidebar.style.width).toBe('256px');
+      await act(async () => {
+        resizer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 256 }));
+        window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 336 }));
+        window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      });
+      await waitFor(() => {
+        expect(sidebar.style.width).toBe('336px');
+      });
+      fireEvent.doubleClick(resizer);
+      expect(sidebar.style.width).toBe('256px');
+
+      // 4) Compact toolbar dropdowns are mutually exclusive and dismiss on Escape
+      fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+      const zoomMenu = await screen.findByTestId('pdf-zoom-menu');
+      expect(within(zoomMenu).getByTestId('pdf-fit-width-btn')).toBeInTheDocument();
+      expect(within(zoomMenu).getByTestId('pdf-fit-page-btn')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+      expect(screen.queryByTestId('pdf-zoom-menu')).toBeNull();
+      const viewMenu = await screen.findByTestId('pdf-view-menu');
+      expect(within(viewMenu).getByTestId('pdf-trim-margins-btn')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+      expect(screen.queryByTestId('pdf-view-menu')).toBeNull();
+      const moreMenu = await screen.findByTestId('pdf-more-tools-menu');
+      expect(within(moreMenu).getByTestId('pdf-properties-btn')).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByTestId('pdf-more-tools-menu')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth });
+      fireEvent(window, new Event('resize'));
+    }
+  });
+
+  it('supports cross-reference hover Peek, streaming search + highlight mute, Zen Mode + chapter breadcrumb, and Area Snapshot copy', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    useAppStore.setState({ tabs: [], activeDocId: null, pdfViewStates: {}, zenMode: false });
+
+    let capturedEventHandler: ((evt: import('../types/engine').EngineEventPayload) => void) | null =
+      null;
+    vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(async (handler) => {
+      capturedEventHandler = handler;
+      return () => {};
+    });
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const cancelSpy = vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockImplementation(async (_id, pIdx) =>
+      pIdx === 0
+        ? [
+            {
+              x: 0.2,
+              y: 0.2,
+              w: 0.25,
+              h: 0.04,
+              target: { target_kind: 'internal_page', page_index: 2, target_y: 0.4 },
+            },
+          ]
+        : [],
+    );
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 4,
+      title: 'phase15_trio.pdf',
+      pages: Array.from({ length: 4 }, (_, i) => ({
+        page_index: i,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      outline: [
+        { title: '1. Introduction', level: 1, page_index: 0 },
+        { title: '2. Architecture', level: 1, page_index: 2 },
+      ],
+    });
+
+    let resolveSearch!: (val: import('../types/engine').PdfSearchResponse) => void;
+    let lastSearchReqId = 0;
+    vi.spyOn(engineClient, 'pdfSearchDetailed').mockImplementation(
+      (_docId, _q, _cs, _ww, reqId) => {
+        lastSearchReqId = reqId;
+        return new Promise((resolve) => {
+          resolveSearch = resolve;
+        });
+      },
+    );
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer
+          tab={{
+            ...basePdfTab,
+            doc_id: 45,
+            view_state: { currentPage: 0, zoom: 1.0, layout: 'single', sidebar: 'outline' },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    // 1) Progress bar & active chapter breadcrumb
+    const progressBar = await screen.findByTestId('pdf-progress-bar');
+    expect(progressBar).toHaveAttribute('aria-valuenow', '25');
+    expect(screen.getByTestId('pdf-chapter-breadcrumb')).toHaveTextContent('1. Introduction');
+
+    // 2) Cross-reference hover Peek preview card -> Open in Split
+    const linkBtn = await screen.findByTestId('pdf-link-0-0');
+    fireEvent.mouseEnter(linkBtn, { clientX: 300, clientY: 200 });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 270));
+    });
+    const peekCard = await screen.findByTestId('pdf-link-peek');
+    expect(within(peekCard).getByTestId('pdf-peek-img').getAttribute('src')).toContain(
+      '/pdf/45/page/2?scale=1.50',
+    );
+    fireEvent.click(within(peekCard).getByTestId('pdf-peek-split'));
+    expect(await screen.findByTestId('pdf-split-pane')).toBeInTheDocument();
+    expect(screen.getByTestId('pdf-split-page-indicator')).toHaveTextContent('3 / 4');
+    fireEvent.click(screen.getByTestId('pdf-split-close'));
+
+    // 3) Streaming search progress + Stop + Highlight Mute / Unmute
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = await screen.findByTestId('pdf-search-input');
+    fireEvent.change(searchInput, { target: { value: 'Theorem' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(lastSearchReqId).toBeGreaterThan(0);
+    });
+
+    // Simulate incremental streaming batch before search completes
+    await act(async () => {
+      capturedEventHandler?.({
+        event: 'pdf_search_progress',
+        request_id: lastSearchReqId,
+        doc_id: 45,
+        scanned_pages: 2,
+        total_pages: 4,
+        truncated: false,
+        done: false,
+        matches: [
+          {
+            page_index: 0,
+            rects: [{ x: 0.1, y: 0.3, w: 0.2, h: 0.03 }],
+            snippet_before: 'See ',
+            snippet_match: 'Theorem',
+            snippet_after: ' 1',
+          },
+        ],
+      });
+    });
+    expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('Scanning 2 / 4 (1)');
+    expect(screen.getByTestId('pdf-search-stop')).toBeInTheDocument();
+
+    // Complete search -> active highlight appears -> Mute hides it -> Next unmutes it
+    await act(async () => {
+      resolveSearch({
+        total_matches: 1,
+        truncated: false,
+        matches: [
+          {
+            page_index: 0,
+            rects: [{ x: 0.1, y: 0.3, w: 0.2, h: 0.03 }],
+            snippet_before: 'See ',
+            snippet_match: 'Theorem',
+            snippet_after: ' 1',
+          },
+        ],
+      });
+    });
+    expect(await screen.findByTestId('pdf-active-hit-0')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pdf-search-mute-highlights'));
+    expect(screen.queryByTestId('pdf-active-hit-0')).toBeNull();
+    fireEvent.click(screen.getByText('Next'));
+    expect(await screen.findByTestId('pdf-active-hit-0')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(cancelSpy).toHaveBeenCalled();
+
+    // 4) Zen Mode (F11) hides sidebar & sets global zenMode; Escape exits cleanly
+    expect(screen.getByTestId('pdf-sidebar')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'F11' });
+    expect(useAppStore.getState().zenMode).toBe(true);
+    expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useAppStore.getState().zenMode).toBe(false);
+    expect(screen.getByTestId('pdf-sidebar')).toBeInTheDocument();
+
+    // 5) Redundant PDF-only snapshot button is removed (top-level global Snapshot Studio owns it)
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    expect(screen.queryByTestId('pdf-snapshot-btn')).toBeNull();
+  });
+
+  it('supports native Print (Ctrl+P & restricted), embedded Attachments open/save, Document Annotations overview, and Scanned PDF search hint', async () => {
+    const i18n = await initI18nWithManifest();
+    await i18n.changeLanguage('en');
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 3,
+      title: 'combo-a.pdf',
+      pages: [
+        { page_index: 0, width_pt: 612, height_pt: 792 },
+        { page_index: 1, width_pt: 612, height_pt: 792 },
+        { page_index: 2, width_pt: 612, height_pt: 792 },
+      ],
+      outline: [],
+      attachments: [
+        { index: 0, name: 'invoice.csv', size_bytes: 2048, modified_date: null },
+      ],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+
+    const listAnnotsSpy = vi.spyOn(engineClient, 'pdfListAllAnnotations').mockResolvedValue([
+      {
+        page_index: 2,
+        annot_index: 0,
+        x: 0.1,
+        y: 0.4,
+        w: 0.1,
+        h: 0.05,
+        kind: 'note',
+        contents: 'Verify clause 4.2',
+        author: 'Alice',
+        modified_date: null,
+      },
+    ]);
+    const openAttSpy = vi
+      .spyOn(engineClient, 'pdfOpenAttachment')
+      .mockResolvedValue('file:///C:/temp/invoice.csv');
+    const saveAttSpy = vi.spyOn(engineClient, 'pdfSaveAttachment').mockResolvedValue(true);
+    const printSpy = vi
+      .spyOn(engineClient, 'pdfPrintDocument')
+      .mockResolvedValueOnce({ printed: true, pages_printed: 3, restricted: false })
+      .mockResolvedValueOnce({ printed: false, pages_printed: 0, restricted: true });
+    vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
+      total_matches: 0,
+      truncated: false,
+      matches: [],
+      scanned_no_text: true,
+    });
+
+    const onOpenUri = vi.fn();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer
+          tab={{ ...basePdfTab, doc_id: 46, view_state: { sidebar: 'outline' } }}
+          onOpenUri={onOpenUri}
+        />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pdf-page-0');
+
+    // 1. Annotations tab lazy-loads all document annotations, filters & jumps to page 3
+    fireEvent.click(await screen.findByTestId('pdf-sidebar-tab-annotations'));
+    expect(await screen.findByTestId('pdf-doc-annot-0')).toHaveTextContent('Verify clause 4.2');
+    expect(listAnnotsSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('pdf-doc-annot-0'));
+    expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 3 / 3');
+
+    // 2. Attachments tab appears because attachments.length > 0 -> Open & Save work cleanly
+    fireEvent.click(screen.getByTestId('pdf-sidebar-tab-attachments'));
+    expect(await screen.findByTestId('pdf-attachment-item-0')).toHaveTextContent('invoice.csv');
+    fireEvent.click(screen.getByTestId('pdf-attachment-open-0'));
+    await waitFor(() => {
+      expect(openAttSpy).toHaveBeenCalledWith(46, 0);
+      expect(onOpenUri).toHaveBeenCalledWith('file:///C:/temp/invoice.csv');
+    });
+    fireEvent.click(screen.getByTestId('pdf-attachment-save-0'));
+    await waitFor(() => {
+      expect(saveAttSpy).toHaveBeenCalledWith(46, 0);
+    });
+
+    // 3. Scanned image-only PDF search displays gentle no-text-layer hint in searchbar & sidebar
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = await screen.findByTestId('pdf-search-input');
+    fireEvent.change(searchInput, { target: { value: 'clause' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-search-status')).toHaveTextContent(
+        'No searchable text layer detected',
+      );
+    });
+    fireEvent.click(screen.getByTestId('pdf-sidebar-tab-search'));
+    expect(await screen.findByTestId('pdf-search-scanned-hint')).toBeInTheDocument();
+
+    // 4. Ctrl+P triggers native Print & More-menu Print shows permission restriction toast
+    fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
+    await waitFor(() => {
+      expect(printSpy).toHaveBeenCalledWith(46, 2);
+      expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Sent 3 page(s) to printer');
+    });
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-print-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Printing is disabled');
+    });
+  });
+});

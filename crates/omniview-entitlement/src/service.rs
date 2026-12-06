@@ -1,0 +1,217 @@
+use crate::token::{decode_hex_32, OfflineEntitlementToken, DEFAULT_PUBLIC_KEY_HEX};
+use ed25519_dalek::VerifyingKey;
+use omniview_core::{AppError, EntitlementStatus, EntitlementTier, PlatformHost};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const SECURE_KEY_TOKEN: &str = "entitlement.offline_token";
+
+pub struct EntitlementService {
+    verifying_key: VerifyingKey,
+    cached_token: Mutex<Option<OfflineEntitlementToken>>,
+}
+
+impl EntitlementService {
+    pub fn load_from_host(host: &dyn PlatformHost) -> Result<Self, AppError> {
+        let pk_bytes = decode_hex_32(DEFAULT_PUBLIC_KEY_HEX)?;
+        let verifying_key = VerifyingKey::from_bytes(&pk_bytes)
+            .map_err(|_| AppError::internal("invalid embedded entitlement verifying key"))?;
+        Self::load_with_verifying_key(host, verifying_key)
+    }
+
+    pub fn load_with_verifying_key(
+        host: &dyn PlatformHost,
+        verifying_key: VerifyingKey,
+    ) -> Result<Self, AppError> {
+        let loaded = match host.secure_store_get(SECURE_KEY_TOKEN)? {
+            Some(raw) if !raw.trim().is_empty() => {
+                match serde_json::from_str::<OfflineEntitlementToken>(&raw) {
+                    Ok(tok) if tok.verify_with_key(&verifying_key).is_ok() => Some(tok),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Ok(Self {
+            verifying_key,
+            cached_token: Mutex::new(loaded),
+        })
+    }
+
+    pub fn status(&self) -> EntitlementStatus {
+        self.status_at(now_epoch_secs())
+    }
+
+    pub fn status_at(&self, now_epoch_secs: u64) -> EntitlementStatus {
+        let guard = self
+            .cached_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.as_ref() {
+            Some(tok) => tok.evaluate_at(now_epoch_secs),
+            None => EntitlementStatus {
+                tier: EntitlementTier::Free,
+                offline_grace_active: false,
+            },
+        }
+    }
+
+    pub fn apply_token_json(
+        &self,
+        host: &dyn PlatformHost,
+        token_json: &str,
+    ) -> Result<EntitlementStatus, AppError> {
+        let tok: OfflineEntitlementToken =
+            serde_json::from_str(token_json).map_err(|_| AppError::entitlement_required())?;
+        tok.verify_with_key(&self.verifying_key)?;
+        let canonical = serde_json::to_string(&tok)
+            .map_err(|e| AppError::internal(format!("serialize token: {e}")))?;
+        host.secure_store_set(SECURE_KEY_TOKEN, &canonical)?;
+        {
+            let mut guard = self
+                .cached_token
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(tok);
+        }
+        Ok(self.status())
+    }
+
+    pub fn clear_token(&self, host: &dyn PlatformHost) -> Result<EntitlementStatus, AppError> {
+        host.secure_store_set(SECURE_KEY_TOKEN, "")?;
+        {
+            let mut guard = self
+                .cached_token
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = None;
+        }
+        Ok(self.status())
+    }
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use omniview_core::{FormFactor, PlatformKind, PluginPolicy, ResourceUri, VfsProvider};
+
+    struct MemSecureHost {
+        store: Mutex<std::collections::HashMap<String, String>>,
+    }
+
+    impl MemSecureHost {
+        fn new() -> Self {
+            Self {
+                store: Mutex::new(std::collections::HashMap::new()),
+            }
+        }
+    }
+
+    impl PlatformHost for MemSecureHost {
+        fn platform_kind(&self) -> PlatformKind {
+            PlatformKind::Windows
+        }
+        fn form_factor(&self) -> FormFactor {
+            FormFactor::Desktop
+        }
+        fn plugin_policy(&self) -> PluginPolicy {
+            PluginPolicy::DynamicDownload
+        }
+        fn device_id(&self) -> &str {
+            "ent-test-device"
+        }
+        fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            Err(AppError::unsupported_scheme("file"))
+        }
+        fn cache_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            Err(AppError::unsupported_scheme("file"))
+        }
+        fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            Err(AppError::unsupported_scheme("file"))
+        }
+        fn log_dir_uri(&self) -> Result<ResourceUri, AppError> {
+            Err(AppError::unsupported_scheme("file"))
+        }
+        fn system_locale(&self) -> Option<String> {
+            None
+        }
+        fn secure_store_get(&self, key: &str) -> Result<Option<String>, AppError> {
+            Ok(self.store.lock().expect("lock").get(key).cloned())
+        }
+        fn secure_store_set(&self, key: &str, value: &str) -> Result<(), AppError> {
+            self.store
+                .lock()
+                .expect("lock")
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+        fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
+            Vec::new()
+        }
+    }
+
+    fn sign_token(signing_key: &SigningKey, mut tok: OfflineEntitlementToken) -> String {
+        let sig = signing_key.sign(&tok.canonical_payload());
+        tok.signature = sig.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        serde_json::to_string(&tok).expect("serialize")
+    }
+
+    #[test]
+    fn verifies_ed25519_offline_token_grace_period_and_rejects_tampering() {
+        let secret = [0x37u8; 32];
+        let signing_key = SigningKey::from_bytes(&secret);
+        let verifying_key = signing_key.verifying_key();
+        let host = MemSecureHost::new();
+
+        let svc = EntitlementService::load_with_verifying_key(&host, verifying_key).expect("load");
+        assert_eq!(svc.status().tier, EntitlementTier::Free);
+
+        let now = now_epoch_secs();
+        let valid_json = sign_token(
+            &signing_key,
+            OfflineEntitlementToken {
+                sub: "user-001".into(),
+                tier: EntitlementTier::Pro,
+                issued_at: now - 60,
+                expires_at: now + 3600,
+                grace_until: now + 86_400 * 14,
+                features: vec!["pro".into()],
+                signature: String::new(),
+            },
+        );
+        let applied = svc.apply_token_json(&host, &valid_json).expect("apply pro");
+        assert_eq!(applied.tier, EntitlementTier::Pro);
+        assert!(!applied.offline_grace_active);
+
+        // Reload from persisted secure store
+        let svc2 =
+            EntitlementService::load_with_verifying_key(&host, verifying_key).expect("reload");
+        assert_eq!(svc2.status().tier, EntitlementTier::Pro);
+
+        // Evaluate grace window & post-grace expiry
+        let in_grace = svc2.status_at(now + 4000);
+        assert_eq!(in_grace.tier, EntitlementTier::Pro);
+        assert!(in_grace.offline_grace_active);
+
+        let expired = svc2.status_at(now + 86_400 * 20);
+        assert_eq!(expired.tier, EntitlementTier::Free);
+        assert!(!expired.offline_grace_active);
+
+        // Tampered payload rejected
+        let tampered = valid_json.replace("user-001", "user-evil");
+        assert!(svc2.apply_token_json(&host, &tampered).is_err());
+        assert_eq!(svc2.status().tier, EntitlementTier::Pro);
+
+        // Clear token resets to Free
+        let cleared = svc2.clear_token(&host).expect("clear");
+        assert_eq!(cleared.tier, EntitlementTier::Free);
+    }
+}

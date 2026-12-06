@@ -1,0 +1,65 @@
+use omniview_core::{AppError, ResourceHandle, ResourceUri, VfsEntry, VfsProvider};
+use std::collections::HashMap;
+
+/// Scheme-whitelisted VFS router dispatching `ResourceUri` to registered providers.
+pub struct VfsRouter {
+    providers: HashMap<String, Box<dyn VfsProvider>>,
+}
+
+impl VfsRouter {
+    pub fn new() -> Self {
+        Self {
+            providers: HashMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, provider: Box<dyn VfsProvider>) {
+        self.providers
+            .insert(provider.scheme().to_ascii_lowercase(), provider);
+    }
+
+    fn provider_for(&self, uri: &ResourceUri) -> Result<&dyn VfsProvider, AppError> {
+        let scheme = uri.scheme().to_ascii_lowercase();
+        self.providers
+            .get(&scheme)
+            .map(|p| p.as_ref())
+            .ok_or_else(|| AppError::unsupported_scheme(uri.scheme()))
+    }
+
+    pub fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+        self.provider_for(uri)?.stat(uri)
+    }
+
+    pub fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+        self.provider_for(dir_uri)?.list_dir(dir_uri)
+    }
+
+    pub fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+        self.provider_for(uri)?.open_read(uri)
+    }
+}
+
+impl Default for VfsRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LocalFsProvider;
+    use omniview_core::ErrorCode;
+
+    #[test]
+    fn rejects_unregistered_uri_scheme() {
+        let mut router = VfsRouter::new();
+        router.register(Box::new(LocalFsProvider));
+
+        let unknown = ResourceUri::parse("ftp://example.com/a.txt").expect("valid uri syntax");
+        let err = router
+            .stat(&unknown)
+            .expect_err("unsupported scheme must fail");
+        assert_eq!(err.code, ErrorCode::UnsupportedUriScheme);
+    }
+}

@@ -1,0 +1,339 @@
+use crate::docx::DocxDoc;
+use crate::pptx::PptxDoc;
+use crate::spreadsheet::SpreadsheetDoc;
+use crate::{OfficeDocumentInfo, OfficeKind, PptxSlideContent, SheetRangeResponse};
+use omniview_core::{AppError, DocumentCapabilities, ResourceHandle};
+use std::io::Read;
+use std::sync::Arc;
+
+enum OfficeBackend {
+    Spreadsheet(Box<SpreadsheetDoc>),
+    Docx(DocxDoc),
+    Pptx(PptxDoc),
+    LegacyUnsupported,
+}
+
+pub struct OfficeViewerSession {
+    title: String,
+    format_ext: String,
+    backend: OfficeBackend,
+}
+
+impl OfficeViewerSession {
+    pub fn open(resource: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
+        let ext = mime_or_ext.to_ascii_lowercase();
+        let title = resource
+            .uri()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or("office")
+            .to_string();
+
+        let backend = match ext.as_str() {
+            "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => {
+                OfficeBackend::Spreadsheet(Box::new(SpreadsheetDoc::open(Arc::clone(&resource))?))
+            }
+            "docx" => OfficeBackend::Docx(DocxDoc::open(resource.as_ref())?),
+            "pptx" => OfficeBackend::Pptx(PptxDoc::open(resource.as_ref())?),
+            "doc" | "ppt" => {
+                // Verify header isn't empty/garbage; accept valid OLE2 or warn cleanly
+                let mut reader = resource.open_reader()?;
+                let mut hdr = [0u8; 8];
+                let n = reader
+                    .read(&mut hdr)
+                    .map_err(|e| AppError::internal(format!("read legacy header: {e}")))?;
+                if n < 8 {
+                    return Err(AppError::corrupted_document("truncated legacy office file"));
+                }
+                OfficeBackend::LegacyUnsupported
+            }
+            _ => return Err(AppError::unsupported_format()),
+        };
+
+        Ok(Self {
+            title,
+            format_ext: ext,
+            backend,
+        })
+    }
+
+    pub fn capabilities(&self) -> DocumentCapabilities {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(_) => DocumentCapabilities {
+                read: true,
+                search: false,
+                outline: false,
+                text_extract: true,
+                edit: false,
+                export: false,
+            },
+            OfficeBackend::Docx(d) => DocumentCapabilities {
+                read: true,
+                search: false,
+                outline: !d.outline.is_empty(),
+                text_extract: true,
+                edit: false,
+                export: false,
+            },
+            OfficeBackend::Pptx(_) => DocumentCapabilities {
+                read: true,
+                search: false,
+                outline: true,
+                text_extract: true,
+                edit: false,
+                export: false,
+            },
+            OfficeBackend::LegacyUnsupported => DocumentCapabilities {
+                read: true,
+                search: false,
+                outline: false,
+                text_extract: false,
+                edit: false,
+                export: false,
+            },
+        }
+    }
+
+    pub fn info(&self) -> OfficeDocumentInfo {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => OfficeDocumentInfo {
+                kind: OfficeKind::Spreadsheet,
+                title: self.title.clone(),
+                format_ext: self.format_ext.clone(),
+                has_complex_elements: false,
+                sheets: s.initial_sheets().to_vec(),
+                docx_html: None,
+                docx_outline: Vec::new(),
+                slide_count: 0,
+                slides: Vec::new(),
+                aspect_ratio: 16.0 / 9.0,
+            },
+            OfficeBackend::Docx(d) => OfficeDocumentInfo {
+                kind: OfficeKind::Docx,
+                title: self.title.clone(),
+                format_ext: self.format_ext.clone(),
+                has_complex_elements: d.has_complex_elements,
+                sheets: Vec::new(),
+                docx_html: Some(d.html.clone()),
+                docx_outline: d.outline.clone(),
+                slide_count: 0,
+                slides: Vec::new(),
+                aspect_ratio: 16.0 / 9.0,
+            },
+            OfficeBackend::Pptx(p) => OfficeDocumentInfo {
+                kind: OfficeKind::Pptx,
+                title: self.title.clone(),
+                format_ext: self.format_ext.clone(),
+                has_complex_elements: p.has_complex_elements,
+                sheets: Vec::new(),
+                docx_html: None,
+                docx_outline: Vec::new(),
+                slide_count: p.slides.len() as u32,
+                slides: p.summaries.clone(),
+                aspect_ratio: p.aspect_ratio,
+            },
+            OfficeBackend::LegacyUnsupported => OfficeDocumentInfo {
+                kind: OfficeKind::LegacyUnsupported,
+                title: self.title.clone(),
+                format_ext: self.format_ext.clone(),
+                has_complex_elements: true,
+                sheets: Vec::new(),
+                docx_html: None,
+                docx_outline: Vec::new(),
+                slide_count: 0,
+                slides: Vec::new(),
+                aspect_ratio: 16.0 / 9.0,
+            },
+        }
+    }
+
+    pub fn read_sheet_range(
+        &self,
+        sheet_index: usize,
+        row_start: usize,
+        row_count: usize,
+        col_start: usize,
+        col_count: usize,
+    ) -> Result<SheetRangeResponse, AppError> {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => {
+                s.read_range(sheet_index, row_start, row_count, col_start, col_count)
+            }
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
+    pub fn get_slide(&self, slide_index: u32) -> Result<PptxSlideContent, AppError> {
+        match &self.backend {
+            OfficeBackend::Pptx(p) => p
+                .slides
+                .get(slide_index as usize)
+                .cloned()
+                .ok_or_else(|| AppError::internal(format!("slide {slide_index} out of bounds"))),
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
+    pub fn read_media(&self, media_id: &str) -> Result<(Vec<u8>, &'static str), AppError> {
+        let found = match &self.backend {
+            OfficeBackend::Docx(d) => d.media.get(media_id),
+            OfficeBackend::Pptx(p) => p.media.get(media_id),
+            _ => None,
+        };
+        found
+            .map(|(bytes, mime)| (bytes.clone(), *mime))
+            .ok_or_else(|| AppError::file_not_found(media_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::{ErrorCode, ReadSeek, ResourceUri};
+    use std::io::Cursor;
+    use std::path::{Path, PathBuf};
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Vec<u8>,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+    }
+
+    fn generated_offices_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .join("tests")
+            .join(".generated")
+            .join("offices")
+    }
+
+    #[test]
+    fn opens_xlsx_range_docx_sanitized_media_pptx_and_legacy_notice() {
+        let dir = generated_offices_dir();
+        if !dir.exists() {
+            return;
+        }
+
+        // 1. Multi-sheet XLSX
+        let xlsx_bytes = std::fs::read(dir.join("workbook_sample.xlsx")).expect("read xlsx");
+        let xlsx_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/workbook_sample.xlsx").expect("uri"),
+            bytes: xlsx_bytes,
+        });
+        let xlsx_session = OfficeViewerSession::open(xlsx_handle, "xlsx").expect("open xlsx");
+        let info = xlsx_session.info();
+        assert_eq!(info.kind, OfficeKind::Spreadsheet);
+        assert_eq!(info.sheets.len(), 2);
+        let r0 = xlsx_session
+            .read_sheet_range(0, 0, 10, 0, 10)
+            .expect("range");
+        assert_eq!(r0.rows[1][1], "财务概览");
+        let r1 = xlsx_session
+            .read_sheet_range(1, 0, 10, 0, 10)
+            .expect("sheet 1");
+        assert_eq!(r1.rows[1][1], "180");
+
+        // 2. DOCX sanitization & embedded media
+        let docx_bytes = std::fs::read(dir.join("document_sample.docx")).expect("read docx");
+        let docx_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/document_sample.docx").expect("uri"),
+            bytes: docx_bytes,
+        });
+        let docx_session = OfficeViewerSession::open(docx_handle, "docx").expect("open docx");
+        let d_info = docx_session.info();
+        assert_eq!(d_info.kind, OfficeKind::Docx);
+        assert_eq!(d_info.docx_outline.len(), 2);
+        let html = d_info.docx_html.as_deref().unwrap_or("");
+        assert!(html.contains("OmniView Office Preview Overview"));
+        assert!(!html.contains("<script>"));
+        assert!(!html.contains("javascript:"));
+        let (png, mime) = docx_session.read_media("img_rIdImg1").expect("docx media");
+        assert_eq!(mime, "image/png");
+        assert!(png.starts_with(b"\x89PNG"));
+
+        // 3. PPTX slides & embedded media
+        let pptx_bytes = std::fs::read(dir.join("slides_sample.pptx")).expect("read pptx");
+        let pptx_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/slides_sample.pptx").expect("uri"),
+            bytes: pptx_bytes,
+        });
+        let pptx_session = OfficeViewerSession::open(pptx_handle, "pptx").expect("open pptx");
+        let p_info = pptx_session.info();
+        assert_eq!(p_info.kind, OfficeKind::Pptx);
+        assert_eq!(p_info.slide_count, 2);
+        let s0 = pptx_session.get_slide(0).expect("slide 0");
+        assert!(s0.html.contains("OmniView Architecture Deck"));
+        let (s_png, _) = pptx_session
+            .read_media("slide_0_rIdSlideImg1")
+            .expect("slide img");
+        assert!(s_png.starts_with(b"\x89PNG"));
+
+        // 4. Legacy .doc boundary notice
+        let doc_bytes = std::fs::read(dir.join("legacy_sample.doc")).expect("read doc");
+        let doc_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/legacy_sample.doc").expect("uri"),
+            bytes: doc_bytes,
+        });
+        let doc_session = OfficeViewerSession::open(doc_handle, "doc").expect("open legacy doc");
+        assert_eq!(doc_session.info().kind, OfficeKind::LegacyUnsupported);
+    }
+
+    #[test]
+    fn rejects_corrupted_office_and_zip_slip() {
+        let dir = generated_offices_dir();
+        if dir.exists() {
+            for bad in ["corrupted.xlsx", "corrupted.docx"] {
+                let ext = bad.rsplit_once('.').map(|(_, e)| e).unwrap_or("xlsx");
+                let bytes = std::fs::read(dir.join(bad)).expect("read bad");
+                let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+                    uri: ResourceUri::parse(&format!("file:///D:/offices/{bad}")).expect("uri"),
+                    bytes,
+                });
+                let res = OfficeViewerSession::open(handle, ext);
+                assert!(res.is_err());
+                if let Err(err) = res {
+                    assert_eq!(err.code, ErrorCode::CorruptedDocument);
+                }
+            }
+        }
+
+        // Zip Slip protection
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../evil.xml", opts).expect("start");
+            std::io::Write::write_all(&mut zw, b"x").expect("write");
+            zw.finish().expect("finish");
+        }
+        let slip_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/slip.docx").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+        let slip_res = OfficeViewerSession::open(slip_handle, "docx");
+        assert!(slip_res.is_err());
+        if let Err(err) = slip_res {
+            assert_eq!(err.code, ErrorCode::CorruptedDocument);
+        }
+    }
+}

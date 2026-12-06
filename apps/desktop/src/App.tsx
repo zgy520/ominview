@@ -1,0 +1,1369 @@
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import { CommandPalette } from './components/CommandPalette';
+import { EntitlementModal } from './components/EntitlementModal';
+import {
+  FileTypeBadgeIcon,
+  IconClose,
+  IconFolderOpen,
+  IconHome,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconSnapshot,
+  IconUpload,
+  IconWinClose,
+  IconWinMax,
+  IconWinMin,
+} from './components/Icons';
+import { OpenTabsBar } from './components/OpenTabsBar';
+import { ShellSlotsProvider } from './components/ShellSlots';
+import { SnapshotStudioOverlay } from './components/SnapshotStudioOverlay';
+import type { SnapshotCapture } from './components/snapshotCanvas';
+import { applyLocaleToDocument, defaultManifest } from './i18n';
+import { shouldShowAdSlot } from './policy/adSlot';
+import { engineClient } from './services/engineClient';
+import { useAppStore, type ThemeId } from './store/appStore';
+import type { AppErrorPayload, DocOpenResponse, WorkspaceSessionState } from './types/engine';
+import { formatResourceUriLocation } from './utils/resourceUri';
+import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
+
+const TextViewer = lazy(() =>
+  import('./components/TextViewer').then((m) => ({ default: m.TextViewer })),
+);
+const ImageViewer = lazy(() =>
+  import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })),
+);
+const EpubViewer = lazy(() =>
+  import('./components/EpubViewer').then((m) => ({ default: m.EpubViewer })),
+);
+const PdfViewer = lazy(() =>
+  import('./components/PdfViewer').then((m) => ({ default: m.PdfViewer })),
+);
+const OfficeViewer = lazy(() =>
+  import('./components/OfficeViewer').then((m) => ({ default: m.OfficeViewer })),
+);
+
+const THEME_SWATCHES: { id: ThemeId; bg: string; fg: string }[] = [
+  { id: 'light', bg: '#ffffff', fg: '#111827' },
+  { id: 'paper', bg: '#faf7f0', fg: '#1f1c17' },
+  { id: 'sepia', bg: '#f3e8d2', fg: '#2b2115' },
+  { id: 'dark', bg: '#111215', fg: '#f1f3f7' },
+];
+
+const THEME_IDS: ThemeId[] = ['light', 'paper', 'sepia', 'dark'];
+
+function formatHumanFileSize(bytes: number | null, locale: string): string {
+  if (bytes === null) return '';
+  if (bytes < 1024) {
+    return `${new Intl.NumberFormat(locale).format(bytes)} B`;
+  }
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = bytes / 1024;
+  let u = 0;
+  while (val >= 1024 && u < units.length - 1) {
+    val /= 1024;
+    u += 1;
+  }
+  const fmt = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: val < 10 ? 1 : 0,
+  }).format(val);
+  return `${fmt} ${units[u]}`;
+}
+
+function extFromName(name: string): string {
+  const idx = name.lastIndexOf('.');
+  return idx >= 0 ? name.slice(idx + 1).toLowerCase() : '';
+}
+
+export function App() {
+  const { t, i18n } = useTranslation('common');
+  const {
+    tabs,
+    activeDocId,
+    recentFiles,
+    theme,
+    locale,
+    entitlement,
+    adConfig,
+    adDelayElapsed,
+    lastError,
+    zenMode,
+    snapshotTriggerSeq,
+    setLocale,
+    setTheme,
+    setZenMode,
+    setRecentFiles,
+    setEntitlement,
+    setAdConfig,
+    setAdDelayElapsed,
+    setLastError,
+    openTab,
+    replaceTab,
+    selectTab,
+    closeTab,
+    updateCanonicalHash,
+  } = useAppStore();
+
+  const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
+  const activeLocation = activeTab
+    ? formatResourceUriLocation(activeTab.uri, activeTab.metadata.title)
+    : null;
+  const activeLocaleEntry =
+    defaultManifest.locales.find((l) => l.code === locale) ?? defaultManifest.locales[0];
+
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [entitlementOpen, setEntitlementOpen] = useState<boolean>(false);
+  const [fileMenuOpen, setFileMenuOpen] = useState<boolean>(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState<boolean>(false);
+  const [tabMenuOpen, setTabMenuOpen] = useState<boolean>(false);
+  const [pathCopied, setPathCopied] = useState<boolean>(false);
+  const [menuSlotEl, setMenuSlotEl] = useState<HTMLDivElement | null>(null);
+  const [statusSlotEl, setStatusSlotEl] = useState<HTMLDivElement | null>(null);
+  const [fileContextMenu, setFileContextMenu] = useState<{
+    x: number;
+    y: number;
+    uri: string;
+    docId: number | null;
+  } | null>(null);
+  const [draggingOver, setDraggingOver] = useState<boolean>(false);
+  const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(true);
+  const [snapshotCapture, setSnapshotCapture] = useState<SnapshotCapture | null>(null);
+  const [shellToast, setShellToast] = useState<string | null>(null);
+  const shellToastTimerRef = useRef<number | null>(null);
+  const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
+  const snapshotOpenRef = useRef<boolean>(false);
+  snapshotOpenRef.current = snapshotCapture !== null;
+
+  const fileMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const viewMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const tabMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const openUriRef = useRef<(uri: string) => Promise<void>>(async () => {});
+  const pickFilesRef = useRef<() => Promise<void>>(async () => {});
+  const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
+  const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
+  const sessionHydratedRef = useRef<boolean>(false);
+  const closingWindowRef = useRef<boolean>(false);
+
+  const persistWorkspaceSession = useCallback(async () => {
+    const state = useAppStore.getState();
+    const open_uris = state.tabs.map((tb) => tb.uri);
+    const active_uri = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
+    await engineClient.prefsSet('workspace_session', { open_uris, active_uri });
+  }, []);
+
+  useEffect(() => {
+    setLocale(i18n.language);
+    let cancelled = false;
+    let timerId: number | undefined;
+    let unlistenEngine: (() => void) | undefined;
+    let unlistenExternal: (() => void) | undefined;
+    let unlistenDrag: (() => void) | undefined;
+    let unlistenClose: (() => void) | undefined;
+
+    async function bootstrap() {
+      const [recent, ent, adCfg, launchUri, savedTheme, savedLocale, savedConsent, savedSession] =
+        await Promise.all([
+          engineClient.docListRecent(12),
+          engineClient.entitlementStatus(),
+          engineClient.adSlotConfig(),
+          engineClient.takeLaunchFileUri(),
+          engineClient.prefsGet<ThemeId>('theme'),
+          engineClient.prefsGet<string>('locale'),
+          engineClient.prefsGet<boolean>('ad_privacy_consent'),
+          engineClient.prefsGet<WorkspaceSessionState>('workspace_session'),
+        ]);
+      if (cancelled) return;
+      setRecentFiles(recent);
+      setEntitlement(ent);
+      setAdConfig(adCfg);
+      if (savedTheme && THEME_IDS.includes(savedTheme)) {
+        setTheme(savedTheme);
+      }
+      if (savedLocale && defaultManifest.locales.some((l) => l.code === savedLocale)) {
+        await i18n.changeLanguage(savedLocale);
+        applyLocaleToDocument(defaultManifest, savedLocale);
+        setLocale(savedLocale);
+      }
+      if (typeof savedConsent === 'boolean') {
+        setAdPrivacyConsent(savedConsent);
+      }
+      timerId = window.setTimeout(() => {
+        if (!cancelled) setAdDelayElapsed(true);
+      }, adCfg.delay_ms);
+
+      unlistenEngine = await engineClient.onEngineEvent((evt) => {
+        if (evt.event === 'hash_computed') {
+          updateCanonicalHash(evt.file_id, evt.canonical_key);
+        }
+      });
+
+      unlistenExternal = await engineClient.onOpenExternalUri((uri) => {
+        if (!cancelled) {
+          void openUriRef.current(uri);
+        }
+      });
+
+      unlistenDrag = await engineClient.onDragState((dragging) => {
+        if (!cancelled) {
+          setDraggingOver(dragging);
+        }
+      });
+
+      unlistenClose = await engineClient.onCloseRequested(() => {
+        void handleWindowCloseRef.current();
+      });
+
+      let anyRestored = false;
+      if (
+        savedSession &&
+        Array.isArray(savedSession.open_uris) &&
+        savedSession.open_uris.length > 0
+      ) {
+        const uniqueUris: string[] = [];
+        for (const raw of savedSession.open_uris) {
+          if (typeof raw === 'string' && raw.length > 0 && !uniqueUris.includes(raw)) {
+            uniqueUris.push(raw);
+            if (uniqueUris.length >= 24) break;
+          }
+        }
+        const restoredTabs: DocOpenResponse[] = [];
+        for (const uri of uniqueUris) {
+          if (cancelled) return;
+          try {
+            const opened = await engineClient.docOpen(uri);
+            if (cancelled) return;
+            openTab(opened);
+            restoredTabs.push(opened);
+            anyRestored = true;
+          } catch {
+            // Silently skip files deleted, moved, or inaccessible since last exit
+          }
+        }
+        if (!cancelled && savedSession.active_uri) {
+          const matched = restoredTabs.find((tb) => tb.uri === savedSession.active_uri);
+          if (matched) {
+            selectTab(matched.doc_id);
+          }
+        }
+      }
+
+      if (launchUri && !cancelled) {
+        await openUriRef.current(launchUri);
+        anyRestored = true;
+      }
+
+      if (anyRestored && !cancelled) {
+        const refreshedRecent = await engineClient.docListRecent(12).catch(() => null);
+        if (!cancelled && refreshedRecent) {
+          setRecentFiles(refreshedRecent);
+        }
+      }
+
+      if (!cancelled) {
+        sessionHydratedRef.current = true;
+      }
+    }
+
+    void bootstrap();
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (unlistenEngine) unlistenEngine();
+      if (unlistenExternal) unlistenExternal();
+      if (unlistenDrag) unlistenDrag();
+      if (unlistenClose) unlistenClose();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!sessionHydratedRef.current || closingWindowRef.current) return;
+    void persistWorkspaceSession();
+  }, [tabs, activeDocId, persistWorkspaceSession]);
+
+  // Click-outside dismissal for compact popovers & file context menu
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (fileMenuOpen && fileMenuWrapRef.current && target && !fileMenuWrapRef.current.contains(target)) {
+        setFileMenuOpen(false);
+      }
+      if (viewMenuOpen && viewMenuWrapRef.current && target && !viewMenuWrapRef.current.contains(target)) {
+        setViewMenuOpen(false);
+      }
+      if (tabMenuOpen && tabMenuWrapRef.current && target && !tabMenuWrapRef.current.contains(target)) {
+        setTabMenuOpen(false);
+      }
+      if (fileContextMenu && contextMenuRef.current && target && !contextMenuRef.current.contains(target)) {
+        setFileContextMenu(null);
+      }
+    };
+    const dismissContextMenu = () => setFileContextMenu(null);
+    window.addEventListener('mousedown', onPointerDown);
+    if (fileContextMenu) {
+      window.addEventListener('blur', dismissContextMenu);
+      window.addEventListener('scroll', dismissContextMenu, true);
+    }
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('blur', dismissContextMenu);
+      window.removeEventListener('scroll', dismissContextMenu, true);
+    };
+  }, [fileMenuOpen, viewMenuOpen, tabMenuOpen, fileContextMenu]);
+
+  const handleLocaleChange = useCallback(
+    async (nextLocale: string) => {
+      await i18n.changeLanguage(nextLocale);
+      applyLocaleToDocument(defaultManifest, nextLocale);
+      setLocale(nextLocale);
+      void engineClient.prefsSet('locale', nextLocale);
+    },
+    [i18n, setLocale],
+  );
+
+  const handleThemeChange = useCallback(
+    (nextTheme: ThemeId) => {
+      setTheme(nextTheme);
+      void engineClient.prefsSet('theme', nextTheme);
+    },
+    [setTheme],
+  );
+
+  async function handleOpenUri(uri: string) {
+    const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
+    if (existing) {
+      selectTab(existing.doc_id);
+      return;
+    }
+    try {
+      const opened = await engineClient.docOpen(uri);
+      openTab(opened);
+      const recent = await engineClient.docListRecent(12);
+      setRecentFiles(recent);
+    } catch (err) {
+      const payload = (err as AppErrorPayload) ?? {
+        code: 'INTERNAL_ERROR',
+        params: { detail: String(err) },
+        recoverable: true,
+      };
+      setLastError(payload);
+    }
+  }
+
+  async function handlePickFiles() {
+    const uris = await engineClient.pickFileUris();
+    for (const uri of uris) {
+      await handleOpenUri(uri);
+    }
+  }
+
+  async function handleCloseTab(docId: number) {
+    await flushViewerState(docId);
+    await engineClient.docClose(docId);
+    closeTab(docId);
+  }
+
+  async function handleCloseOtherTabs(keepDocId: number | null = activeDocId) {
+    setTabMenuOpen(false);
+    setFileContextMenu(null);
+    for (const tb of [...tabs]) {
+      if (tb.doc_id !== keepDocId) {
+        await flushViewerState(tb.doc_id);
+        await engineClient.docClose(tb.doc_id);
+        closeTab(tb.doc_id);
+      }
+    }
+  }
+
+  async function handleCloseAllTabs() {
+    setTabMenuOpen(false);
+    setFileContextMenu(null);
+    for (const tb of [...tabs]) {
+      await flushViewerState(tb.doc_id);
+      await engineClient.docClose(tb.doc_id);
+      closeTab(tb.doc_id);
+    }
+  }
+
+  const handleWindowClose = useCallback(async () => {
+    if (closingWindowRef.current) return;
+    closingWindowRef.current = true;
+    await Promise.race([
+      Promise.all([flushAllViewerStates(), persistWorkspaceSession()]),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
+    ]);
+    await engineClient.windowClose();
+  }, [persistWorkspaceSession]);
+  handleWindowCloseRef.current = handleWindowClose;
+
+  function openFileContextMenu(e: ReactMouseEvent, uri: string, docId: number | null) {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 216;
+    const menuHeight = docId !== null ? 148 : 52;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const x = Math.max(8, Math.min(e.clientX, vw - menuWidth));
+    const y = Math.max(8, Math.min(e.clientY, vh - menuHeight));
+    setFileMenuOpen(false);
+    setViewMenuOpen(false);
+    setTabMenuOpen(false);
+    setFileContextMenu({ x, y, uri, docId });
+  }
+
+  async function handleCopyFilePath(fullPath: string) {
+    setFileMenuOpen(false);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(fullPath);
+        setPathCopied(true);
+        window.setTimeout(() => setPathCopied(false), 1400);
+      } catch {
+        // Ignore clipboard denial in restricted environments
+      }
+    }
+  }
+
+  async function handleRevealInFolder(uri: string) {
+    setFileContextMenu(null);
+    try {
+      await engineClient.revealInFileManager(uri);
+    } catch (err) {
+      const payload = (err as AppErrorPayload) ?? {
+        code: 'INTERNAL_ERROR',
+        params: { detail: String(err) },
+        recoverable: true,
+      };
+      setLastError(payload);
+    }
+  }
+
+  openUriRef.current = handleOpenUri;
+  pickFilesRef.current = handlePickFiles;
+  closeTabRef.current = handleCloseTab;
+
+  const showShellToast = useCallback((message: string) => {
+    setShellToast(message);
+    if (shellToastTimerRef.current !== null) {
+      window.clearTimeout(shellToastTimerRef.current);
+    }
+    shellToastTimerRef.current = window.setTimeout(() => {
+      setShellToast(null);
+      shellToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const triggerWindowSnapshot = useCallback(async () => {
+    if (snapshotOpenRef.current) return;
+    setFileMenuOpen(false);
+    setViewMenuOpen(false);
+    setTabMenuOpen(false);
+    setPaletteOpen(false);
+    setFileContextMenu(null);
+    // Allow any open shell or viewer popover to unmount and repaint before BitBlt capture
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 32));
+    try {
+      const captured = await engineClient.captureWindowSnapshot();
+      if (captured) {
+        setSnapshotCapture(captured);
+      } else {
+        showShellToast(t('snapshot.capture_failed'));
+      }
+    } catch {
+      showShellToast(t('snapshot.capture_failed'));
+    }
+  }, [showShellToast, t]);
+
+  const triggerSnapshotRef = useRef<() => Promise<void>>(triggerWindowSnapshot);
+  triggerSnapshotRef.current = triggerWindowSnapshot;
+
+  useEffect(() => {
+    if (snapshotTriggerSeq !== lastSnapshotTriggerSeqRef.current) {
+      lastSnapshotTriggerSeqRef.current = snapshotTriggerSeq;
+      void triggerSnapshotRef.current();
+    }
+  }, [snapshotTriggerSeq]);
+
+  // Global keyboard shortcuts: Ctrl+Shift+A, Ctrl+K, Ctrl+O, Ctrl+W, Ctrl+Tab, Ctrl+1..9
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (snapshotOpenRef.current) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        void triggerSnapshotRef.current();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setFileMenuOpen(false);
+        setViewMenuOpen(false);
+        setPaletteOpen((prev) => !prev);
+      } else if (mod && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        void pickFilesRef.current();
+      } else if (mod && e.key.toLowerCase() === 'w') {
+        const curActive = useAppStore.getState().activeDocId;
+        if (curActive !== null) {
+          e.preventDefault();
+          void closeTabRef.current(curActive);
+        }
+      } else if (e.ctrlKey && e.key === 'Tab') {
+        const state = useAppStore.getState();
+        if (state.tabs.length > 1) {
+          e.preventDefault();
+          const curIdx = state.tabs.findIndex((tb) => tb.doc_id === state.activeDocId);
+          const step = e.shiftKey ? -1 : 1;
+          const nextIdx = (Math.max(0, curIdx) + step + state.tabs.length) % state.tabs.length;
+          selectTab(state.tabs[nextIdx].doc_id);
+        }
+      } else if (mod && e.key >= '1' && e.key <= '9') {
+        const idx = Number(e.key) - 1;
+        const list = useAppStore.getState().tabs;
+        if (idx < list.length) {
+          e.preventDefault();
+          selectTab(list[idx].doc_id);
+        }
+      } else if (e.key === 'Escape') {
+        setPaletteOpen(false);
+        setEntitlementOpen(false);
+        setFileMenuOpen(false);
+        setViewMenuOpen(false);
+        setTabMenuOpen(false);
+        setFileContextMenu(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectTab]);
+
+  // Prevent external/relative links inside rendered documents from navigating the WebView SPA
+  useEffect(() => {
+    const interceptAnchor = (e: MouseEvent) => {
+      if (e.type === 'auxclick' && e.button !== 1) {
+        return;
+      }
+      const targetEl = e.target as HTMLElement | null;
+      const anchor = targetEl?.closest?.('a[href]');
+      if (!anchor) return;
+
+      const href = anchor.getAttribute('href')?.trim() ?? '';
+      if (!href || href.startsWith('#')) {
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (/^(https?:|mailto:)/i.test(href)) {
+        void engineClient.openExternalUrl(href);
+      }
+    };
+
+    document.addEventListener('click', interceptAnchor, true);
+    document.addEventListener('auxclick', interceptAnchor, true);
+    return () => {
+      document.removeEventListener('click', interceptAnchor, true);
+      document.removeEventListener('auxclick', interceptAnchor, true);
+    };
+  }, []);
+
+  async function handleNavigateImageSibling(
+    oldDocId: number,
+    primaryUri: string,
+    fallbackUris: string[] = [],
+  ) {
+    const candidates = [primaryUri, ...fallbackUris];
+    let skippedErr: AppErrorPayload | null = null;
+
+    for (const nextUri of candidates) {
+      const existing = useAppStore.getState().tabs.find((tb) => tb.uri === nextUri);
+      if (existing) {
+        if (existing.doc_id !== oldDocId) {
+          selectTab(existing.doc_id);
+        }
+        return;
+      }
+      try {
+        const opened = await engineClient.docOpen(nextUri);
+        await flushViewerState(oldDocId);
+        replaceTab(oldDocId, opened);
+        await engineClient.docClose(oldDocId);
+        const recent = await engineClient.docListRecent(12);
+        setRecentFiles(recent);
+        if (skippedErr) {
+          setLastError(skippedErr);
+        }
+        return;
+      } catch (err) {
+        skippedErr = (err as AppErrorPayload) ?? {
+          code: 'INTERNAL_ERROR',
+          params: { detail: String(err) },
+          recoverable: true,
+        };
+      }
+    }
+
+    if (skippedErr) {
+      setLastError(skippedErr);
+    }
+  }
+
+  const showHomeAd = shouldShowAdSlot({
+    tier: entitlement.tier,
+    viewport: activeTab ? 'reading_viewport' : 'home_empty',
+    elapsedSinceFirstFrameMs: adDelayElapsed ? adConfig.delay_ms : 0,
+    consentGranted: adPrivacyConsent,
+    config: adConfig,
+  });
+
+  return (
+    <ShellSlotsProvider menuSlot={menuSlotEl} statusSlot={statusSlotEl}>
+      <div className="relative flex h-full flex-col bg-[var(--ov-bg)] text-[var(--ov-fg)]">
+        {/* Part 1: Top Title & Active File Path Bar (34px; hidden in Zen Mode) */}
+        <header
+          data-testid="app-titlebar"
+          className={`flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-2.5 ${
+            zenMode ? 'hidden' : ''
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 text-xs font-semibold tracking-tight text-[var(--ov-fg)]">
+              {t('app.name')}
+            </span>
+
+            {activeTab && activeLocation && (
+              <div
+                onContextMenu={(e) => openFileContextMenu(e, activeTab.uri, activeTab.doc_id)}
+                className="flex min-w-0 items-center gap-1.5 text-xs"
+              >
+                <span className="shrink-0 text-[var(--ov-muted)]/60" aria-hidden="true">
+                  /
+                </span>
+                <FileTypeBadgeIcon
+                  ext={activeTab.metadata.mime_or_ext}
+                  viewerKind={activeTab.viewer_kind}
+                  size={13}
+                />
+                <span
+                  data-testid="titlebar-filename"
+                  className="shrink-0 font-medium text-[var(--ov-fg)]"
+                >
+                  {activeLocation.fileName}
+                </span>
+                {activeLocation.directory && (
+                  <span
+                    data-testid="titlebar-filepath"
+                    title={activeLocation.fullPath}
+                    className="min-w-0 truncate text-[11px] text-[var(--ov-muted)]"
+                  >
+                    {activeLocation.directory}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Window Drag Area (Double-click to Maximize/Restore) */}
+          <div
+            data-tauri-drag-region
+            onDoubleClick={() => void engineClient.windowToggleMaximize()}
+            className="h-full min-w-8 flex-1"
+          />
+
+          {/* Frameless Native Window Controls */}
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              title={t('app_shell.window_minimize')}
+              aria-label={t('app_shell.window_minimize')}
+              onClick={() => void engineClient.windowMinimize()}
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+            >
+              <IconWinMin />
+            </button>
+            <button
+              type="button"
+              title={t('app_shell.window_maximize')}
+              aria-label={t('app_shell.window_maximize')}
+              onClick={() => void engineClient.windowToggleMaximize()}
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+            >
+              <IconWinMax />
+            </button>
+            <button
+              type="button"
+              title={t('app_shell.window_close')}
+              aria-label={t('app_shell.window_close')}
+              onClick={() => void handleWindowClose()}
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--ov-muted)] transition-colors hover:bg-rose-500/90 hover:text-white"
+            >
+              <IconWinClose />
+            </button>
+          </div>
+        </header>
+
+        {/* Part 2: Row 2 Menu Bar (Common Controls Always Visible + Contextual Viewer Controls After File Selection) */}
+        <div
+          data-testid="app-menubar"
+          role="menubar"
+          aria-label={t('menu.common_group')}
+          className={`ov-menubar relative z-30 ${zenMode ? 'hidden' : ''}`}
+        >
+          <div
+            data-testid="common-menu-group"
+            className="relative z-10 flex shrink-0 items-center gap-0.5 bg-[var(--ov-chrome)]"
+          >
+            {/* File Menu */}
+            <div ref={fileMenuWrapRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={fileMenuOpen}
+                onClick={() => {
+                  setViewMenuOpen(false);
+                  setTabMenuOpen(false);
+                  setFileMenuOpen((o) => !o);
+                }}
+                className={`ov-btn-ghost ${fileMenuOpen ? 'ov-btn-ghost-active' : ''}`}
+              >
+                <span>{t('menu.file')}</span>
+              </button>
+
+              {fileMenuOpen && (
+                <div
+                  data-testid="file-menu-popover"
+                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-56 flex-col rounded-lg p-1 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFileMenuOpen(false);
+                      void handlePickFiles();
+                    }}
+                    className="ov-menu-item justify-between"
+                  >
+                    <span>{t('toolbar.open_file')}</span>
+                    <kbd className="ov-kbd">Ctrl+O</kbd>
+                  </button>
+
+                  {tabs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFileMenuOpen(false);
+                        selectTab(null);
+                      }}
+                      className="ov-menu-item"
+                    >
+                      {t('app_shell.home_tooltip')}
+                    </button>
+                  )}
+
+                  {activeTab && activeLocation && (
+                    <>
+                      <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFileMenuOpen(false);
+                          void handleRevealInFolder(activeTab.uri);
+                        }}
+                        className="ov-menu-item"
+                      >
+                        {t('app_shell.reveal_in_folder')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyFilePath(activeLocation.fullPath)}
+                        className="ov-menu-item"
+                      >
+                        {pathCopied ? t('menu.path_copied') : t('menu.copy_path')}
+                      </button>
+                      <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFileMenuOpen(false);
+                          void handleCloseTab(activeTab.doc_id);
+                        }}
+                        className="ov-menu-item justify-between"
+                      >
+                        <span>{t('toolbar.close_tab')}</span>
+                        <kbd className="ov-kbd">Ctrl+W</kbd>
+                      </button>
+                      {tabs.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFileMenuOpen(false);
+                              void handleCloseOtherTabs(activeTab.doc_id);
+                            }}
+                            className="ov-menu-item"
+                          >
+                            {t('app_shell.close_other_tabs')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFileMenuOpen(false);
+                              void handleCloseAllTabs();
+                            }}
+                            className="ov-menu-item ov-menu-item-danger"
+                          >
+                            {t('app_shell.close_all_tabs')}
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* View Menu (Theme + Language) */}
+            <div ref={viewMenuWrapRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={viewMenuOpen}
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  setTabMenuOpen(false);
+                  setViewMenuOpen((o) => !o);
+                }}
+                className={`ov-btn-ghost ${viewMenuOpen ? 'ov-btn-ghost-active' : ''}`}
+              >
+                <span>{t('menu.view')}</span>
+              </button>
+
+              {viewMenuOpen && (
+                <div
+                  data-testid="view-menu-popover"
+                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col gap-3 rounded-xl p-3.5 text-xs"
+                >
+                  <div>
+                    <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
+                      {t('app_shell.settings_theme')}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {THEME_SWATCHES.map((sw) => (
+                        <button
+                          key={sw.id}
+                          type="button"
+                          onClick={() => handleThemeChange(sw.id)}
+                          className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
+                            theme === sw.id
+                              ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                              : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                          }`}
+                        >
+                          <span
+                            style={{ backgroundColor: sw.bg, color: sw.fg }}
+                            className="flex h-5 w-7 items-center justify-center rounded border border-[var(--ov-border)] text-[10px] font-semibold"
+                          >
+                            A
+                          </span>
+                          <span className="truncate text-[11px]">{t(`themes.${sw.id}`)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[var(--ov-border-subtle)] pt-2.5">
+                    <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
+                      {t('app_shell.settings_language')}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {defaultManifest.locales.map((loc) => (
+                        <button
+                          key={loc.code}
+                          type="button"
+                          onClick={() => void handleLocaleChange(loc.code)}
+                          className={`rounded-md px-2 py-1 text-start transition-colors ${
+                            locale === loc.code
+                              ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                              : 'text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                          }`}
+                        >
+                          {loc.native_name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="ov-divider" />
+
+            {tabs.length > 0 && (
+              <button
+                type="button"
+                title={t('app_shell.home_tooltip')}
+                aria-label={t('app_shell.home_tooltip')}
+                onClick={() => selectTab(null)}
+                className={`ov-btn-ghost ${activeTab === null ? 'ov-btn-ghost-active' : ''}`}
+              >
+                <IconHome size={13} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              title={t('app_shell.new_tab_tooltip')}
+              aria-label={t('app_shell.new_tab_tooltip')}
+              onClick={() => void handlePickFiles()}
+              className="ov-btn-ghost"
+            >
+              <IconPlus size={13} />
+            </button>
+
+            <button
+              type="button"
+              data-testid="shell-snapshot-btn"
+              title={t('snapshot.trigger_tooltip')}
+              aria-label={t('snapshot.trigger_tooltip')}
+              onClick={() => void triggerWindowSnapshot()}
+              className="ov-btn-ghost"
+            >
+              <IconSnapshot size={13} />
+            </button>
+
+            <button
+              type="button"
+              title={t('palette.button_label')}
+              aria-label={t('palette.button_label')}
+              onClick={() => {
+                setFileMenuOpen(false);
+                setViewMenuOpen(false);
+                setPaletteOpen(true);
+              }}
+              className="ov-btn-ghost"
+            >
+              <IconSearch size={13} />
+            </button>
+
+            <button
+              type="button"
+              title={t('app_shell.settings_account')}
+              aria-label={t('app_shell.settings_account')}
+              onClick={() => {
+                setFileMenuOpen(false);
+                setViewMenuOpen(false);
+                setEntitlementOpen(true);
+              }}
+              className="ov-btn-ghost"
+            >
+              <IconSettings size={13} />
+            </button>
+          </div>
+
+          {/* Personalized File-Type Menu Controls (Only visible after selecting/opening a file) */}
+          <div
+            className={
+              activeTab
+                ? 'ms-auto flex max-w-full flex-wrap items-center justify-end gap-1'
+                : 'hidden'
+            }
+          >
+            {activeTab && <div className="ov-divider ov-slot-divider shrink-0" />}
+            <div
+              ref={setMenuSlotEl}
+              data-testid="contextual-menu-slot"
+              aria-label={t('menu.doc_group')}
+              className="flex flex-wrap items-center justify-end gap-1"
+            />
+          </div>
+        </div>
+
+        {/* Compact Open-Files Tab Strip with Overflow Scroll & Searchable All-Tabs Switcher */}
+        {tabs.length > 0 && !zenMode && (
+          <OpenTabsBar
+            tabs={tabs}
+            activeDocId={activeDocId}
+            tabMenuOpen={tabMenuOpen}
+            tabMenuWrapRef={tabMenuWrapRef}
+            onSelectTab={selectTab}
+            onCloseTab={(docId) => void handleCloseTab(docId)}
+            onCloseOtherTabs={() => void handleCloseOtherTabs()}
+            onCloseAllTabs={() => void handleCloseAllTabs()}
+            onToggleTabMenu={() => {
+              setFileMenuOpen(false);
+              setViewMenuOpen(false);
+              setTabMenuOpen((o) => !o);
+            }}
+            onCloseTabMenu={() => setTabMenuOpen(false)}
+            onOpenContextMenu={openFileContextMenu}
+          />
+        )}
+
+      {lastError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800"
+        >
+          <span>{t(`errors.${lastError.code}`, lastError.params)}</span>
+          <button
+            type="button"
+            aria-label={t('toolbar.close_tab')}
+            onClick={() => setLastError(null)}
+            className="shrink-0 rounded p-1 hover:bg-red-100"
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      )}
+
+      {/* Main Content Workspace */}
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {activeTab ? (
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--ov-muted)]">
+                {t('app.loading')}
+              </div>
+            }
+          >
+            {activeTab.viewer_kind === 'text' ? (
+              <TextViewer key={activeTab.doc_id} tab={activeTab} />
+            ) : activeTab.viewer_kind === 'image' ? (
+              <ImageViewer
+                key={activeTab.doc_id}
+                tab={activeTab}
+                onNavigateUri={(uri, fallbackUris) =>
+                  void handleNavigateImageSibling(activeTab.doc_id, uri, fallbackUris)
+                }
+              />
+            ) : activeTab.viewer_kind === 'epub' ? (
+              <EpubViewer key={activeTab.doc_id} tab={activeTab} />
+            ) : activeTab.viewer_kind === 'pdf' ? (
+              <PdfViewer
+                key={activeTab.doc_id}
+                tab={activeTab}
+                onOpenUri={(uri) => void handleOpenUri(uri)}
+              />
+            ) : activeTab.viewer_kind === 'office' ? (
+              <OfficeViewer key={activeTab.doc_id} tab={activeTab} />
+            ) : (
+              <div className="flex flex-1 items-center justify-center p-6">
+                <div className="rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)]">
+                  {activeTab.metadata.title}
+                </div>
+              </div>
+            )}
+          </Suspense>
+        ) : (
+          <div className="flex flex-1 flex-col overflow-auto px-6 py-10">
+            <section className="mx-auto my-auto flex w-full max-w-lg flex-col gap-9">
+              {/* Ultra-Calm Monochrome Launchpad Header */}
+              <div className="flex flex-col gap-4">
+                <h1 className="text-2xl font-light tracking-tight text-[var(--ov-fg)]">
+                  {t('app.name')}
+                </h1>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handlePickFiles()}
+                    className="inline-flex h-8 items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
+                  >
+                    <IconPlus size={13} />
+                    <span>{t('app_shell.open_multi_cta')}</span>
+                    <kbd className="ov-kbd">Ctrl+O</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaletteOpen(true)}
+                    className="inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+                  >
+                    <IconSearch size={13} />
+                    <kbd className="ov-kbd">Ctrl+K</kbd>
+                  </button>
+                </div>
+              </div>
+
+              {/* Completely Borderless & Cardless Recent Files List */}
+              {recentFiles.length > 0 && (
+                <div>
+                  <div className="mb-2 flex items-center justify-between px-2">
+                    <h2 className="text-[11px] font-medium text-[var(--ov-muted)]">
+                      {t('home.recent_heading')}
+                    </h2>
+                  </div>
+
+                  <ul className="flex flex-col gap-0.5">
+                    {recentFiles.map((item) => {
+                      const ext = item.mime_or_ext || extFromName(item.display_name);
+                      const humanSize = formatHumanFileSize(item.file_size, locale);
+                      return (
+                        <li
+                          key={item.file_id}
+                          className="group flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-[var(--ov-surface)]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenUri(item.local_uri)}
+                            onContextMenu={(e) => openFileContextMenu(e, item.local_uri, null)}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+                          >
+                            <FileTypeBadgeIcon ext={ext} size={15} />
+                            <span className="truncate text-[13px] text-[var(--ov-fg)]">
+                              {item.display_name}
+                            </span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-2.5 text-[11px] text-[var(--ov-muted)]">
+                            {humanSize && <span className="ov-num">{humanSize}</span>}
+                            <button
+                              type="button"
+                              title={t('app_shell.reveal_in_folder')}
+                              aria-label={t('app_shell.reveal_in_folder')}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleRevealInFolder(item.local_uri);
+                              }}
+                              className="rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                            >
+                              <IconFolderOpen size={12} />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {showHomeAd && (
+                <aside
+                  data-testid="home-ad-slot"
+                  className="pt-4 text-[11px] text-[var(--ov-muted)]"
+                >
+                  <span>{t('ad.sponsored_badge')} · </span>
+                  <span>{t('ad.placeholder_title')}</span>
+                </aside>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      {/* Part 3: Persistent Bottom Status Bar */}
+      <footer
+        data-testid="app-statusbar"
+        aria-label={t('status.bar_label')}
+        className={`ov-statusbar ${zenMode ? 'hidden' : ''}`}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {activeTab ? (
+            <>
+              <span className="rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-fg)]">
+                {(activeTab.metadata.mime_or_ext || activeTab.viewer_kind).toUpperCase()}
+              </span>
+              {activeTab.metadata.size_bytes !== null && (
+                <span className="ov-num">
+                  {formatHumanFileSize(activeTab.metadata.size_bytes, locale)}
+                </span>
+              )}
+              <span className="ov-num">
+                {t('status.ms_unit', { ms: activeTab.open_ms })}
+              </span>
+              <div className="ov-divider ov-slot-divider" />
+              <div
+                ref={setStatusSlotEl}
+                data-testid="contextual-status-slot"
+                className="flex flex-wrap items-center gap-2"
+              />
+            </>
+          ) : (
+            <>
+              <span>{t('status.ready')}</span>
+              <span className="ov-divider" />
+              <span>{t('home.recent_count', { count: recentFiles.length })}</span>
+              <div
+                ref={setStatusSlotEl}
+                data-testid="contextual-status-slot"
+                className="hidden"
+              />
+            </>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span>{t(`themes.${theme}`)}</span>
+          <span className="ov-divider" />
+          <span>{activeLocaleEntry.native_name}</span>
+          <span className="ov-divider" />
+          <button
+            type="button"
+            onClick={() => setEntitlementOpen(true)}
+            className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-accent-soft)]"
+          >
+            {t('status.tier_label', { tier: entitlement.tier })}
+          </button>
+        </div>
+      </footer>
+
+      {/* Subtle Floating Exit Pill in Distraction-Free Zen Mode */}
+      {zenMode && (
+        <button
+          type="button"
+          data-testid="zen-exit-btn"
+          onClick={() => setZenMode(false)}
+          className="fixed end-3 top-3 z-50 rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)]/90 px-3 py-1 text-[11px] font-medium text-[var(--ov-fg)] opacity-40 shadow-md backdrop-blur-xs transition-opacity hover:opacity-100"
+        >
+          {t('pdf_viewer.zen_exit')}
+        </button>
+      )}
+
+      {/* Drag-and-Drop Overlay */}
+      {draggingOver && (
+        <div
+          data-testid="drag-drop-overlay"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-8 backdrop-blur-xs"
+        >
+          <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-[var(--ov-accent)] bg-[var(--ov-bg)] px-10 py-8 text-center shadow-xl">
+            <IconUpload size={28} className="text-[var(--ov-accent)]" />
+            <div className="text-base font-semibold text-[var(--ov-fg)]">
+              {t('app_shell.drop_overlay_title')}
+            </div>
+            <div className="text-xs text-[var(--ov-muted)]">
+              {t('app_shell.drop_overlay_desc')}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        tabs={tabs}
+        activeDocId={activeDocId}
+        recentFiles={recentFiles}
+        themeIds={THEME_IDS}
+        onPickFile={() => void handlePickFiles()}
+        onSelectTab={selectTab}
+        onCloseActiveTab={() => {
+          if (activeDocId !== null) void handleCloseTab(activeDocId);
+        }}
+        onOpenRecent={(uri) => void handleOpenUri(uri)}
+        onSetTheme={handleThemeChange}
+        onChangeLocale={(loc) => void handleLocaleChange(loc)}
+        onOpenEntitlement={() => setEntitlementOpen(true)}
+        onCaptureSnapshot={() => void triggerWindowSnapshot()}
+      />
+
+      <SnapshotStudioOverlay
+        capture={snapshotCapture}
+        onClose={() => setSnapshotCapture(null)}
+        onCopied={() => showShellToast(t('snapshot.toast_copied'))}
+        onSaved={() => showShellToast(t('snapshot.toast_saved'))}
+        onError={() => showShellToast(t('snapshot.capture_failed'))}
+      />
+
+      {shellToast && (
+        <div
+          role="status"
+          data-testid="shell-toast"
+          className="pointer-events-none fixed bottom-8 left-1/2 z-[80] -translate-x-1/2 rounded-full border border-white/15 bg-neutral-900/95 px-4 py-1.5 text-xs font-medium text-neutral-100 shadow-xl"
+        >
+          {shellToast}
+        </div>
+      )}
+
+      <EntitlementModal
+        open={entitlementOpen}
+        onClose={() => setEntitlementOpen(false)}
+        entitlement={entitlement}
+        adPrivacyConsent={adPrivacyConsent}
+        onToggleAdPrivacy={async (granted) => {
+          setAdPrivacyConsent(granted);
+          await engineClient.prefsSet('ad_privacy_consent', granted);
+          const nextCfg = await engineClient.adSlotConfig();
+          setAdConfig(nextCfg);
+        }}
+        onApplyToken={async (tokenJson) => {
+          const next = await engineClient.entitlementApplyToken(tokenJson);
+          setEntitlement(next);
+        }}
+        onClearToken={async () => {
+          const next = await engineClient.entitlementClearToken();
+          setEntitlement(next);
+        }}
+      />
+
+      {fileContextMenu && (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          data-testid="file-context-menu"
+          style={{
+            insetInlineStart: `${fileContextMenu.x}px`,
+            top: `${fileContextMenu.y}px`,
+          }}
+          className="ov-popover fixed z-50 flex min-w-52 flex-col rounded-lg p-1 text-xs"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void handleRevealInFolder(fileContextMenu.uri)}
+            className="ov-menu-item"
+          >
+            <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
+            <span>{t('app_shell.reveal_in_folder')}</span>
+          </button>
+
+          {fileContextMenu.docId !== null && (
+            <>
+              <div className="my-1 border-t border-[var(--ov-border)]" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetDocId = fileContextMenu.docId;
+                  setFileContextMenu(null);
+                  if (targetDocId !== null) {
+                    void handleCloseTab(targetDocId);
+                  }
+                }}
+                className="ov-menu-item"
+              >
+                {t('toolbar.close_tab')}
+              </button>
+              {tabs.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleCloseOtherTabs(fileContextMenu.docId)}
+                    className="ov-menu-item"
+                  >
+                    {t('app_shell.close_other_tabs')}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleCloseAllTabs()}
+                    className="ov-menu-item ov-menu-item-danger"
+                  >
+                    {t('app_shell.close_all_tabs')}
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      </div>
+    </ShellSlotsProvider>
+  );
+}

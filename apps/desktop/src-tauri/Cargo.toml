@@ -1,0 +1,22 @@
+[package]
+name = "omniview-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Required by Tauri v2 release builds to embed `frontendDist` instead of loading `devUrl`.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+omniview-core.workspace = true
+omniview-vfs.workspace = true
+omniview-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = { version = "2.5", default-features = false }

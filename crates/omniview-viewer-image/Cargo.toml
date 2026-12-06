@@ -1,0 +1,12 @@
+[package]
+name = "omniview-viewer-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omniview-core.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+serde.workspace = true
+serde_json.workspace = true

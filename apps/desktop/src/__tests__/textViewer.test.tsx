@@ -1,0 +1,549 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TextViewer } from '../components/TextViewer';
+import { computeVirtualScrollMetrics } from '../utils/textViewerHelpers';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse, EngineEventPayload } from '../types/engine';
+
+const baseTab: DocOpenResponse = {
+  doc_id: 1,
+  file_id: 'file-1',
+  uri: 'file:///D:/demo.md',
+  viewer_kind: 'text',
+  capabilities: {
+    read: true,
+    search: true,
+    outline: false,
+    text_extract: true,
+    edit: false,
+    export: false,
+  },
+  metadata: { title: 'demo.md', mime_or_ext: 'md', size_bytes: 128 },
+  fast_fingerprint: 'fp123',
+  canonical_key: null,
+  last_anchor: null,
+  open_ms: 4,
+};
+
+describe('TextViewer component', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({ tabs: [], activeDocId: null, tabViewStates: {} });
+  });
+
+  it('renders decoded viewport lines, switches encoding, and toggles markdown reader view', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      supported_encodings: ['UTF-8', 'GB18030'],
+      total_lines: 2,
+      indexing_complete: true,
+      is_markdown: true,
+      is_csv: false,
+      file_size: 128,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 2,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: '# Hello OmniView', truncated: false, total_line_bytes: 16 },
+        { line_number: 1, byte_offset: 17, text: 'Second line', truncated: false, total_line_bytes: 11 },
+      ],
+    });
+    vi.spyOn(engineClient, 'textSetEncoding').mockResolvedValue({
+      encoding: 'GB18030',
+      supported_encodings: ['UTF-8', 'GB18030'],
+      total_lines: 2,
+      indexing_complete: true,
+      is_markdown: true,
+      is_csv: false,
+      file_size: 128,
+    });
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue('<h1>Hello OmniView</h1>');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={baseTab} />
+      </I18nextProvider>,
+    );
+
+    // Markdown files open directly in Reader View by default
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Hello OmniView' }),
+    ).toBeInTheDocument();
+    expect(engineClient.textRenderMarkdown).toHaveBeenCalledWith(1);
+
+    // Toggle to Source view and verify raw decoded viewport lines
+    fireEvent.click(screen.getByText('Source'));
+    expect(await screen.findByText('# Hello OmniView')).toBeInTheDocument();
+    expect(screen.getByText('Second line')).toBeInTheDocument();
+
+    const select = screen.getByLabelText('Encoding');
+    fireEvent.change(select, { target: { value: 'GB18030' } });
+    await waitFor(() => {
+      expect(engineClient.textSetEncoding).toHaveBeenCalledWith(1, 'GB18030');
+    });
+
+    const readerBtn = screen.getByText('Reader View');
+    fireEvent.click(readerBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1, name: 'Hello OmniView' })).toBeInTheDocument();
+    });
+  });
+
+  it('aligns scrollTop with rendered viewport immediately when opening a restored anchor line', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'Shift_JIS',
+      supported_encodings: ['UTF-8', 'Shift_JIS'],
+      total_lines: 200,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 13600,
+    });
+    const viewportSpy = vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 90,
+      total_lines: 200,
+      indexing_complete: true,
+      lines: [
+        { line_number: 90, byte_offset: 6120, text: '0091: Restored line', truncated: false, total_line_bytes: 20 },
+      ],
+    });
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer
+          tab={{
+            ...baseTab,
+            doc_id: 2,
+            uri: 'file:///D:/shift_jis_ja.txt',
+            metadata: { title: 'shift_jis_ja.txt', mime_or_ext: 'txt', size_bytes: 13600 },
+            last_anchor: { kind: 'text_byte_range', start_byte: 6120, end_byte: 6120, line_hint: 90 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('0091: Restored line')).toBeInTheDocument();
+    expect(viewportSpy).toHaveBeenCalledWith(2, 90, expect.any(Number), 0, 8192);
+
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    const contentBox = scroller.firstElementChild?.firstElementChild as HTMLElement | null;
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    expect(contentBox).not.toBeNull();
+    expect(contentBox!.style.position).toBe('sticky');
+    expect(contentBox!.style.top).toBe('0px');
+  });
+
+  it('preserves scrolled line and view position across unmount/remount tab switches', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    const tabB: DocOpenResponse = {
+      ...baseTab,
+      doc_id: 3,
+      file_id: 'file-b',
+      uri: 'file:///D:/file_b.txt',
+      metadata: { title: 'file_b.txt', mime_or_ext: 'txt', size_bytes: 10400 },
+      last_anchor: null,
+    };
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 200,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 10400,
+    });
+    const viewportSpy = vi
+      .spyOn(engineClient, 'textReadViewport')
+      .mockImplementation(async (_docId, startLine) => ({
+        start_line: startLine,
+        total_lines: 200,
+        indexing_complete: true,
+        lines: [
+          {
+            line_number: startLine,
+            byte_offset: startLine * 52,
+            text: `Line ${startLine + 1}`,
+            truncated: false,
+            total_line_bytes: 52,
+          },
+        ],
+      }));
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer key={3} tab={tabB} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Line 1')).toBeInTheDocument();
+
+    const scroller1 = screen.getByTestId('text-virtual-scroller');
+    scroller1.scrollTop = 2000;
+    fireEvent.scroll(scroller1);
+
+    await waitFor(() => {
+      const scrolledCalls = viewportSpy.mock.calls.filter((c) => c[1] > 0);
+      expect(scrolledCalls.length).toBeGreaterThan(0);
+    });
+    const targetScrolledLine = viewportSpy.mock.calls[viewportSpy.mock.calls.length - 1][1];
+    expect(targetScrolledLine).toBeGreaterThan(0);
+    expect(await screen.findByText(`Line ${targetScrolledLine + 1}`)).toBeInTheDocument();
+
+    // Switch away to File A (unmount File B)
+    unmount();
+    viewportSpy.mockClear();
+
+    // Switch back to File B (remount File B)
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer key={3} tab={tabB} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText(`Line ${targetScrolledLine + 1}`)).toBeInTheDocument();
+    expect(viewportSpy).toHaveBeenCalledWith(3, targetScrolledLine, expect.any(Number), 0, 8192);
+    const scroller2 = screen.getByTestId('text-virtual-scroller');
+    expect(scroller2.scrollTop).toBeGreaterThan(0);
+  });
+
+  it('renders initial lines immediately in sticky viewport on 1GB+ multi-million-line logs and survives background index completion without blanking', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    let emitEvent: ((evt: EngineEventPayload) => void) | undefined;
+
+    const largeTab: DocOpenResponse = {
+      ...baseTab,
+      doc_id: 99,
+      file_id: 'large-log-1gb',
+      uri: 'file:///D:/logs/production_service_1gb.log',
+      metadata: { title: 'production_service_1gb.log', mime_or_ext: 'log', size_bytes: 1153439142 },
+    };
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 2000,
+      indexing_complete: false,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 1153439142,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockImplementation(async (_docId, startLine) => ({
+      start_line: startLine,
+      total_lines: 2000,
+      indexing_complete: false,
+      lines: [
+        {
+          line_number: startLine,
+          byte_offset: startLine * 180,
+          text: `2026-12-03 00:00:00.002 INFO [api-gateway] line-${startLine + 1}`,
+          truncated: false,
+          total_line_bytes: 64,
+        },
+      ],
+    }));
+    vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(async (cb) => {
+      emitEvent = cb;
+      return () => {};
+    });
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer key={99} tab={largeTab} />
+      </I18nextProvider>,
+    );
+
+    expect(
+      await screen.findByText('2026-12-03 00:00:00.002 INFO [api-gateway] line-1'),
+    ).toBeInTheDocument();
+
+    const viewportLayer = screen.getByTestId('text-viewport-layer');
+    expect(viewportLayer.style.position).toBe('sticky');
+    expect(viewportLayer.style.top).toBe('0px');
+
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    // Scroll slightly so startLine becomes non-zero before indexing finishes
+    scroller.scrollTop = 10000;
+    fireEvent.scroll(scroller);
+
+    await waitFor(() => {
+      expect(emitEvent).toBeDefined();
+    });
+
+    act(() => {
+      emitEvent?.({
+        event: 'text_index_completed',
+        doc_id: 99,
+        total_lines: 6097048,
+      });
+    });
+
+    expect(await screen.findByText('6,097,048 lines')).toBeInTheDocument();
+    const spacer = scroller.firstElementChild as HTMLElement;
+    expect(spacer.style.height).toBe('4000000px');
+    expect(viewportLayer.style.position).toBe('sticky');
+    expect(viewportLayer.style.top).toBe('0px');
+  });
+
+  it('re-renders markdown preview when changing encoding while in markdown reader mode', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      supported_encodings: ['UTF-8', 'GB18030', 'Shift_JIS'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: true,
+      is_csv: false,
+      file_size: 64,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: '# Raw', truncated: false, total_line_bytes: 5 },
+      ],
+    });
+    vi.spyOn(engineClient, 'textSetEncoding').mockResolvedValue({
+      encoding: 'GB18030',
+      supported_encodings: ['UTF-8', 'GB18030', 'Shift_JIS'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: true,
+      is_csv: false,
+      file_size: 64,
+    });
+    const renderMdSpy = vi
+      .spyOn(engineClient, 'textRenderMarkdown')
+      .mockResolvedValueOnce('<h1>Initial Heading</h1>')
+      .mockResolvedValueOnce('<h1>Decoded GB18030 Heading</h1>');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={baseTab} />
+      </I18nextProvider>,
+    );
+
+    // Markdown opens directly in Reader View and re-renders when encoding changes
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Initial Heading' }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Encoding'), { target: { value: 'GB18030' } });
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Decoded GB18030 Heading' }),
+    ).toBeInTheDocument();
+    expect(renderMdSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows subtle inline ellipsis without Prev/Next Cols banner when an extreme line exceeds cap', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 131072,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [
+        {
+          line_number: 0,
+          byte_offset: 0,
+          text: '{"huge":"minified-prefix"}',
+          truncated: true,
+          total_line_bytes: 131072,
+        },
+      ],
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer
+          tab={{
+            ...baseTab,
+            doc_id: 77,
+            metadata: { title: 'minified.json', mime_or_ext: 'json', size_bytes: 131072 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByTestId('log-line-0')).toHaveTextContent(
+      '{"huge":"minified-prefix"}',
+    );
+    expect(screen.getByTestId('line-truncated-ellipsis-0')).toHaveTextContent('…');
+    expect(screen.queryByText('Prev Cols')).not.toBeInTheDocument();
+    expect(screen.queryByText('Next Cols')).not.toBeInTheDocument();
+  });
+
+  it('scrolls by fixed line steps on mouse wheel even on 10M-line compressed virtual scrollbars', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 10_000_000,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 1_200_000_000,
+    });
+    const viewportSpy = vi
+      .spyOn(engineClient, 'textReadViewport')
+      .mockImplementation(async (_docId, startLine) => ({
+        start_line: startLine,
+        total_lines: 10_000_000,
+        indexing_complete: true,
+        lines: [
+          {
+            line_number: startLine,
+            byte_offset: startLine * 80,
+            text: `2026-12-04T10:00:00Z INFO row-${startLine}`,
+            truncated: false,
+            total_line_bytes: 36,
+          },
+        ],
+      }));
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={{ ...baseTab, doc_id: 88, metadata: { title: 'huge.log', mime_or_ext: 'log', size_bytes: 1_200_000_000 } }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('2026-12-04T10:00:00Z INFO row-0')).toBeInTheDocument();
+    viewportSpy.mockClear();
+
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    // Standard Windows mouse wheel notch (deltaY=100px) moves by 3 lines, not thousands
+    fireEvent.wheel(scroller, { deltaY: 100, deltaMode: 0 });
+    await waitFor(() => {
+      expect(viewportSpy).toHaveBeenCalledWith(88, 3, expect.any(Number), 0, 8192);
+    });
+    expect(await screen.findByText('2026-12-04T10:00:00Z INFO row-3')).toBeInTheDocument();
+
+    // Rolling back 1 notch returns cleanly to line 0
+    viewportSpy.mockClear();
+    fireEvent.wheel(scroller, { deltaY: -100, deltaMode: 0 });
+    await waitFor(() => {
+      expect(viewportSpy).toHaveBeenCalledWith(88, 0, expect.any(Number), 0, 8192);
+    });
+
+    // ArrowDown / ArrowUp move by exact 1-line steps even on 10M lines
+    viewportSpy.mockClear();
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await waitFor(() => {
+      expect(viewportSpy).toHaveBeenCalledWith(88, 1, expect.any(Number), 0, 8192);
+    });
+
+    viewportSpy.mockClear();
+    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    await waitFor(() => {
+      expect(viewportSpy).toHaveBeenCalledWith(88, 0, expect.any(Number), 0, 8192);
+    });
+
+    // PageDown moves by 1 viewport page (visibleRows - 2 = 25), not thousands of lines
+    viewportSpy.mockClear();
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    await waitFor(() => {
+      const lastCall = viewportSpy.mock.calls[viewportSpy.mock.calls.length - 1];
+      expect(lastCall[1]).toBeGreaterThan(0);
+      expect(lastCall[1]).toBeLessThan(60);
+    });
+
+    // Arrow keys inside search input are never hijacked
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = await screen.findByPlaceholderText('Find in document...');
+    viewportSpy.mockClear();
+    fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+    expect(viewportSpy).not.toHaveBeenCalled();
+  });
+
+  it('never clips trailing lines of TOML/XML files across unwrap, wrap, horizontal scrollbar, and small viewports', () => {
+    // 1. Typical 63-line Cargo.toml in 602px viewport (lineHeight=22px):
+    // fittingRows = floor(602/22) = 27, 3-row bottom cushion keeps rendered tail (24*22=528px) well above 17px h-scrollbar
+    const tomlUnwrapped = computeVirtualScrollMetrics({
+      activeRowCount: 63,
+      viewportHeight: 602,
+      lineHeight: 22,
+      wrap: false,
+      overscanRows: 15,
+      maxVirtualPx: 4_000_000,
+    });
+    expect(tomlUnwrapped.fittingRows).toBe(27);
+    expect(tomlUnwrapped.needsVirtualScroll).toBe(true);
+    const tailRowsRendered = 63 - tomlUnwrapped.maxStartLine;
+    expect(tailRowsRendered * 22).toBeLessThanOrEqual(602 - 22);
+
+    // 2. Small viewport / large font where < 20 lines fit (previously broken by Math.max(20, ...)):
+    // 380 / 29 = 13.1 -> fittingRows = 13; 25-line XML file must scroll so all lines 14..25 are reachable!
+    const smallViewport = computeVirtualScrollMetrics({
+      activeRowCount: 25,
+      viewportHeight: 380,
+      lineHeight: 29,
+      wrap: false,
+      overscanRows: 15,
+      maxVirtualPx: 4_000_000,
+    });
+    expect(smallViewport.fittingRows).toBe(13);
+    expect(smallViewport.needsVirtualScroll).toBe(true);
+    expect(25 - smallViewport.maxStartLine).toBeLessThanOrEqual(10);
+
+    // 3. Wrap mode on XML/TOML with multi-line wrapped trailing rows:
+    // allows scrolling down until the last 2 logical lines reach the top of the viewport
+    const wrappedXml = computeVirtualScrollMetrics({
+      activeRowCount: 63,
+      viewportHeight: 602,
+      lineHeight: 22,
+      wrap: true,
+      overscanRows: 15,
+      maxVirtualPx: 4_000_000,
+    });
+    expect(wrappedXml.maxStartLine).toBe(61);
+
+    // 4. Short file (10 lines in 27-row viewport) needs no spurious virtual scroll
+    const shortFile = computeVirtualScrollMetrics({
+      activeRowCount: 10,
+      viewportHeight: 602,
+      lineHeight: 22,
+      wrap: false,
+      overscanRows: 15,
+      maxVirtualPx: 4_000_000,
+    });
+    expect(shortFile.needsVirtualScroll).toBe(false);
+    expect(shortFile.maxStartLine).toBe(0);
+  });
+});

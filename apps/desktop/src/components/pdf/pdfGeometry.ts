@@ -1,0 +1,206 @@
+import type { PdfPageMetric, PdfRenderCrop } from '../../types/engine';
+
+/** Standard CSS 96 DPI / PDF 72 pt ratio. */
+export const PDF_CSS_PT_SCALE = 96 / 72;
+export const MIN_PDF_ZOOM = 0.25;
+export const MAX_PDF_ZOOM = 5.0;
+export const CROP_ZOOM_THRESHOLD = 2.5;
+export const CROP_PIXEL_THRESHOLD = 3072;
+export const ZOOM_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 5.0] as const;
+export const ZOOM_STEPS = [
+  0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+] as const;
+
+export type PdfRotation = 0 | 90 | 180 | 270;
+
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ViewportBox {
+  scrollLeft: number;
+  scrollTop: number;
+  width: number;
+  height: number;
+}
+
+export interface PageStageBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function clampPdfZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1.0;
+  return Number(Math.min(MAX_PDF_ZOOM, Math.max(MIN_PDF_ZOOM, zoom)).toFixed(2));
+}
+
+/** Steps smoothly along logarithmic/standard PDF zoom stops (`25%` -> `500%`). */
+export function stepPdfZoom(current: number, direction: -1 | 1): number {
+  const cur = clampPdfZoom(current);
+  const eps = 0.005;
+  if (direction > 0) {
+    for (const stop of ZOOM_STEPS) {
+      if (stop > cur + eps) return stop;
+    }
+    return MAX_PDF_ZOOM;
+  }
+  for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+    if (ZOOM_STEPS[i] < cur - eps) return ZOOM_STEPS[i];
+  }
+  return MIN_PDF_ZOOM;
+}
+
+export function normalizeRotation(deg: number | undefined | null): PdfRotation {
+  if (typeof deg !== 'number' || !Number.isFinite(deg)) return 0;
+  const mod = ((Math.round(deg / 90) * 90) % 360 + 360) % 360;
+  if (mod === 90 || mod === 180 || mod === 270) return mod;
+  return 0;
+}
+
+export function getRotatedPagePts(
+  metric: PdfPageMetric,
+  rotation: PdfRotation,
+): { widthPt: number; heightPt: number } {
+  const sideways = rotation === 90 || rotation === 270;
+  return {
+    widthPt: sideways ? metric.height_pt : metric.width_pt,
+    heightPt: sideways ? metric.width_pt : metric.height_pt,
+  };
+}
+
+export function getRotatedPageCssSize(
+  metric: PdfPageMetric,
+  zoom: number,
+  rotation: PdfRotation,
+): { widthPx: number; heightPx: number } {
+  const { widthPt, heightPt } = getRotatedPagePts(metric, rotation);
+  return {
+    widthPx: Math.max(120, Math.round(widthPt * zoom * PDF_CSS_PT_SCALE)),
+    heightPx: Math.max(120, Math.round(heightPt * zoom * PDF_CSS_PT_SCALE)),
+  };
+}
+
+export function getDevicePixelRatioSafe(): number {
+  if (typeof window === 'undefined') return 1;
+  const raw = window.devicePixelRatio;
+  if (!Number.isFinite(raw) || raw <= 0) return 1;
+  return Math.min(3, Math.max(1, raw));
+}
+
+export function shouldUseCropRendering(
+  metric: PdfPageMetric,
+  zoom: number,
+  rotation: PdfRotation,
+  dpr: number,
+): boolean {
+  if (zoom > CROP_ZOOM_THRESHOLD) return true;
+  const { widthPt, heightPt } = getRotatedPagePts(metric, rotation);
+  const physScale = zoom * PDF_CSS_PT_SCALE * dpr;
+  return Math.max(widthPt * physScale, heightPt * physScale) > CROP_PIXEL_THRESHOLD;
+}
+
+export function computeFullPageRenderScale(zoom: number, dpr: number): number {
+  const target = zoom * PDF_CSS_PT_SCALE * dpr;
+  // Below 100% zoom, avoid oversampling tiny overview pages at 1.5x (saves 4x pixel decode work).
+  const minScale = zoom < 0.99 ? 0.75 : 1.5;
+  const effective = zoom < 0.99 ? target * 1.15 : target;
+  const clamped = Math.min(3.0, Math.max(minScale, effective));
+  return Number(clamped.toFixed(2));
+}
+
+export function computeCropRenderScale(zoom: number, dpr: number): number {
+  const target = zoom * PDF_CSS_PT_SCALE * dpr;
+  const clamped = Math.min(8.0, Math.max(2.5, target));
+  return Number(clamped.toFixed(2));
+}
+
+/**
+ * Computes a quantized normalized crop rectangle `[0, 1]` representing the visible
+ * slice of a high-zoom page inside the scroll viewport, padded with 15% overscan.
+ */
+export function computeNormalizedViewportCrop(
+  page: PageStageBounds,
+  viewport: ViewportBox,
+): PdfRenderCrop | null {
+  if (page.width <= 0 || page.height <= 0 || viewport.width <= 0 || viewport.height <= 0) {
+    return null;
+  }
+
+  const visLeft = Math.max(page.left, viewport.scrollLeft);
+  const visTop = Math.max(page.top, viewport.scrollTop);
+  const visRight = Math.min(page.left + page.width, viewport.scrollLeft + viewport.width);
+  const visBottom = Math.min(page.top + page.height, viewport.scrollTop + viewport.height);
+
+  if (visRight <= visLeft || visBottom <= visTop) {
+    return null;
+  }
+
+  const rawX = (visLeft - page.left) / page.width;
+  const rawY = (visTop - page.top) / page.height;
+  const rawW = (visRight - visLeft) / page.width;
+  const rawH = (visBottom - visTop) / page.height;
+
+  // Add 15% overscan margin so micro-scrolls do not re-trigger renders.
+  const padX = Math.max(0.04, rawW * 0.15);
+  const padY = Math.max(0.04, rawH * 0.15);
+
+  const quantizeDown = (v: number) => Math.max(0, Math.floor(v * 50) / 50);
+  const quantizeUp = (v: number) => Math.min(1, Math.ceil(v * 50) / 50);
+
+  const x0 = quantizeDown(rawX - padX);
+  const y0 = quantizeDown(rawY - padY);
+  const x1 = quantizeUp(rawX + rawW + padX);
+  const y1 = quantizeUp(rawY + rawH + padY);
+
+  const w = Number(Math.max(0.02, Math.min(1 - x0, x1 - x0)).toFixed(4));
+  const h = Number(Math.max(0.02, Math.min(1 - y0, y1 - y0)).toFixed(4));
+
+  // If almost the entire page is visible anyway, no crop overlay needed.
+  if (x0 <= 0.01 && y0 <= 0.01 && w >= 0.98 && h >= 0.98) {
+    return null;
+  }
+
+  return {
+    x: Number(x0.toFixed(4)),
+    y: Number(y0.toFixed(4)),
+    w,
+    h,
+  };
+}
+
+/** Transforms unrotated PDF normalized coordinates `[0, 1]` into clockwise-rotated page space. */
+export function transformRectForRotation(
+  rect: NormalizedRect,
+  rotation: PdfRotation,
+): NormalizedRect {
+  switch (rotation) {
+    case 90:
+      return {
+        x: Math.max(0, 1 - rect.y - rect.h),
+        y: rect.x,
+        w: rect.h,
+        h: rect.w,
+      };
+    case 180:
+      return {
+        x: Math.max(0, 1 - rect.x - rect.w),
+        y: Math.max(0, 1 - rect.y - rect.h),
+        w: rect.w,
+        h: rect.h,
+      };
+    case 270:
+      return {
+        x: rect.y,
+        y: Math.max(0, 1 - rect.x - rect.w),
+        w: rect.h,
+        h: rect.w,
+      };
+    default:
+      return rect;
+  }
+}
