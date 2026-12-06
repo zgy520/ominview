@@ -30,7 +30,7 @@ const p2LogTab: DocOpenResponse = {
 describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized excerpt export', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useAppStore.setState({ tabs: [], activeDocId: null, tabViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   it('displays time-distribution histogram, filters by clicked bar time range, and clears range', async () => {

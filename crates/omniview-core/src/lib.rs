@@ -1,21 +1,33 @@
 pub mod anchor;
 pub mod document;
+pub mod domain_event;
 pub mod error;
 pub mod event;
 pub mod hlc;
 pub mod host;
+pub mod plugin_port;
+pub mod scheduler;
+pub mod storage_port;
 pub mod uri;
 
 pub use anchor::AnchorCoordinate;
 pub use document::{
-    AdSlotConfig, DocumentCapabilities, DocumentMetadata, DocumentProvider, DocumentSession,
-    EditableDocument, EntitlementStatus, EntitlementTier, ExportableDocument, LiveResourceStat,
-    OutlineNode, ReadSeek, ResourceHandle, ResourceKind, TextChunk, VfsEntry, VfsProvider,
+    AdSlotConfig, AssetPayload, AssetProvider, BookmarkPreview, DocumentCapabilities,
+    DocumentMetadata, DocumentProvider, DocumentSession, EditableDocument, EntitlementStatus,
+    EntitlementTier, ExportableDocument, InvokeContext, LiveResourceStat, OpenRequest, OutlineNode,
+    PluginResolver, ProviderInvokeContext, ReadSeek, ResourceHandle, ResourceKind, TextChunk,
+    VfsAccessor, VfsEntry, VfsProvider, VfsWriter,
 };
+pub use domain_event::{DomainEvent, DomainEventSubscriber};
 pub use error::{AppError, ErrorCode};
-pub use event::{CancelToken, EngineEvent, EventSink};
+pub use event::{CancelHandle, CancelToken, EngineEvent, EventSink};
 pub use hlc::{HlcClock, HlcTimestamp};
 pub use host::{
     new_device_id, FormFactor, PlatformHost, PlatformKind, PluginPolicy, RenderPixelBuffer,
+};
+pub use plugin_port::{IsolationMode, PluginHostPort, PluginStatus};
+pub use scheduler::{WorkPriority, WorkScheduler};
+pub use storage_port::{
+    BookmarkRecord, OpenedFileRecord, PreferenceScope, RecentFileSummary, StoragePort,
 };
 pub use uri::ResourceUri;

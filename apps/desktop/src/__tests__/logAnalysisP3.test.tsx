@@ -6,7 +6,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload } from '../types/engine';
-import { loadSearchHistory } from '../utils/searchHistory';
+import { loadSearchHistory } from '../components/text/utils/searchHistory';
 
 const logTab: DocOpenResponse = {
   doc_id: 501,
@@ -66,7 +66,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
   beforeEach(() => {
     vi.restoreAllMocks();
     window.localStorage.clear();
-    useAppStore.setState({ tabs: [], activeDocId: null, tabViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   afterEach(() => {

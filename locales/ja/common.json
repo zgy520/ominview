@@ -28,7 +28,8 @@
     "reveal_in_folder": "ファイルの保存場所を開く",
     "window_minimize": "最小化",
     "window_maximize": "最大化 / 元に戻す",
-    "window_close": "閉じる"
+    "window_close": "閉じる",
+    "zen_exit": "集中モード終了 (F11 / Esc)"
   },
   "toolbar": {
     "open_file": "ファイルを開く",

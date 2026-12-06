@@ -1,0 +1,324 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  FilterCombineMode,
+  TextDocumentInfo,
+  TextExcerptOptions,
+  TextExcerptSource,
+  TextExportExcerptResponse,
+  TextFilterQuery,
+  TextFilterSummary,
+  TextFilteredViewportResponse,
+  TextJsonChildrenResponse,
+  TextJsonNodeSliceResponse,
+  TextLineSlice,
+  TextMinimapResponse,
+  TextSaveExcerptResponse,
+  TextTailPollResponse,
+  TextTimeHistogramResponse,
+  TextTimestampJumpResponse,
+  TextViewportResponse,
+} from '../types/text';
+import { docClient } from './docClient';
+import { isTauriRuntime } from './transport';
+
+export const textClient = {
+  async textGetInfo(docId: number): Promise<TextDocumentInfo> {
+    return docClient.docInvoke<TextDocumentInfo>(docId, 'text.get_info');
+  },
+
+  async textReadViewport(
+    docId: number,
+    startLine: number,
+    lineCount: number,
+    colStart = 0,
+    maxCols = 240,
+  ): Promise<TextViewportResponse> {
+    return docClient.docInvoke<TextViewportResponse>(docId, 'text.read_viewport', {
+      start_line: startLine,
+      line_count: lineCount,
+      col_start: colStart,
+      max_cols: maxCols,
+    });
+  },
+
+  async textSetEncoding(docId: number, encodingName: string): Promise<TextDocumentInfo> {
+    return docClient.docInvoke<TextDocumentInfo>(docId, 'text.set_encoding', {
+      encoding_name: encodingName,
+    });
+  },
+
+  async textRenderMarkdown(docId: number): Promise<string> {
+    return docClient.docInvoke<string>(docId, 'text.render_markdown');
+  },
+
+  async textSearch(
+    docId: number,
+    query: string,
+    caseSensitive: boolean,
+    requestId: number,
+    useRegex = false,
+    exclude = '',
+    multi?: {
+      includeTerms?: string[];
+      excludeTerms?: string[];
+      includeMode?: FilterCombineMode;
+    },
+  ): Promise<void> {
+    await docClient.docInvoke(
+      docId,
+      'text.search',
+      {
+        query,
+        include_terms: multi?.includeTerms ?? [],
+        exclude,
+        exclude_terms: multi?.excludeTerms ?? [],
+        ...(multi?.includeMode === 'any' ? { include_mode: 'any' } : {}),
+        case_sensitive: caseSensitive,
+        use_regex: useRegex,
+      },
+      requestId,
+    );
+  },
+
+  async textFilterApply(
+    docId: number,
+    query: TextFilterQuery,
+    requestId: number,
+  ): Promise<TextFilterSummary> {
+    return docClient.docInvoke<TextFilterSummary>(
+      docId,
+      'text.filter_apply',
+      { query },
+      requestId,
+    );
+  },
+
+  async textFilterStatus(docId: number): Promise<TextFilterSummary> {
+    if (!isTauriRuntime()) {
+      return {
+        active: false,
+        matched_lines: 0,
+        scanned_lines: 0,
+        level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 0 },
+        truncated: false,
+        attached_stack_lines: 0,
+        scanning: false,
+      };
+    }
+    return docClient.docInvoke<TextFilterSummary>(docId, 'text.filter_status');
+  },
+
+  async textReadFilteredViewport(
+    docId: number,
+    startIndex: number,
+    lineCount: number,
+    colStart = 0,
+    maxCols = 240,
+  ): Promise<TextFilteredViewportResponse> {
+    return docClient.docInvoke<TextFilteredViewportResponse>(docId, 'text.read_filtered_viewport', {
+      start_index: startIndex,
+      line_count: lineCount,
+      col_start: colStart,
+      max_cols: maxCols,
+    });
+  },
+
+  async textReadContextLines(
+    docId: number,
+    centerLine: number,
+    before = 5,
+    after = 5,
+    colStart = 0,
+    maxCols = 240,
+  ): Promise<TextLineSlice[]> {
+    return docClient.docInvoke<TextLineSlice[]>(docId, 'text.read_context_lines', {
+      center_line: centerLine,
+      before,
+      after,
+      col_start: colStart,
+      max_cols: maxCols,
+    });
+  },
+
+  async textReadLines(
+    docId: number,
+    lineNumbers: number[],
+    colStart = 0,
+    maxCols = 320,
+  ): Promise<TextLineSlice[]> {
+    if (!isTauriRuntime() || lineNumbers.length === 0) return [];
+    return docClient.docInvoke<TextLineSlice[]>(docId, 'text.read_lines', {
+      line_numbers: lineNumbers,
+      col_start: colStart,
+      max_cols: maxCols,
+    });
+  },
+
+  async textReadFullLine(
+    docId: number,
+    lineNumber: number,
+    maxBytes = 512 * 1024,
+  ): Promise<TextLineSlice | null> {
+    if (!isTauriRuntime()) return null;
+    return docClient.docInvoke<TextLineSlice | null>(docId, 'text.read_full_line', {
+      line_number: lineNumber,
+      max_bytes: maxBytes,
+    });
+  },
+
+  async textJsonInspectChildren(
+    docId: number,
+    startByte = 0,
+    endByte = 0,
+    offset = 0,
+    limit = 200,
+  ): Promise<TextJsonChildrenResponse> {
+    return docClient.docInvoke<TextJsonChildrenResponse>(docId, 'text.json_inspect_children', {
+      start_byte: startByte,
+      end_byte: endByte,
+      offset,
+      limit,
+    });
+  },
+
+  async textJsonReadNode(
+    docId: number,
+    startByte: number,
+    endByte: number,
+    maxBytes = 512 * 1024,
+  ): Promise<TextJsonNodeSliceResponse> {
+    return docClient.docInvoke<TextJsonNodeSliceResponse>(docId, 'text.json_read_node', {
+      start_byte: startByte,
+      end_byte: endByte,
+      max_bytes: maxBytes,
+    });
+  },
+
+  async textPollTail(docId: number): Promise<TextTailPollResponse> {
+    return docClient.docInvoke<TextTailPollResponse>(docId, 'text.poll_tail');
+  },
+
+  async textJumpTimestamp(docId: number, query: string): Promise<TextTimestampJumpResponse> {
+    if (!isTauriRuntime()) {
+      return { found: false, line_number: 0, matched_timestamp: null, exact: false };
+    }
+    return docClient.docInvoke<TextTimestampJumpResponse>(docId, 'text.jump_timestamp', { query });
+  },
+
+  async textGetMinimap(
+    docId: number,
+    bucketCount = 96,
+    requestId = 1,
+  ): Promise<TextMinimapResponse> {
+    if (!isTauriRuntime()) {
+      return { total_lines: 0, buckets: [], sampled: false };
+    }
+    return docClient.docInvoke<TextMinimapResponse>(
+      docId,
+      'text.get_minimap',
+      { bucket_count: bucketCount },
+      requestId,
+    );
+  },
+
+  async textGetTimeHistogram(
+    docId: number,
+    bucketCount = 48,
+    requestId = 1,
+    opts?: {
+      startTsMs?: number | null;
+      endTsMs?: number | null;
+      useActiveFilter?: boolean;
+    },
+  ): Promise<TextTimeHistogramResponse> {
+    if (!isTauriRuntime()) {
+      return {
+        has_timestamps: false,
+        min_ms: null,
+        max_ms: null,
+        buckets: [],
+        sampled: false,
+        total_matched: 0,
+        total_errors: 0,
+        total_warns: 0,
+        filtered: false,
+        peak_error_bucket_idx: null,
+        peak_total_bucket_idx: null,
+        largest_gap_start_idx: null,
+        largest_gap_end_idx: null,
+      };
+    }
+    return docClient.docInvoke<TextTimeHistogramResponse>(
+      docId,
+      'text.get_time_histogram',
+      {
+        bucket_count: bucketCount,
+        start_ts_ms: opts?.startTsMs ?? null,
+        end_ts_ms: opts?.endTsMs ?? null,
+        use_active_filter: Boolean(opts?.useActiveFilter),
+      },
+      requestId,
+    );
+  },
+
+  async textBuildExcerpt(
+    docId: number,
+    source: TextExcerptSource,
+    bookmarkLines: number[],
+    sanitize: boolean,
+    maxLines = 10000,
+    options?: TextExcerptOptions,
+  ): Promise<TextExportExcerptResponse> {
+    if (!isTauriRuntime()) {
+      return { content: '', line_count: 0, redacted_count: 0, truncated: false };
+    }
+    return docClient.docInvoke<TextExportExcerptResponse>(docId, 'text.build_excerpt', {
+      source,
+      bookmark_lines: bookmarkLines,
+      sanitize,
+      max_lines: maxLines,
+      ...(options ? { options } : {}),
+    });
+  },
+
+  async textFindNext(
+    docId: number,
+    query: string,
+    fromLine: number,
+    backward = false,
+    caseSensitive = false,
+  ): Promise<number | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    return docClient.docInvoke<number | null>(docId, 'text.find_next', {
+      query,
+      from_line: fromLine,
+      backward,
+      case_sensitive: caseSensitive,
+    });
+  },
+
+  async textSaveExcerptFile(
+    docId: number,
+    source: TextExcerptSource,
+    bookmarkLines: number[],
+    sanitize: boolean,
+    defaultName: string,
+    maxLines = 10000,
+    options?: TextExcerptOptions,
+  ): Promise<TextSaveExcerptResponse> {
+    if (!isTauriRuntime()) {
+      return { saved: false, line_count: 0, redacted_count: 0, truncated: false };
+    }
+    return invoke<TextSaveExcerptResponse>('text_save_excerpt_file', {
+      docId,
+      source,
+      bookmarkLines,
+      sanitize,
+      maxLines,
+      defaultName,
+      ...(options ? { options } : {}),
+    });
+  },
+};

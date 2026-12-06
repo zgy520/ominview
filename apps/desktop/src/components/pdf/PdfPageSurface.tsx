@@ -9,7 +9,8 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl, engineClient } from '../../services/engineClient';
-import type { PdfPaperToneMode, ThemeId } from '../../store/appStore';
+import type { ThemeId } from '../../store/appStore';
+import type { PdfPaperToneMode } from '../../types/pdf';
 import type {
   PdfContentBox,
   PdfPageAnnotation,

@@ -1,6 +1,12 @@
 use omniview_core::{AppError, CancelToken};
-use omniview_engine::PdfRenderedPrintPage;
 use serde::Serialize;
+
+#[derive(Debug, Clone)]
+pub struct PrintRasterPage {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
 
 /// Standard PDF permission flag bit 2 (0x0004): printing allowed.
 pub const PDF_PERM_PRINT_BIT: u32 = 0x0004;
@@ -44,7 +50,7 @@ pub fn show_print_dialog_and_print<F>(
     mut render_page: F,
 ) -> Result<PdfPrintResult, AppError>
 where
-    F: FnMut(u32, u32, &CancelToken) -> Result<PdfRenderedPrintPage, AppError>,
+    F: FnMut(u32, u32, &CancelToken) -> Result<PrintRasterPage, AppError>,
 {
     if page_count == 0 {
         return Ok(PdfPrintResult {
@@ -69,7 +75,7 @@ pub fn show_print_dialog_and_print<F>(
     _render_page: F,
 ) -> Result<PdfPrintResult, AppError>
 where
-    F: FnMut(u32, u32, &CancelToken) -> Result<PdfRenderedPrintPage, AppError>,
+    F: FnMut(u32, u32, &CancelToken) -> Result<PrintRasterPage, AppError>,
 {
     Err(AppError::internal(
         "native PDF printing is currently implemented on Windows desktop",
@@ -78,9 +84,8 @@ where
 
 #[cfg(target_os = "windows")]
 mod win32 {
-    use super::{compute_fit_rect, PdfPrintResult};
+    use super::{compute_fit_rect, PdfPrintResult, PrintRasterPage};
     use omniview_core::{AppError, CancelToken};
-    use omniview_engine::PdfRenderedPrintPage;
     use std::ffi::c_void;
 
     type Hwnd = *mut c_void;
@@ -213,7 +218,7 @@ mod win32 {
         render_page: &mut F,
     ) -> Result<PdfPrintResult, AppError>
     where
-        F: FnMut(u32, u32, &CancelToken) -> Result<PdfRenderedPrintPage, AppError>,
+        F: FnMut(u32, u32, &CancelToken) -> Result<PrintRasterPage, AppError>,
     {
         let max_page_u16 = page_count.min(u32::from(u16::MAX)) as u16;
         let cur_page_u16 = (current_page_zero_based + 1).clamp(1, u32::from(max_page_u16)) as u16;

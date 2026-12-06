@@ -1,16 +1,16 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CsvTableView } from '../components/CsvTableView';
+import { CsvTableView } from '../components/text/CsvTableView';
 import { TextViewer } from '../components/TextViewer';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
-import { extractCodeOutline } from '../utils/codeOutline';
-import { detectConfigFormat, parseConfigDocument } from '../utils/configParser';
-import { parseProseDocument } from '../utils/proseChapters';
-import { parseXmlDocument } from '../utils/xmlParser';
+import { extractCodeOutline } from '../components/text/utils/codeOutline';
+import { detectConfigFormat, parseConfigDocument } from '../components/text/utils/configParser';
+import { parseProseDocument } from '../components/text/utils/proseChapters';
+import { parseXmlDocument } from '../components/text/utils/xmlParser';
 
 function makeTab(docId: number, title: string, ext: string, sizeBytes = 512): DocOpenResponse {
   return {
@@ -92,7 +92,7 @@ describe('Text Reading Experience Suite (T1–T4)', () => {
     useAppStore.setState({
       tabs: [],
       activeDocId: null,
-      tabViewStates: {},
+      viewerStates: {},
     });
   });
 

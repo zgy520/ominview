@@ -1,0 +1,655 @@
+mod asset;
+mod bookmarks;
+mod event_bus;
+#[cfg(test)]
+mod kernel_tests;
+mod plugin;
+mod registry;
+
+pub use asset::{parse_asset_uri_path, parse_epub_resource_route};
+pub use event_bus::DomainEventBus;
+pub use registry::ProviderRegistry;
+
+use crate::fingerprint::{compute_fast_fingerprint, compute_full_blake3};
+use crate::logger::{LogLevel, SanitizedLogger};
+use omniview_core::{
+    AdSlotConfig, AnchorCoordinate, AppError, CancelHandle, CancelToken, DocumentCapabilities,
+    DocumentMetadata, DocumentProvider, DocumentSession, DomainEvent, DomainEventSubscriber,
+    EngineEvent, EntitlementStatus, EventSink, HlcClock, InvokeContext, OpenRequest, PlatformHost,
+    PluginHostPort, PluginResolver, PreferenceScope, ProviderInvokeContext, RecentFileSummary,
+    ResourceHandle, ResourceUri, StoragePort, VfsAccessor, WorkPriority, WorkScheduler,
+};
+use omniview_entitlement::EntitlementService;
+use omniview_plugin_host::PluginManager;
+use omniview_storage::StorageRepo;
+use omniview_vfs::{uri_to_local_path, LocalFsProvider, VfsRouter};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+struct PluginHostResolverBridge(Arc<dyn PluginHostPort>);
+
+impl PluginResolver for PluginHostResolverBridge {
+    fn resolve_verified_entry(&self, plugin_id: &str) -> Result<PathBuf, AppError> {
+        self.0.resolve_verified_entry(plugin_id)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocOpenResponse {
+    pub doc_id: u64,
+    pub file_id: String,
+    pub uri: String,
+    pub viewer_kind: String,
+    pub capabilities: DocumentCapabilities,
+    pub metadata: DocumentMetadata,
+    pub fast_fingerprint: String,
+    pub canonical_key: Option<String>,
+    pub last_anchor: Option<AnchorCoordinate>,
+    pub zoom_scale: f64,
+    pub view_state: Option<serde_json::Value>,
+    pub open_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocBookmarkItem {
+    pub id: String,
+    pub title: String,
+    pub anchor: AnchorCoordinate,
+    pub preview: Option<String>,
+    pub stale: bool,
+    pub created_at: i64,
+}
+
+pub(super) struct OpenDocSession {
+    pub(super) file_id: String,
+    pub(super) uri: ResourceUri,
+    pub(super) cancel_hash: CancelToken,
+    pub(super) cancel_index: CancelToken,
+    pub(super) session: Arc<dyn DocumentSession>,
+}
+
+const MAX_PRE_CANCELLED_IDS: usize = 256;
+
+#[derive(Default)]
+pub(super) struct TaskCancelRegistry {
+    active: HashMap<u64, CancelHandle>,
+    pre_cancelled: VecDeque<u64>,
+}
+
+impl TaskCancelRegistry {
+    pub(super) fn register(registry: &Arc<Mutex<Self>>, request_id: u64) -> CancelToken {
+        let mut guard = registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pos) = guard.pre_cancelled.iter().position(|&id| id == request_id) {
+            guard.pre_cancelled.remove(pos);
+            let token = CancelToken::new();
+            token.cancel();
+            return token;
+        }
+        let weak_reg = Arc::downgrade(registry);
+        let (token, handle) = CancelToken::with_cleanup(move || {
+            if let Some(reg) = weak_reg.upgrade() {
+                let mut g = reg.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(existing) = g.active.get(&request_id) {
+                    if !existing.is_alive() {
+                        g.active.remove(&request_id);
+                    }
+                }
+            }
+        });
+        guard.active.insert(request_id, handle);
+        token
+    }
+
+    pub(super) fn cancel(registry: &Arc<Mutex<Self>>, request_id: u64) {
+        let handle = {
+            let mut guard = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(handle) = guard.active.remove(&request_id) {
+                Some(handle)
+            } else {
+                if !guard.pre_cancelled.contains(&request_id) {
+                    if guard.pre_cancelled.len() >= MAX_PRE_CANCELLED_IDS {
+                        guard.pre_cancelled.pop_front();
+                    }
+                    guard.pre_cancelled.push_back(request_id);
+                }
+                None
+            }
+        };
+        // Signal outside mutex lock to guarantee zero re-entrant deadlock risk.
+        if let Some(handle) = handle {
+            handle.cancel();
+        }
+    }
+
+    pub(super) fn active_count(registry: &Arc<Mutex<Self>>) -> usize {
+        let guard = registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.active.len()
+    }
+}
+
+/// Composition-root builder for assembling a pure microkernel [`OmniViewEngine`] with pluggable providers.
+pub struct EngineBuilder {
+    host: Arc<dyn PlatformHost>,
+    sink: Arc<dyn EventSink>,
+    vfs: Arc<VfsRouter>,
+    storage: Arc<dyn StoragePort>,
+    logger: Arc<SanitizedLogger>,
+    clock: Arc<HlcClock>,
+    plugin_host: Arc<dyn PluginHostPort>,
+    entitlement: Arc<EntitlementService>,
+    providers: ProviderRegistry,
+    event_bus: Arc<DomainEventBus>,
+    scheduler: Arc<WorkScheduler>,
+}
+
+impl EngineBuilder {
+    pub fn new(host: Arc<dyn PlatformHost>, sink: Arc<dyn EventSink>) -> Result<Self, AppError> {
+        let mut router = VfsRouter::new();
+        router.register(Box::new(LocalFsProvider));
+        for custom_provider in host.register_platform_vfs_providers() {
+            router.register(custom_provider);
+        }
+
+        let app_data_uri = host.app_data_dir_uri()?;
+        let db_path = uri_to_local_path(&app_data_uri)?.join("omniview.db");
+        let storage: Arc<dyn StoragePort> = Arc::new(StorageRepo::open(&db_path)?);
+
+        let log_dir_uri = host.log_dir_uri()?;
+        let log_dir = uri_to_local_path(&log_dir_uri)?;
+        let logger = Arc::new(SanitizedLogger::new(log_dir));
+        let clock = Arc::new(HlcClock::new(host.device_id()));
+        let plugin_dir_uri = host.plugin_dir_uri()?;
+        let plugin_dir = uri_to_local_path(&plugin_dir_uri)?;
+        let mut bundled_dirs = Vec::new();
+        if let Some(res_uri) = host.bundled_resource_dir_uri()? {
+            bundled_dirs.push(uri_to_local_path(&res_uri)?);
+        }
+        let plugin_host: Arc<dyn PluginHostPort> = Arc::new(PluginManager::with_bundled_dirs(
+            plugin_dir,
+            bundled_dirs,
+            host.plugin_policy(),
+        ));
+        let entitlement = Arc::new(EntitlementService::load_from_host(host.as_ref())?);
+
+        Ok(Self {
+            host,
+            sink,
+            vfs: Arc::new(router),
+            storage,
+            logger,
+            clock,
+            plugin_host,
+            entitlement,
+            providers: ProviderRegistry::new(),
+            event_bus: Arc::new(DomainEventBus::new()),
+            scheduler: Arc::new(WorkScheduler::new(4)),
+        })
+    }
+
+    /// Replaces the default SQLite storage adapter with a custom [`StoragePort`] (e.g. in-memory test double).
+    pub fn with_storage(mut self, storage: Arc<dyn StoragePort>) -> Self {
+        self.storage = storage;
+        self
+    }
+
+    /// Replaces the default plugin host with a custom [`PluginHostPort`].
+    pub fn with_plugin_host(mut self, plugin_host: Arc<dyn PluginHostPort>) -> Self {
+        self.plugin_host = plugin_host;
+        self
+    }
+
+    /// Exposes the read-only VFS port so composition roots can inject it into providers (e.g. text/image).
+    pub fn vfs_accessor(&self) -> Arc<dyn VfsAccessor> {
+        Arc::clone(&self.vfs) as Arc<dyn VfsAccessor>
+    }
+
+    /// Exposes the plugin resolver port so composition roots can inject it into plugin-backed providers (e.g. PDF).
+    pub fn plugin_resolver(&self) -> Arc<dyn PluginResolver> {
+        Arc::new(PluginHostResolverBridge(Arc::clone(&self.plugin_host)))
+    }
+
+    /// Exposes the shared bounded priority scheduler for providers/extensions that run background jobs.
+    pub fn scheduler(&self) -> Arc<WorkScheduler> {
+        Arc::clone(&self.scheduler)
+    }
+
+    /// Registers an internal domain event subscriber (e.g. Phase 3 FTS5 / Sync / Phase 4 AI).
+    pub fn subscribe_domain_events(self, subscriber: Arc<dyn DomainEventSubscriber>) -> Self {
+        self.event_bus.subscribe(subscriber);
+        self
+    }
+
+    pub fn register_provider(mut self, provider: Arc<dyn DocumentProvider>) -> Self {
+        self.providers.register(provider);
+        self
+    }
+
+    pub fn build(self) -> OmniViewEngine {
+        OmniViewEngine {
+            host: self.host,
+            sink: self.sink,
+            vfs: self.vfs,
+            storage: self.storage,
+            logger: self.logger,
+            clock: self.clock,
+            plugin_host: self.plugin_host,
+            entitlement: self.entitlement,
+            providers: self.providers,
+            event_bus: self.event_bus,
+            scheduler: self.scheduler,
+            next_doc_id: AtomicU64::new(1),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            recent_closed_files: Mutex::new(VecDeque::with_capacity(32)),
+            tasks: Arc::new(Mutex::new(TaskCancelRegistry::default())),
+        }
+    }
+}
+
+pub struct OmniViewEngine {
+    host: Arc<dyn PlatformHost>,
+    sink: Arc<dyn EventSink>,
+    vfs: Arc<VfsRouter>,
+    storage: Arc<dyn StoragePort>,
+    logger: Arc<SanitizedLogger>,
+    clock: Arc<HlcClock>,
+    plugin_host: Arc<dyn PluginHostPort>,
+    entitlement: Arc<EntitlementService>,
+    providers: ProviderRegistry,
+    pub(super) event_bus: Arc<DomainEventBus>,
+    scheduler: Arc<WorkScheduler>,
+    next_doc_id: AtomicU64,
+    sessions: Arc<Mutex<HashMap<u64, OpenDocSession>>>,
+    recent_closed_files: Mutex<VecDeque<(u64, String)>>,
+    tasks: Arc<Mutex<TaskCancelRegistry>>,
+}
+
+impl Drop for OmniViewEngine {
+    fn drop(&mut self) {
+        let sessions = {
+            let mut guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for (_, session) in sessions {
+            session.cancel_hash.cancel();
+            session.cancel_index.cancel();
+        }
+        self.scheduler.shutdown(true);
+    }
+}
+
+impl OmniViewEngine {
+    /// Creates an engine builder with zero built-in viewers; call `register_provider` before `build()`.
+    pub fn builder(
+        host: Arc<dyn PlatformHost>,
+        sink: Arc<dyn EventSink>,
+    ) -> Result<EngineBuilder, AppError> {
+        EngineBuilder::new(host, sink)
+    }
+
+    pub(super) fn get_session_with_uri(
+        &self,
+        doc_id: u64,
+    ) -> Result<(Arc<dyn DocumentSession>, ResourceUri), AppError> {
+        let guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let open = guard
+            .get(&doc_id)
+            .ok_or_else(|| AppError::internal(format!("unknown doc_id {doc_id}")))?;
+        Ok((Arc::clone(&open.session), open.uri.clone()))
+    }
+
+    pub(super) fn make_invoke_context<'a>(
+        &self,
+        doc_id: u64,
+        doc_uri: &'a ResourceUri,
+        request_id: u64,
+    ) -> InvokeContext<'a> {
+        let cancel = if request_id > 0 {
+            self.register_cancellable_task(request_id)
+        } else {
+            CancelToken::new()
+        };
+        InvokeContext {
+            doc_id,
+            doc_uri,
+            request_id,
+            cancel,
+            sink: Arc::clone(&self.sink),
+        }
+    }
+
+    pub fn doc_open(&self, raw_uri: &str) -> Result<DocOpenResponse, AppError> {
+        let start = Instant::now();
+        let uri = match ResourceUri::parse(raw_uri) {
+            Ok(u) => u,
+            Err(err) => {
+                self.logger.log(
+                    LogLevel::Warn,
+                    "doc_open_invalid_uri",
+                    Some(&err.code),
+                    None,
+                    None,
+                    None,
+                );
+                return Err(err);
+            }
+        };
+
+        let entry = self.vfs.stat(&uri)?;
+        let handle = self.vfs.open_read(&uri)?;
+        let (detected, provider) = match self.providers.detect(handle.as_ref()) {
+            Ok(found) => found,
+            Err(err) => {
+                self.logger.log(
+                    LogLevel::Warn,
+                    "doc_open_unsupported",
+                    Some(&err.code),
+                    None,
+                    entry.size_bytes,
+                    None,
+                );
+                return Err(err);
+            }
+        };
+
+        let handle_arc: Arc<dyn ResourceHandle> = Arc::from(handle);
+        let open_req = OpenRequest {
+            uri: &uri,
+            display_name: &entry.name,
+            mime_or_ext: &detected.mime_or_ext,
+            handle: Arc::clone(&handle_arc),
+        };
+        let session = provider.open(&open_req).inspect_err(|err| {
+            self.logger.log(
+                LogLevel::Warn,
+                "doc_open_failed",
+                Some(&err.code),
+                Some(detected.viewer_kind),
+                entry.size_bytes,
+                None,
+            );
+        })?;
+
+        let fast_fp = compute_fast_fingerprint(handle_arc.as_ref())?;
+        let hlc_str = self.clock.now().to_canonical();
+        let opened = self.storage.upsert_opened_file(
+            self.host.device_id(),
+            &uri,
+            &fast_fp,
+            entry.size_bytes,
+            &detected.mime_or_ext,
+            &entry.name,
+            &hlc_str,
+        )?;
+
+        let doc_id = self.next_doc_id.fetch_add(1, Ordering::Relaxed);
+        let cancel_hash = CancelToken::new();
+        let cancel_index = CancelToken::new();
+        let capabilities = session.capabilities();
+        let viewer_kind = session.viewer_kind();
+
+        {
+            let mut guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.insert(
+                doc_id,
+                OpenDocSession {
+                    file_id: opened.file_id.clone(),
+                    uri: uri.clone(),
+                    cancel_hash: cancel_hash.clone(),
+                    cancel_index: cancel_index.clone(),
+                    session: Arc::clone(&session),
+                },
+            );
+        }
+
+        // Delegate viewer-specific post-open background work polymorphically.
+        session.on_opened(doc_id, cancel_index, Arc::clone(&self.sink));
+
+        self.event_bus.publish(&DomainEvent::DocumentOpened {
+            doc_id,
+            file_id: opened.file_id.clone(),
+            uri: uri.clone(),
+            viewer_kind: viewer_kind.to_string(),
+        });
+
+        // Schedule background full BLAKE3 calculation on the bounded low-priority worker pool.
+        if opened.canonical_key.is_none() {
+            let vfs = Arc::clone(&self.vfs);
+            let storage = Arc::clone(&self.storage);
+            let clock = Arc::clone(&self.clock);
+            let sink = Arc::clone(&self.sink);
+            let event_bus = Arc::clone(&self.event_bus);
+            let sessions_ref = Arc::clone(&self.sessions);
+            let file_id_bg = opened.file_id.clone();
+            let uri_bg = uri.clone();
+            let cancel_bg = cancel_hash.clone();
+
+            self.scheduler.submit(WorkPriority::Low, move || {
+                if let Ok(bg_handle) = vfs.open_read(&uri_bg) {
+                    if let Ok(Some(hex)) = compute_full_blake3(bg_handle.as_ref(), &cancel_bg) {
+                        let ts = clock.now().to_canonical();
+                        if let Ok((effective_file_id, canonical)) =
+                            storage.update_full_hash(&file_id_bg, &hex, &ts)
+                        {
+                            let merged_from = if effective_file_id != file_id_bg {
+                                let mut guard = sessions_ref
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if let Some(open) = guard.get_mut(&doc_id) {
+                                    open.file_id = effective_file_id.clone();
+                                }
+                                Some(file_id_bg.clone())
+                            } else {
+                                None
+                            };
+                            event_bus.publish(&DomainEvent::DocumentHashComputed {
+                                file_id: effective_file_id.clone(),
+                                canonical_key: canonical.clone(),
+                                merged_from,
+                            });
+                            sink.emit(EngineEvent::HashComputed {
+                                file_id: effective_file_id,
+                                canonical_key: canonical,
+                            });
+                        }
+                    }
+                }
+            });
+        }
+
+        let open_ms = start.elapsed().as_millis() as u64;
+        self.logger.log(
+            LogLevel::Info,
+            "doc_open",
+            None,
+            Some(viewer_kind),
+            entry.size_bytes,
+            Some(open_ms),
+        );
+
+        Ok(DocOpenResponse {
+            doc_id,
+            file_id: opened.file_id,
+            uri: uri.as_str().to_string(),
+            viewer_kind: viewer_kind.to_string(),
+            capabilities,
+            metadata: DocumentMetadata {
+                title: entry.name,
+                mime_or_ext: detected.mime_or_ext,
+                size_bytes: entry.size_bytes,
+            },
+            fast_fingerprint: fast_fp,
+            canonical_key: opened.canonical_key,
+            last_anchor: opened.last_anchor,
+            zoom_scale: opened.zoom_scale,
+            view_state: opened.view_state,
+            open_ms,
+        })
+    }
+
+    pub fn doc_close(&self, doc_id: u64) -> Result<(), AppError> {
+        let removed = {
+            let mut guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(&doc_id)
+        };
+        if let Some(session) = removed {
+            session.cancel_hash.cancel();
+            session.cancel_index.cancel();
+            let closed_file_id = session.file_id.clone();
+            let mut closed_guard = self
+                .recent_closed_files
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if closed_guard.len() >= 32 {
+                closed_guard.pop_front();
+            }
+            closed_guard.push_back((doc_id, session.file_id));
+            let _ = &session.uri;
+            self.event_bus.publish(&DomainEvent::DocumentClosed {
+                doc_id,
+                file_id: closed_file_id,
+            });
+        }
+        Ok(())
+    }
+
+    /// Track B dual-track command dispatch: routes format-specific actions polymorphically without downcasting.
+    pub fn doc_invoke(
+        &self,
+        doc_id: u64,
+        action: &str,
+        payload: serde_json::Value,
+        request_id: u64,
+    ) -> Result<serde_json::Value, AppError> {
+        let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
+        let ctx = self.make_invoke_context(doc_id, &doc_uri, request_id);
+        session.invoke(action, payload, &ctx)
+    }
+
+    /// Provider-level command dispatch for format actions not bound to an open `doc_id` (e.g. `image.prefetch`).
+    pub fn provider_invoke(
+        &self,
+        viewer_kind: &str,
+        action: &str,
+        payload: serde_json::Value,
+        request_id: u64,
+    ) -> Result<serde_json::Value, AppError> {
+        let provider = self
+            .providers
+            .get_by_kind(viewer_kind)
+            .ok_or_else(AppError::unsupported_format)?;
+        let cancel = if request_id > 0 {
+            self.register_cancellable_task(request_id)
+        } else {
+            CancelToken::new()
+        };
+        let ctx = ProviderInvokeContext {
+            request_id,
+            cancel,
+            sink: Arc::clone(&self.sink),
+        };
+        provider.invoke_provider(action, payload, &ctx)
+    }
+
+    pub fn doc_uri(&self, doc_id: u64) -> Result<ResourceUri, AppError> {
+        let guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = guard
+            .get(&doc_id)
+            .ok_or_else(|| AppError::internal(format!("unknown doc_id {doc_id}")))?;
+        Ok(session.uri.clone())
+    }
+
+    pub fn doc_session(&self, doc_id: u64) -> Result<Arc<dyn DocumentSession>, AppError> {
+        let (session, _) = self.get_session_with_uri(doc_id)?;
+        Ok(session)
+    }
+
+    pub fn doc_list_recent(&self, limit: usize) -> Result<Vec<RecentFileSummary>, AppError> {
+        self.storage.list_recent_files(self.host.device_id(), limit)
+    }
+
+    pub fn register_cancellable_task(&self, request_id: u64) -> CancelToken {
+        TaskCancelRegistry::register(&self.tasks, request_id)
+    }
+
+    pub fn request_cancel(&self, request_id: u64) {
+        TaskCancelRegistry::cancel(&self.tasks, request_id);
+    }
+
+    pub fn active_cancellable_task_count(&self) -> usize {
+        TaskCancelRegistry::active_count(&self.tasks)
+    }
+
+    pub fn entitlement_status(&self) -> EntitlementStatus {
+        self.entitlement.status()
+    }
+
+    pub fn entitlement_apply_token(&self, token_json: &str) -> Result<EntitlementStatus, AppError> {
+        self.entitlement
+            .apply_token_json(self.host.as_ref(), token_json)
+    }
+
+    pub fn entitlement_clear_token(&self) -> Result<EntitlementStatus, AppError> {
+        self.entitlement.clear_token(self.host.as_ref())
+    }
+
+    pub fn prefs_get(&self, key: &str) -> Result<Option<serde_json::Value>, AppError> {
+        Ok(self.storage.get_preference(key)?.map(|(_, v)| v))
+    }
+
+    pub fn prefs_set(&self, key: &str, value: serde_json::Value) -> Result<(), AppError> {
+        let hlc = self.clock.now().to_canonical();
+        self.storage.set_preference(
+            key,
+            PreferenceScope::DeviceLocal,
+            self.host.device_id(),
+            &value,
+            &hlc,
+        )?;
+        self.event_bus.publish(&DomainEvent::PreferenceUpdated {
+            key: key.to_string(),
+        });
+        Ok(())
+    }
+
+    pub fn ad_slot_config(&self) -> AdSlotConfig {
+        let personalized_consent = self
+            .storage
+            .get_preference("ad_privacy_consent")
+            .ok()
+            .flatten()
+            .and_then(|(_, v)| v.as_bool())
+            .unwrap_or(true);
+        AdSlotConfig {
+            enabled: personalized_consent,
+            delay_ms: 1500,
+            consent_required: !personalized_consent,
+            // Open-source Community builds ship with no live sponsor payload.
+            payload_ready: false,
+        }
+    }
+}

@@ -1,6 +1,6 @@
 use crate::encoding::{decode_bytes, decode_bytes_cow, resolve_encoding};
-use crate::filter::{CompiledFilter, FilterCombineMode};
 use crate::index::{is_utf16_encoding, LargeTextStorage, SPARSE_STRIDE};
+use crate::matcher::{FilterCombineMode, SearchMatcher};
 use omniview_core::{
     AnchorCoordinate, AppError, CancelToken, EngineEvent, EventSink, ResourceHandle,
 };
@@ -71,14 +71,13 @@ pub fn find_next_small(
     if query.is_empty() {
         return Ok(None);
     }
-    let compiled = CompiledFilter::compile_search(query, "", case_sensitive, false)?;
+    let compiled = SearchMatcher::compile_search(query, "", case_sensitive, false)?;
     let text = decode_bytes(raw_bytes, encoding, true);
     let mut nav = MatchNavigator::new(from_line, backward);
 
     for (idx, line) in text.split('\n').enumerate() {
         let clean = line.strip_suffix('\r').unwrap_or(line);
-        let (matched, _) = compiled.line_matches(clean);
-        if matched && nav.record(idx as u64) {
+        if compiled.line_matches(clean) && nav.record(idx as u64) {
             break;
         }
     }
@@ -97,7 +96,7 @@ struct RangeScanSpec {
 fn scan_range_for_match(
     handle: &dyn ResourceHandle,
     encoding: &str,
-    compiled: &CompiledFilter,
+    compiled: &SearchMatcher,
     spec: RangeScanSpec,
 ) -> Result<Option<u64>, AppError> {
     let RangeScanSpec {
@@ -152,14 +151,14 @@ fn scan_range_for_match(
             let matched = if carry.is_empty() {
                 let slice = strip_cr(&chunk[cursor..nl_pos]);
                 let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                compiled.line_matches(decoded.as_ref()).0
+                compiled.line_matches(decoded.as_ref())
             } else {
                 let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
                 let take = (nl_pos - cursor).min(space_left);
                 carry.extend_from_slice(&chunk[cursor..cursor + take]);
                 let slice = strip_cr(&carry);
                 let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                let ok = compiled.line_matches(decoded.as_ref()).0;
+                let ok = compiled.line_matches(decoded.as_ref());
                 carry.clear();
                 ok
             };
@@ -189,7 +188,7 @@ fn scan_range_for_match(
         if within_limit {
             let slice = strip_cr(&carry);
             let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-            if compiled.line_matches(decoded.as_ref()).0 {
+            if compiled.line_matches(decoded.as_ref()) {
                 if !want_last {
                     return Ok(Some(line_counter));
                 }
@@ -204,7 +203,7 @@ fn scan_range_for_match(
 fn find_next_large_utf16(
     handle: &dyn ResourceHandle,
     encoding: &str,
-    compiled: &CompiledFilter,
+    compiled: &SearchMatcher,
     from_line: u64,
     backward: bool,
 ) -> Result<Option<u64>, AppError> {
@@ -238,7 +237,7 @@ fn find_next_large_utf16(
                     .as_ref()
                     .strip_suffix('\r')
                     .unwrap_or(decoded.as_ref());
-                if compiled.line_matches(clean).0 {
+                if compiled.line_matches(clean) {
                     let _ = nav.record(line_counter);
                 }
             }
@@ -267,7 +266,7 @@ fn find_next_large_utf16(
                         .as_ref()
                         .strip_suffix('\r')
                         .unwrap_or(decoded.as_ref());
-                    compiled.line_matches(clean).0
+                    compiled.line_matches(clean)
                 } else {
                     let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
                     let take = (i - cursor).min(space_left);
@@ -277,7 +276,7 @@ fn find_next_large_utf16(
                         .as_ref()
                         .strip_suffix('\r')
                         .unwrap_or(decoded.as_ref());
-                    let ok = compiled.line_matches(clean).0;
+                    let ok = compiled.line_matches(clean);
                     carry.clear();
                     ok
                 };
@@ -316,7 +315,7 @@ pub fn find_next_large_indexed(
         return Ok(None);
     }
     let (checkpoints, total_lines, complete, encoding) = large.snapshot_checkpoints();
-    let compiled = CompiledFilter::compile_search(query, "", case_sensitive, false)?;
+    let compiled = SearchMatcher::compile_search(query, "", case_sensitive, false)?;
     let handle = large.handle().as_ref();
 
     if is_utf16_encoding(&encoding) {
@@ -449,7 +448,7 @@ pub fn find_next_large(
     if query.is_empty() {
         return Ok(None);
     }
-    let compiled = CompiledFilter::compile_search(query, "", case_sensitive, false)?;
+    let compiled = SearchMatcher::compile_search(query, "", case_sensitive, false)?;
     if is_utf16_encoding(encoding) {
         return find_next_large_utf16(handle, encoding, &compiled, from_line, backward);
     }
@@ -469,8 +468,7 @@ pub fn find_next_large(
             if !carry.is_empty() {
                 let slice = strip_cr(&carry);
                 let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                let (matched, _) = compiled.line_matches(decoded.as_ref());
-                if matched {
+                if compiled.line_matches(decoded.as_ref()) {
                     let _ = nav.record(line_counter);
                 }
             }
@@ -485,14 +483,14 @@ pub fn find_next_large(
             let matched = if carry.is_empty() {
                 let slice = strip_cr(&chunk[cursor..nl_pos]);
                 let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                compiled.line_matches(decoded.as_ref()).0
+                compiled.line_matches(decoded.as_ref())
             } else {
                 let space_left = MAX_LINE_SCAN_BYTES.saturating_sub(carry.len());
                 let take = (nl_pos - cursor).min(space_left);
                 carry.extend_from_slice(&chunk[cursor..cursor + take]);
                 let slice = strip_cr(&carry);
                 let decoded = decode_bytes_cow(slice, resolved_enc, line_counter == 0);
-                let ok = compiled.line_matches(decoded.as_ref()).0;
+                let ok = compiled.line_matches(decoded.as_ref());
                 carry.clear();
                 ok
             };
@@ -541,7 +539,7 @@ pub fn search_small_buffer(
     if params.query.is_empty() && params.include_terms.iter().all(|s| s.trim().is_empty()) {
         return Ok(0);
     }
-    let compiled = CompiledFilter::compile_search_multi(
+    let compiled = SearchMatcher::compile_search_multi(
         params.query,
         params.include_terms,
         params.exclude,
@@ -602,7 +600,7 @@ pub fn search_large_handle(
     if params.query.is_empty() && params.include_terms.iter().all(|s| s.trim().is_empty()) {
         return Ok(0);
     }
-    let compiled = CompiledFilter::compile_search_multi(
+    let compiled = SearchMatcher::compile_search_multi(
         params.query,
         params.include_terms,
         params.exclude,

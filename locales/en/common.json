@@ -28,7 +28,8 @@
     "reveal_in_folder": "Open Containing Folder",
     "window_minimize": "Minimize",
     "window_maximize": "Maximize / Restore",
-    "window_close": "Close"
+    "window_close": "Close",
+    "zen_exit": "Exit Zen (F11 / Esc)"
   },
   "toolbar": {
     "open_file": "Open File",

@@ -10,15 +10,17 @@ import {
 import { useTranslation } from 'react-i18next';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
 import { buildImageAssetUrl, engineClient } from '../services/engineClient';
-import {
-  useAppStore,
-  type ImageBgMode,
-  type ImageFitKind,
-  type ImageTabViewState,
-} from '../store/appStore';
+import { getViewerState, useAppStore } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
-import type { DocOpenResponse, ImageDocumentInfo, ImageSiblingItem } from '../types/engine';
+import type {
+  DocOpenResponse,
+  ImageBgMode,
+  ImageDocumentInfo,
+  ImageFitKind,
+  ImageSiblingItem,
+  ImageTabViewState,
+} from '../types/engine';
 
 const MIN_SCALE = 0.02;
 const MAX_SCALE = 16;
@@ -90,7 +92,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   }>({ active: false, lastX: 0, lastY: 0, vx: 0, vy: 0 });
 
   const savedView =
-    useAppStore.getState().imageViewStates[tab.doc_id] ??
+    getViewerState<ImageTabViewState>(tab.doc_id) ??
     parsePersistedImageState(tab.view_state);
 
   const [info, setInfo] = useState<ImageDocumentInfo | null>(null);
@@ -192,7 +194,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       fitMode: s.fitMode,
       fitKind: s.fitKind,
     };
-    store.setImageViewState(docId, viewSnapshot);
+    store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
     store.updateTabViewState(docId, viewSnapshot as unknown as Record<string, unknown>, s.scale);
     await engineClient.docSaveReadingState(
       docId,
@@ -255,7 +257,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       setInfo(docInfo);
 
       const curSaved =
-        useAppStore.getState().imageViewStates[tab.doc_id] ??
+        getViewerState<ImageTabViewState>(tab.doc_id) ??
         parsePersistedImageState(tab.view_state);
       if (!curSaved) {
         const w = stageRef.current?.clientWidth || 900;

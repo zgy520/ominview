@@ -1,7 +1,8 @@
 import { useEffect, useState, type WheelEvent as ReactWheelEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl } from '../../services/engineClient';
-import type { PdfPaperToneMode, ThemeId } from '../../store/appStore';
+import type { ThemeId } from '../../store/appStore';
+import type { PdfPaperToneMode } from '../../types/pdf';
 import type { PdfRenderCrop } from '../../types/engine';
 import { transformRectForRotation, type PdfRotation } from './pdfGeometry';
 import { resolvePdfPaperVisual } from './pdfReadingHelpers';

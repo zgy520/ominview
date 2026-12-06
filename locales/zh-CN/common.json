@@ -28,7 +28,8 @@
     "reveal_in_folder": "打开文件所在目录",
     "window_minimize": "最小化",
     "window_maximize": "最大化 / 还原",
-    "window_close": "关闭"
+    "window_close": "关闭",
+    "zen_exit": "退出禅模式 (F11 / Esc)"
   },
   "toolbar": {
     "open_file": "打开文件",

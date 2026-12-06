@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { PdfPaperToneMode, ThemeId } from '../../store/appStore';
+import type { ThemeId } from '../../store/appStore';
+import type { PdfPaperToneMode } from '../../types/pdf';
 import type { PdfPageMetric } from '../../types/engine';
 import { PdfPageSurface } from './PdfPageSurface';
 import {

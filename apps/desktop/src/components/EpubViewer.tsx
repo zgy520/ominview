@@ -12,20 +12,18 @@ import { useTranslation } from 'react-i18next';
 import { engineClient, rewriteEpubResourceUrls } from '../services/engineClient';
 import { IconSidebar, IconTypography } from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
-import {
-  useAppStore,
-  type EpubFontFamily,
-  type EpubLayoutMode,
-  type EpubTabViewState,
-  type EpubWritingMode,
-} from '../store/appStore';
+import { getViewerState, useAppStore } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import type {
   AnchorCoordinate,
   DocOpenResponse,
   EpubBookInfo,
   EpubChapterContent,
+  EpubFontFamily,
+  EpubLayoutMode,
+  EpubTabViewState,
   EpubTocItem,
+  EpubWritingMode,
 } from '../types/engine';
 
 const LINE_HEIGHTS = [1.45, 1.75, 2.05] as const;
@@ -112,7 +110,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   }
 
   const savedView =
-    useAppStore.getState().epubViewStates[tab.doc_id] ??
+    getViewerState<EpubTabViewState>(tab.doc_id) ??
     parsePersistedEpubState(tab.view_state);
   const initialAnchorSpine =
     tab.last_anchor?.kind === 'epub_cfi' ? tab.last_anchor.spine_index : 0;
@@ -195,7 +193,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       tocOpen: s.tocOpen,
       pageIndex: s.pageIndex,
     };
-    store.setEpubViewState(docId, viewSnapshot);
+    store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
     const anchor: AnchorCoordinate = {
       kind: 'epub_cfi',
       spine_index: s.spineIndex,
@@ -295,7 +293,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       if (cancelled) return;
       setBook(info);
 
-      const curSaved = useAppStore.getState().epubViewStates[tab.doc_id];
+      const curSaved = getViewerState<EpubTabViewState>(tab.doc_id);
       if (!curSaved && info.page_progression === 'rtl') {
         setWritingMode('vertical');
       }

@@ -30,7 +30,7 @@ const baseEpubTab: DocOpenResponse = {
 describe('EpubViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useAppStore.setState({ tabs: [], activeDocId: null, epubViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   it('renders TOC, rewrites embedded asset URLs without script tags, and navigates chapters on click', async () => {

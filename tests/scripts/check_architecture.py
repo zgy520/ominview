@@ -36,8 +36,73 @@ def check_crates() -> list[str]:
         for dep in FORBIDDEN_CRATE_DEPS:
             if re.search(rf"(?m)^\s*{re.escape(dep)}\s*=", text):
                 errors.append(f"{crate_name}/Cargo.toml has forbidden UI/OS dependency: {dep}")
-        if crate_name.startswith("omniview-viewer-") and re.search(r"(?m)^\s*omniview-vfs\s*=", text):
-            errors.append(f"{crate_name}/Cargo.toml must not depend directly on omniview-vfs")
+        if crate_name == "omniview-engine":
+            for match in re.finditer(r"(?m)^\s*(omniview-(?:viewer|ext)-[a-z0-9_-]+)\s*=", text):
+                errors.append(
+                    f"omniview-engine/Cargo.toml must remain a pure microkernel and not depend on {match.group(1)}"
+                )
+        if crate_name.startswith("omniview-viewer-"):
+            if re.search(r"(?m)^\s*omniview-vfs\s*=", text):
+                errors.append(f"{crate_name}/Cargo.toml must not depend directly on omniview-vfs")
+            for match in re.finditer(r"(?m)^\s*(omniview-ext-[a-z0-9_-]+)\s*=", text):
+                errors.append(
+                    f"{crate_name}/Cargo.toml must not depend on optional extension crate: {match.group(1)}"
+                )
+            for match in re.finditer(r"(?m)^\s*(omniview-viewer-[a-z0-9_-]+)\s*=", text):
+                other = match.group(1)
+                if other != crate_name:
+                    errors.append(
+                        f"{crate_name}/Cargo.toml must not depend on sibling viewer crate: {other}"
+                    )
+
+    # Guard omniview-core purity: no format-specific EngineEvent variants
+    core_event = ROOT / "crates" / "omniview-core" / "src" / "event.rs"
+    if core_event.exists():
+        ev_text = core_event.read_text(encoding="utf-8")
+        for forbidden_variant in ("TextIndexCompleted", "PdfSearchProgress", "ImagePrefetch", "EpubLoaded", "OfficeLoaded"):
+            if re.search(rf"\b{forbidden_variant}\b", ev_text):
+                errors.append(
+                    f"omniview-core/src/event.rs must not contain format-specific variant {forbidden_variant}; use EngineEvent::ViewerEvent"
+                )
+
+    # Guard omniview-engine purity: no direct rusqlite dependency or hardcoded plugin IDs
+    engine_cargo = ROOT / "crates" / "omniview-engine" / "Cargo.toml"
+    if engine_cargo.exists():
+        eng_cargo_text = engine_cargo.read_text(encoding="utf-8")
+        if re.search(r"(?m)^\s*rusqlite\s*=", eng_cargo_text):
+            errors.append(
+                "omniview-engine/Cargo.toml must not depend directly on rusqlite; use omniview-core::StoragePort"
+            )
+    engine_plugin_rs = ROOT / "crates" / "omniview-engine" / "src" / "engine" / "plugin.rs"
+    if engine_plugin_rs.exists():
+        ep_text = engine_plugin_rs.read_text(encoding="utf-8")
+        if re.search(r"\bPDFIUM_PLUGIN_ID\b", ep_text):
+            errors.append(
+                "omniview-engine/src/engine/plugin.rs must not hardcode PDFIUM_PLUGIN_ID; delegate generically via PluginHostPort"
+            )
+
+    # Guard desktop shell: no direct viewer crate or mobile FFI bridge dependency in src-tauri
+    tauri_cargo = ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml"
+    if tauri_cargo.exists():
+        tauri_text = tauri_cargo.read_text(encoding="utf-8")
+        for match in re.finditer(r"(?m)^\s*(omniview-viewer-[a-z0-9_-]+)\s*=", tauri_text):
+            errors.append(
+                f"apps/desktop/src-tauri/Cargo.toml must not depend directly on {match.group(1)}; wire via omniview-wiring"
+            )
+        if re.search(r"(?m)^\s*omniview-ffi\s*=", tauri_text):
+            errors.append(
+                "apps/desktop/src-tauri/Cargo.toml must not depend on omniview-ffi; desktop uses omniview-engine directly"
+            )
+
+    # Data fitness function: SQL migrations must be append-only and non-destructive
+    migrations_dir = ROOT / "crates" / "omniview-storage" / "migrations"
+    if migrations_dir.exists():
+        for sql_file in sorted(migrations_dir.glob("*.sql")):
+            sql_text = sql_file.read_text(encoding="utf-8")
+            if re.search(r"(?i)\bDROP\s+(?:TABLE|INDEX|TRIGGER|VIEW)\b", sql_text):
+                errors.append(
+                    f"Destructive DROP statement forbidden in migration: {sql_file.relative_to(ROOT)}"
+                )
     return errors
 
 
@@ -79,17 +144,110 @@ def check_locales() -> list[str]:
     return errors
 
 
+IMPORT_RE = re.compile(r"""(?:from\s+|import\s*\(\s*)['"](\.[^'"]+)['"]""")
+
+VIEWER_SLICES = ("text", "pdf", "image", "epub", "office")
+
+
+def classify_frontend_viewer(rel_posix: str) -> str | None:
+    if rel_posix == "components/TextViewer.tsx" or rel_posix.startswith("components/text/"):
+        return "text"
+    if rel_posix == "components/PdfViewer.tsx" or rel_posix.startswith("components/pdf/"):
+        return "pdf"
+    if rel_posix == "components/ImageViewer.tsx" or rel_posix.startswith("components/image/"):
+        return "image"
+    if rel_posix == "components/EpubViewer.tsx" or rel_posix.startswith("components/epub/"):
+        return "epub"
+    if rel_posix == "components/OfficeViewer.tsx" or rel_posix.startswith("components/office/"):
+        return "office"
+    return None
+
+
+def resolve_relative_ts_import(src_file: Path, specifier: str, src_root: Path) -> str | None:
+    base = (src_file.parent / specifier).resolve()
+    candidates = [
+        base,
+        base.with_suffix(".tsx"),
+        base.with_suffix(".ts"),
+        base / "index.tsx",
+        base / "index.ts",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                return cand.relative_to(src_root).as_posix()
+            except ValueError:
+                return None
+    return None
+
+
 def check_frontend_antipatterns() -> list[str]:
     errors: list[str] = []
-    src_dir = ROOT / "apps" / "desktop" / "src"
+    src_dir = (ROOT / "apps" / "desktop" / "src").resolve()
     for file in src_dir.rglob("*"):
         if file.suffix not in {".ts", ".tsx"} or "__tests__" in file.parts:
             continue
         content = file.read_text(encoding="utf-8")
+        rel_from_root = file.relative_to(ROOT)
+        rel_posix = file.relative_to(src_dir).as_posix()
         if "last_known_path" in content:
-            errors.append(f"Forbidden raw path field in {file.relative_to(ROOT)}")
+            errors.append(f"Forbidden raw path field in {rel_from_root}")
         if re.search(r"""(?:locale|lang|language)\s*===\s*['"](?:zh-CN|zh-TW|en|ja|ko|de|fr)['"]""", content):
-            errors.append(f"Forbidden hardcoded locale branch in {file.relative_to(ROOT)}")
+            errors.append(f"Forbidden hardcoded locale branch in {rel_from_root}")
+
+        src_slice = classify_frontend_viewer(rel_posix)
+        if src_slice is not None:
+            for match in IMPORT_RE.finditer(content):
+                resolved = resolve_relative_ts_import(file, match.group(1), src_dir)
+                if resolved is None:
+                    continue
+                tgt_slice = classify_frontend_viewer(resolved)
+                if tgt_slice is not None and tgt_slice != src_slice:
+                    errors.append(
+                        f"Cross-viewer import forbidden: {rel_posix} ({src_slice}) -> {resolved} ({tgt_slice})"
+                    )
+                if resolved.startswith("types/"):
+                    type_mod = Path(resolved).stem
+                    if type_mod in VIEWER_SLICES and type_mod != src_slice:
+                        errors.append(
+                            f"Cross-viewer type import forbidden: {rel_posix} ({src_slice}) -> {resolved}"
+                        )
+                if resolved.startswith("services/") and resolved.endswith("Client.ts"):
+                    client_mod = Path(resolved).stem.removesuffix("Client")
+                    if client_mod in VIEWER_SLICES and client_mod != src_slice:
+                        errors.append(
+                            f"Cross-viewer client import forbidden: {rel_posix} ({src_slice}) -> {resolved}"
+                        )
+
+        if rel_posix == "types/core.ts":
+            for match in IMPORT_RE.finditer(content):
+                resolved = resolve_relative_ts_import(file, match.group(1), src_dir)
+                if resolved and resolved.startswith("types/") and Path(resolved).stem in VIEWER_SLICES:
+                    errors.append(
+                        f"Core frontend types must stay format-agnostic: {rel_posix} imports {resolved}"
+                    )
+
+        if rel_posix.startswith("utils/"):
+            for match in IMPORT_RE.finditer(content):
+                resolved = resolve_relative_ts_import(file, match.group(1), src_dir)
+                if resolved and resolved.startswith("types/") and Path(resolved).stem in VIEWER_SLICES:
+                    errors.append(
+                        f"Global shared utils must stay format-agnostic: {rel_posix} imports {resolved}"
+                    )
+                if resolved and resolved.startswith("services/") and resolved.endswith("Client.ts"):
+                    client_mod = Path(resolved).stem.removesuffix("Client")
+                    if client_mod in VIEWER_SLICES:
+                        errors.append(
+                            f"Global shared utils must not import viewer client: {rel_posix} imports {resolved}"
+                        )
+
+        if rel_posix == "store/appStore.ts":
+            for match in IMPORT_RE.finditer(content):
+                resolved = resolve_relative_ts_import(file, match.group(1), src_dir)
+                if resolved and resolved.startswith("types/") and Path(resolved).stem in VIEWER_SLICES:
+                    errors.append(
+                        f"Global store must stay format-agnostic: {rel_posix} imports {resolved}"
+                    )
     return errors
 
 

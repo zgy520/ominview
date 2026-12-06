@@ -28,7 +28,8 @@
     "reveal_in_folder": "Ouvrir le dossier contenant",
     "window_minimize": "Réduire",
     "window_maximize": "Agrandir / Restaurer",
-    "window_close": "Fermer"
+    "window_close": "Fermer",
+    "zen_exit": "Quitter Zen (F11 / Échap)"
   },
   "toolbar": {
     "open_file": "Ouvrir un fichier",

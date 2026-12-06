@@ -1,0 +1,1824 @@
+use omniview_core::{
+    AnchorCoordinate, AppError, EngineEvent, EventSink, FormFactor, PlatformHost, PlatformKind,
+    PluginPolicy, ResourceUri, VfsProvider,
+};
+use omniview_engine::OmniViewEngine;
+use omniview_plugin_host::{PluginManager, PDFIUM_PLUGIN_ID};
+use omniview_vfs::uri_from_local_path;
+use omniview_viewer_epub::{EpubBookInfo, EpubChapterContent, EpubResolvedLocation};
+use omniview_viewer_image::{ImageAssetKind, ImageDocumentInfo, ImageSiblingItem};
+use omniview_viewer_office::{OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse};
+use omniview_viewer_pdf::{
+    PdfContentBox, PdfDocumentInfo, PdfPageLink, PdfRenderRequest, PdfSearchResponse, PdfTextSpan,
+    RenderPriority,
+};
+use omniview_viewer_text::{TextDocumentInfo, TextViewportResponse};
+use omniview_wiring::create_desktop_engine;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use uuid::Uuid;
+
+fn new_engine(
+    host: Arc<dyn PlatformHost>,
+    sink: Arc<dyn EventSink>,
+) -> Result<OmniViewEngine, AppError> {
+    create_desktop_engine(host, sink)
+}
+
+trait TestEngineExt {
+    fn text_get_info(&self, doc_id: u64) -> Result<TextDocumentInfo, AppError>;
+    fn text_read_viewport(
+        &self,
+        doc_id: u64,
+        start_line: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<TextViewportResponse, AppError>;
+    fn text_render_markdown(&self, doc_id: u64) -> Result<String, AppError>;
+    fn text_read_markdown_image(
+        &self,
+        doc_id: u64,
+        rel_path: &str,
+    ) -> Result<(Vec<u8>, &'static str), AppError>;
+    fn image_get_info(&self, doc_id: u64) -> Result<ImageDocumentInfo, AppError>;
+    fn image_list_siblings(&self, doc_id: u64) -> Result<Vec<ImageSiblingItem>, AppError>;
+    fn image_read_asset(
+        &self,
+        doc_id: u64,
+        kind: ImageAssetKind,
+    ) -> Result<(Vec<u8>, &'static str), AppError>;
+    fn epub_get_book_info(&self, doc_id: u64) -> Result<EpubBookInfo, AppError>;
+    fn epub_read_chapter(
+        &self,
+        doc_id: u64,
+        spine_index: usize,
+    ) -> Result<EpubChapterContent, AppError>;
+    fn epub_resolve_cfi(&self, doc_id: u64, cfi: &str) -> Result<EpubResolvedLocation, AppError>;
+    fn epub_read_resource(
+        &self,
+        doc_id: u64,
+        internal_path: &str,
+    ) -> Result<(Vec<u8>, &'static str), AppError>;
+    fn office_get_info(&self, doc_id: u64) -> Result<OfficeDocumentInfo, AppError>;
+    fn office_sheet_range(
+        &self,
+        doc_id: u64,
+        sheet_index: usize,
+        row_start: usize,
+        row_count: usize,
+        col_start: usize,
+        col_count: usize,
+    ) -> Result<SheetRangeResponse, AppError>;
+    fn office_get_slide(&self, doc_id: u64, slide_index: u32)
+        -> Result<PptxSlideContent, AppError>;
+    fn office_read_media(
+        &self,
+        doc_id: u64,
+        media_id: &str,
+    ) -> Result<(Vec<u8>, &'static str), AppError>;
+    fn pdf_get_info(&self, doc_id: u64) -> Result<PdfDocumentInfo, AppError>;
+    fn pdf_unlock(&self, doc_id: u64, password: &str) -> Result<PdfDocumentInfo, AppError>;
+    fn pdf_render_page(
+        &self,
+        doc_id: u64,
+        page_index: u32,
+        scale: f32,
+        request_id: u64,
+    ) -> Result<(Vec<u8>, &'static str), AppError>;
+    fn pdf_render_page_with_options(
+        &self,
+        doc_id: u64,
+        req: PdfRenderRequest,
+        request_id: u64,
+    ) -> Result<(Vec<u8>, &'static str), AppError>;
+    fn pdf_get_page_text(&self, doc_id: u64, page_index: u32)
+        -> Result<Vec<PdfTextSpan>, AppError>;
+    fn pdf_get_page_content_box(
+        &self,
+        doc_id: u64,
+        page_index: u32,
+    ) -> Result<PdfContentBox, AppError>;
+    fn pdf_get_page_links(
+        &self,
+        doc_id: u64,
+        page_index: u32,
+    ) -> Result<Vec<PdfPageLink>, AppError>;
+    fn pdf_search(
+        &self,
+        doc_id: u64,
+        query: String,
+        case_sensitive: bool,
+        request_id: u64,
+    ) -> Result<(), AppError>;
+    fn pdf_search_detailed(
+        &self,
+        doc_id: u64,
+        query: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        request_id: u64,
+    ) -> Result<PdfSearchResponse, AppError>;
+}
+
+fn decode<T: serde::de::DeserializeOwned>(val: serde_json::Value) -> Result<T, AppError> {
+    serde_json::from_value(val).map_err(|e| AppError::internal(format!("decode: {e}")))
+}
+
+impl TestEngineExt for OmniViewEngine {
+    fn text_get_info(&self, doc_id: u64) -> Result<TextDocumentInfo, AppError> {
+        decode(self.doc_invoke(doc_id, "text.get_info", serde_json::Value::Null, 0)?)
+    }
+    fn text_read_viewport(
+        &self,
+        doc_id: u64,
+        start_line: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<TextViewportResponse, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "text.read_viewport",
+            serde_json::json!({
+                "start_line": start_line,
+                "line_count": line_count,
+                "col_start": col_start,
+                "max_cols": max_cols,
+            }),
+            0,
+        )?)
+    }
+    fn text_render_markdown(&self, doc_id: u64) -> Result<String, AppError> {
+        decode(self.doc_invoke(doc_id, "text.render_markdown", serde_json::Value::Null, 0)?)
+    }
+    fn text_read_markdown_image(
+        &self,
+        doc_id: u64,
+        rel_path: &str,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let asset = self.read_doc_asset(doc_id, &format!("md-img/{rel_path}"), None, 0)?;
+        Ok((asset.bytes.to_vec(), asset.mime))
+    }
+    fn image_get_info(&self, doc_id: u64) -> Result<ImageDocumentInfo, AppError> {
+        decode(self.doc_invoke(doc_id, "image.get_info", serde_json::Value::Null, 0)?)
+    }
+    fn image_list_siblings(&self, doc_id: u64) -> Result<Vec<ImageSiblingItem>, AppError> {
+        decode(self.doc_invoke(doc_id, "image.list_siblings", serde_json::Value::Null, 0)?)
+    }
+    fn image_read_asset(
+        &self,
+        doc_id: u64,
+        kind: ImageAssetKind,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let sub = match kind {
+            ImageAssetKind::Raw => "raw".to_string(),
+            ImageAssetKind::Preview => "preview".to_string(),
+            ImageAssetKind::Tile { z, x, y } => format!("tile/{z}/{x}/{y}"),
+        };
+        let asset = self.read_doc_asset(doc_id, &sub, None, 0)?;
+        Ok((asset.bytes.to_vec(), asset.mime))
+    }
+    fn epub_get_book_info(&self, doc_id: u64) -> Result<EpubBookInfo, AppError> {
+        decode(self.doc_invoke(doc_id, "epub.get_book_info", serde_json::Value::Null, 0)?)
+    }
+    fn epub_read_chapter(
+        &self,
+        doc_id: u64,
+        spine_index: usize,
+    ) -> Result<EpubChapterContent, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "epub.read_chapter",
+            serde_json::json!({ "spine_index": spine_index }),
+            0,
+        )?)
+    }
+    fn epub_resolve_cfi(&self, doc_id: u64, cfi: &str) -> Result<EpubResolvedLocation, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "epub.resolve_cfi",
+            serde_json::json!({ "cfi": cfi }),
+            0,
+        )?)
+    }
+    fn epub_read_resource(
+        &self,
+        doc_id: u64,
+        internal_path: &str,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let asset = self.read_doc_asset(doc_id, internal_path, None, 0)?;
+        Ok((asset.bytes.to_vec(), asset.mime))
+    }
+    fn office_get_info(&self, doc_id: u64) -> Result<OfficeDocumentInfo, AppError> {
+        decode(self.doc_invoke(doc_id, "office.get_info", serde_json::Value::Null, 0)?)
+    }
+    fn office_sheet_range(
+        &self,
+        doc_id: u64,
+        sheet_index: usize,
+        row_start: usize,
+        row_count: usize,
+        col_start: usize,
+        col_count: usize,
+    ) -> Result<SheetRangeResponse, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "office.sheet_range",
+            serde_json::json!({
+                "sheet_index": sheet_index,
+                "row_start": row_start,
+                "row_count": row_count,
+                "col_start": col_start,
+                "col_count": col_count,
+            }),
+            0,
+        )?)
+    }
+    fn office_get_slide(
+        &self,
+        doc_id: u64,
+        slide_index: u32,
+    ) -> Result<PptxSlideContent, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "office.get_slide",
+            serde_json::json!({ "slide_index": slide_index }),
+            0,
+        )?)
+    }
+    fn office_read_media(
+        &self,
+        doc_id: u64,
+        media_id: &str,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let asset = self.read_doc_asset(doc_id, &format!("media/{media_id}"), None, 0)?;
+        Ok((asset.bytes.to_vec(), asset.mime))
+    }
+    fn pdf_get_info(&self, doc_id: u64) -> Result<PdfDocumentInfo, AppError> {
+        decode(self.doc_invoke(doc_id, "pdf.get_info", serde_json::Value::Null, 0)?)
+    }
+    fn pdf_unlock(&self, doc_id: u64, password: &str) -> Result<PdfDocumentInfo, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "pdf.unlock",
+            serde_json::json!({ "password": password }),
+            0,
+        )?)
+    }
+    fn pdf_render_page(
+        &self,
+        doc_id: u64,
+        page_index: u32,
+        scale: f32,
+        request_id: u64,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let asset = self.read_doc_asset(
+            doc_id,
+            &format!("page/{page_index}"),
+            Some(&format!("scale={scale}")),
+            request_id,
+        )?;
+        Ok((asset.bytes.to_vec(), asset.mime))
+    }
+    fn pdf_render_page_with_options(
+        &self,
+        doc_id: u64,
+        req: PdfRenderRequest,
+        request_id: u64,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let mut q = format!("scale={}&rot={}", req.scale, req.rotation_deg);
+        if let Some(c) = req.crop {
+            q.push_str(&format!("&cx={}&cy={}&cw={}&ch={}", c.x, c.y, c.w, c.h));
+        }
+        let pri = match req.priority {
+            RenderPriority::High => "high",
+            RenderPriority::Normal => "normal",
+            RenderPriority::Low => "low",
+        };
+        q.push_str(&format!("&pri={pri}"));
+        let asset = self.read_doc_asset(
+            doc_id,
+            &format!("page/{}", req.page_index),
+            Some(&q),
+            request_id,
+        )?;
+        Ok((asset.bytes.to_vec(), asset.mime))
+    }
+    fn pdf_get_page_text(
+        &self,
+        doc_id: u64,
+        page_index: u32,
+    ) -> Result<Vec<PdfTextSpan>, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "pdf.get_page_text",
+            serde_json::json!({ "page_index": page_index }),
+            0,
+        )?)
+    }
+    fn pdf_get_page_content_box(
+        &self,
+        doc_id: u64,
+        page_index: u32,
+    ) -> Result<PdfContentBox, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "pdf.get_page_content_box",
+            serde_json::json!({ "page_index": page_index }),
+            0,
+        )?)
+    }
+    fn pdf_get_page_links(
+        &self,
+        doc_id: u64,
+        page_index: u32,
+    ) -> Result<Vec<PdfPageLink>, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "pdf.get_page_links",
+            serde_json::json!({ "page_index": page_index }),
+            0,
+        )?)
+    }
+    fn pdf_search(
+        &self,
+        doc_id: u64,
+        query: String,
+        case_sensitive: bool,
+        request_id: u64,
+    ) -> Result<(), AppError> {
+        let _ = self.doc_invoke(
+            doc_id,
+            "pdf.search",
+            serde_json::json!({ "query": query, "case_sensitive": case_sensitive }),
+            request_id,
+        )?;
+        Ok(())
+    }
+    fn pdf_search_detailed(
+        &self,
+        doc_id: u64,
+        query: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        request_id: u64,
+    ) -> Result<PdfSearchResponse, AppError> {
+        decode(self.doc_invoke(
+            doc_id,
+            "pdf.search_detailed",
+            serde_json::json!({
+                "query": query,
+                "case_sensitive": case_sensitive,
+                "whole_word": whole_word,
+            }),
+            request_id,
+        )?)
+    }
+}
+
+struct TestHost {
+    root: PathBuf,
+}
+
+impl PlatformHost for TestHost {
+    fn platform_kind(&self) -> PlatformKind {
+        PlatformKind::Windows
+    }
+    fn form_factor(&self) -> FormFactor {
+        FormFactor::Desktop
+    }
+    fn plugin_policy(&self) -> PluginPolicy {
+        PluginPolicy::DynamicDownload
+    }
+    fn device_id(&self) -> &str {
+        "test-win-device"
+    }
+    fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("data"))
+    }
+    fn cache_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("cache"))
+    }
+    fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("plugins"))
+    }
+    fn log_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("logs"))
+    }
+    fn system_locale(&self) -> Option<String> {
+        Some("en".into())
+    }
+    fn secure_store_get(&self, _key: &str) -> Result<Option<String>, AppError> {
+        Ok(None)
+    }
+    fn secure_store_set(&self, _key: &str, _value: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
+        Vec::new()
+    }
+}
+
+struct CaptureSink {
+    events: Mutex<Vec<EngineEvent>>,
+}
+
+impl EventSink for CaptureSink {
+    fn emit(&self, event: EngineEvent) {
+        self.events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(event);
+    }
+}
+
+#[test]
+fn opens_restores_anchor_emits_hash_and_sanitizes_logs() {
+    let root = std::env::temp_dir().join(format!("omniview_engine_test_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let secret_sample = root.join("TOP_SECRET_USER_PATH_MARKER.txt");
+    fs::write(&secret_sample, b"line 1\nline 2\nline 3\n").expect("write test doc");
+
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+
+    let engine = new_engine(host.clone(), sink.clone()).expect("init engine");
+    let uri = uri_from_local_path(&secret_sample).expect("file uri");
+
+    let resp1 = engine.doc_open(uri.as_str()).expect("open doc 1");
+    assert_eq!(resp1.viewer_kind, "text");
+    assert!(resp1.last_anchor.is_none());
+
+    let saved_anchor = AnchorCoordinate::TextByteRange {
+        start_byte: 7,
+        end_byte: 13,
+        line_hint: Some(2),
+    };
+    engine
+        .doc_save_reading_state(resp1.doc_id, Some(saved_anchor.clone()), 1.0, None)
+        .expect("save anchor");
+
+    // Wait briefly for background BLAKE3 event
+    for _ in 0..30 {
+        let count = sink.events.lock().unwrap_or_else(|p| p.into_inner()).len();
+        if count > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let events = sink.events.lock().unwrap_or_else(|p| p.into_inner());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::HashComputed { .. })),
+        "expected HashComputed event"
+    );
+    drop(events);
+    engine.doc_close(resp1.doc_id).expect("close doc");
+    drop(engine);
+
+    // Simulated restart: reopen engine and verify anchor & canonical_key restored
+    let engine2 = new_engine(host, sink).expect("reinit engine");
+    let resp2 = engine2.doc_open(uri.as_str()).expect("reopen doc");
+    assert_eq!(resp2.last_anchor, Some(saved_anchor));
+    assert!(resp2.canonical_key.is_some());
+
+    // Trigger invalid URI error and verify sanitized logs contain zero raw paths
+    let _ = engine2.doc_open("C:\\SENSITIVE_LOCAL_PATH\\leak.txt");
+    let log_content = fs::read_to_string(root.join("logs").join("omniview.log")).expect("read log");
+    assert!(
+        !log_content.contains("TOP_SECRET_USER_PATH_MARKER"),
+        "log leaked filename!"
+    );
+    assert!(
+        !log_content.contains("SENSITIVE_LOCAL_PATH"),
+        "log leaked invalid path!"
+    );
+
+    drop(engine2);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fast_fingerprint_and_open_meets_200ms_budget_on_100mb_if_generated() {
+    let generated = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated")
+        .join("large_100mb.txt");
+    if !generated.exists() {
+        // Also test on an inline 8MB temp file so test always exercises multi-MB chunking.
+        let root = std::env::temp_dir().join(format!("omniview_bench_8mb_{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).expect("create root");
+        let big = root.join("sample_8mb.txt");
+        fs::write(&big, vec![b'a'; 8 * 1024 * 1024]).expect("write 8mb");
+        let host = Arc::new(TestHost { root: root.clone() });
+        let sink = Arc::new(CaptureSink {
+            events: Mutex::new(Vec::new()),
+        });
+        let engine = new_engine(host, sink).expect("engine");
+        let uri = uri_from_local_path(&big).expect("uri");
+        let resp = engine.doc_open(uri.as_str()).expect("open 8mb");
+        assert!(resp.open_ms < 200, "open_ms={}ms", resp.open_ms);
+        engine.doc_close(resp.doc_id).expect("close");
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_bench_100mb_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+    let uri = uri_from_local_path(&generated).expect("100mb uri");
+    let resp = engine.doc_open(uri.as_str()).expect("open 100mb");
+    assert!(
+        resp.open_ms < 200,
+        "100MB doc_open took {}ms (budget < 200ms)",
+        resp.open_ms
+    );
+    let first_vp = engine
+        .text_read_viewport(resp.doc_id, 0, 10, 0, 120)
+        .expect("read first screen");
+    assert_eq!(first_vp.lines.len(), 10);
+    assert!(first_vp.lines[0].text.contains("omniview::bench"));
+
+    // Wait for background sparse line indexing completion
+    for _ in 0..80 {
+        if engine
+            .text_get_info(resp.doc_id)
+            .expect("info")
+            .indexing_complete
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let info = engine.text_get_info(resp.doc_id).expect("final info");
+    assert!(info.indexing_complete);
+    assert!(
+        info.total_lines > 500_000,
+        "total_lines={}",
+        info.total_lines
+    );
+
+    let mid_vp = engine
+        .text_read_viewport(resp.doc_id, 500_000, 5, 0, 120)
+        .expect("read line 500k");
+    assert_eq!(mid_vp.lines.len(), 5);
+    assert!(mid_vp.lines[0].text.contains("omniview::bench"));
+
+    engine.doc_close(resp.doc_id).expect("close");
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn reads_python_generated_multi_encoding_and_long_json_samples() {
+    let gen_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated");
+    if !gen_dir.exists() {
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_qa_suite_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+
+    let cases = [
+        ("gb18030_zh.txt", "GB18030", "简体中文"),
+        ("shift_jis_ja.txt", "Shift_JIS", "日本語"),
+        ("euc_kr_ko.txt", "EUC-KR", "한국어"),
+        ("utf16le_mixed.txt", "UTF-16LE", "UTF-16LE"),
+        ("table_1k.csv", "UTF-8", "locale"),
+    ];
+
+    for (fname, expected_enc, expected_substr) in cases {
+        let file_path = gen_dir.join(fname);
+        if !file_path.exists() {
+            continue;
+        }
+        let uri = uri_from_local_path(&file_path).expect("uri");
+        let doc = engine.doc_open(uri.as_str()).expect("open");
+        let info = engine.text_get_info(doc.doc_id).expect("info");
+        assert_eq!(info.encoding, expected_enc, "file: {fname}");
+        let vp = engine
+            .text_read_viewport(doc.doc_id, 0, 5, 0, 200)
+            .expect("viewport");
+        assert!(
+            vp.lines[0].text.contains(expected_substr),
+            "file {fname} line0={}",
+            vp.lines[0].text
+        );
+        engine.doc_close(doc.doc_id).expect("close");
+    }
+
+    let json_10mb = gen_dir.join("minified_10mb.json");
+    if json_10mb.exists() {
+        let uri = uri_from_local_path(&json_10mb).expect("json uri");
+        let doc = engine.doc_open(uri.as_str()).expect("open 10mb json");
+        let vp = engine
+            .text_read_viewport(doc.doc_id, 0, 5, 0, 120)
+            .expect("read json viewport");
+        assert_eq!(vp.lines.len(), 1);
+        assert!(vp.lines[0].truncated);
+        assert_eq!(vp.lines[0].text.chars().count(), 120);
+        engine.doc_close(doc.doc_id).expect("close");
+    }
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn opens_python_generated_images_exif_svg_tiff_tiles_and_siblings() {
+    let img_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated")
+        .join("images");
+    if !img_dir.exists() {
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_img_suite_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+
+    // 1. Standard PNG + sibling listing (corrupted.png and generated fixtures share folder)
+    let png_uri = uri_from_local_path(&img_dir.join("sample.png")).expect("png uri");
+    let png_doc = engine.doc_open(png_uri.as_str()).expect("open sample.png");
+    assert_eq!(png_doc.viewer_kind, "image");
+    let png_info = engine.image_get_info(png_doc.doc_id).expect("png info");
+    assert_eq!((png_info.width, png_info.height), (256, 256));
+    let siblings = engine
+        .image_list_siblings(png_doc.doc_id)
+        .expect("list siblings");
+    assert!(siblings.len() >= 9);
+    engine.doc_close(png_doc.doc_id).expect("close png");
+
+    // 2. JPEG with EXIF Orientation=6 (16x8 raw becomes 8x16 display) + camera tags
+    let jpg_uri = uri_from_local_path(&img_dir.join("sample_exif_rot6.jpg")).expect("jpg uri");
+    let jpg_doc = engine.doc_open(jpg_uri.as_str()).expect("open exif jpg");
+    let jpg_info = engine.image_get_info(jpg_doc.doc_id).expect("jpg info");
+    assert_eq!(jpg_info.exif.orientation, 6);
+    assert_eq!((jpg_info.width, jpg_info.height), (8, 16));
+    assert_eq!(jpg_info.exif.camera_make.as_deref(), Some("OmniCam"));
+    engine.doc_close(jpg_doc.doc_id).expect("close jpg");
+
+    // 3. Animated GIF
+    let gif_uri = uri_from_local_path(&img_dir.join("sample_anim.gif")).expect("gif uri");
+    let gif_doc = engine.doc_open(gif_uri.as_str()).expect("open gif");
+    let gif_info = engine.image_get_info(gif_doc.doc_id).expect("gif info");
+    assert!(gif_info.is_animated);
+    engine.doc_close(gif_doc.doc_id).expect("close gif");
+
+    // 4. WebP, BMP, ICO, TIFF
+    for name in ["sample.webp", "sample.bmp", "sample.ico", "sample.tiff"] {
+        let u = uri_from_local_path(&img_dir.join(name)).expect("uri");
+        let d = engine.doc_open(u.as_str()).expect(name);
+        let (raw, mime) = engine
+            .image_read_asset(d.doc_id, ImageAssetKind::Raw)
+            .expect("asset");
+        assert!(!raw.is_empty(), "{name} empty");
+        if name == "sample.tiff" {
+            assert_eq!(mime, "image/png");
+        }
+        engine.doc_close(d.doc_id).expect("close");
+    }
+
+    // 5. Malicious SVG sanitization
+    let svg_uri = uri_from_local_path(&img_dir.join("malicious.svg")).expect("svg uri");
+    let svg_doc = engine
+        .doc_open(svg_uri.as_str())
+        .expect("open malicious.svg");
+    let (clean_svg, svg_mime) = engine
+        .image_read_asset(svg_doc.doc_id, ImageAssetKind::Raw)
+        .expect("svg raw");
+    assert_eq!(svg_mime, "image/svg+xml");
+    let svg_str = String::from_utf8(clean_svg)
+        .expect("utf8")
+        .to_ascii_lowercase();
+    assert!(!svg_str.contains("<script"));
+    assert!(!svg_str.contains("foreignobject"));
+    assert!(!svg_str.contains("onload"));
+    assert!(!svg_str.contains("javascript:"));
+    engine.doc_close(svg_doc.doc_id).expect("close svg");
+
+    // 6. Corrupted PNG error mapping (and ensure failed opens do not pollute Recent Files)
+    let bad_uri = uri_from_local_path(&img_dir.join("corrupted.png")).expect("bad uri");
+    let err = engine
+        .doc_open(bad_uri.as_str())
+        .expect_err("corrupted png must fail");
+    assert_eq!(err.code, omniview_core::ErrorCode::CorruptedDocument);
+    let recent = engine.doc_list_recent(20).expect("list recent");
+    assert!(
+        !recent.iter().any(|r| r.display_name == "corrupted.png"),
+        "corrupted file must not enter Recent Files"
+    );
+
+    // 7. Huge 8000x8000 PNG tile pyramid
+    let huge_path = img_dir.join("huge_8000x8000.png");
+    if huge_path.exists() {
+        let huge_uri = uri_from_local_path(&huge_path).expect("huge uri");
+        let huge_doc = engine.doc_open(huge_uri.as_str()).expect("open 8000x8000");
+        assert!(huge_doc.open_ms < 200, "open_ms={}", huge_doc.open_ms);
+        let huge_info = engine.image_get_info(huge_doc.doc_id).expect("huge info");
+        assert!(huge_info.is_tiled);
+        assert_eq!((huge_info.width, huge_info.height), (8000, 8000));
+        let (preview, _) = engine
+            .image_read_asset(huge_doc.doc_id, ImageAssetKind::Preview)
+            .expect("preview");
+        assert!(preview.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let (tile, _) = engine
+            .image_read_asset(huge_doc.doc_id, ImageAssetKind::Tile { z: 0, x: 0, y: 0 })
+            .expect("tile 0,0");
+        assert!(tile.starts_with(b"\x89PNG\r\n\x1a\n"));
+        engine.doc_close(huge_doc.doc_id).expect("close huge");
+    }
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() {
+    let epub_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated")
+        .join("epubs");
+    if !epub_dir.exists() {
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_epub_suite_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host.clone(), sink.clone()).expect("engine");
+
+    // 1. Standard multi-chapter EPUB + TOC + embedded PNG + CFI persistence across restart
+    let std_uri =
+        uri_from_local_path(&epub_dir.join("standard_multichapter.epub")).expect("std uri");
+    let std_doc = engine.doc_open(std_uri.as_str()).expect("open std epub");
+    assert_eq!(std_doc.viewer_kind, "epub");
+    assert!(std_doc.capabilities.outline);
+    let book = engine
+        .epub_get_book_info(std_doc.doc_id)
+        .expect("book info");
+    assert_eq!(book.title, "OmniView Engineering Handbook");
+    assert_eq!(book.spine_count, 4);
+    assert!(book.toc.len() >= 4);
+
+    let ch1 = engine
+        .epub_read_chapter(std_doc.doc_id, 0)
+        .expect("read ch1");
+    assert!(ch1
+        .html
+        .contains("omniview-epub://res/OEBPS/images/cover.png"));
+    assert!(ch1
+        .html
+        .contains("#ov-epub-link:OEBPS/text/ch2.xhtml#sec-latency"));
+    let (cover_png, mime) = engine
+        .epub_read_resource(std_doc.doc_id, "OEBPS/images/cover.png")
+        .expect("cover png");
+    assert_eq!(mime, "image/png");
+    assert!(cover_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let cfi = AnchorCoordinate::EpubCfi {
+        spine_index: 2,
+        cfi: "epubcfi(/6/6!/4/2)".to_string(),
+    };
+    engine
+        .doc_save_reading_state(std_doc.doc_id, Some(cfi.clone()), 1.0, None)
+        .expect("save cfi");
+    let loc = engine
+        .epub_resolve_cfi(std_doc.doc_id, "epubcfi(/6/6!/4/2)")
+        .expect("resolve cfi");
+    assert_eq!((loc.spine_index, loc.block_index), (2, 2));
+    engine.doc_close(std_doc.doc_id).expect("close std");
+
+    // 2. Malicious XSS & zip-slip EPUB
+    let xss_uri = uri_from_local_path(&epub_dir.join("malicious_xss.epub")).expect("xss uri");
+    let xss_doc = engine.doc_open(xss_uri.as_str()).expect("open xss epub");
+    let xss_ch = engine
+        .epub_read_chapter(xss_doc.doc_id, 0)
+        .expect("read xss ch1");
+    let lower = xss_ch.html.to_ascii_lowercase();
+    assert!(!lower.contains("<script"));
+    assert!(!lower.contains("onerror"));
+    assert!(!lower.contains("<iframe"));
+    assert!(!lower.contains("javascript:"));
+    assert!(!lower.contains("tracker.example"));
+    assert!(!lower.contains("etc/passwd"));
+    assert!(xss_ch
+        .html
+        .contains("Normal sanitized paragraph content must still appear cleanly."));
+    assert!(engine
+        .epub_read_resource(xss_doc.doc_id, "../../etc/passwd")
+        .is_err());
+    engine.doc_close(xss_doc.doc_id).expect("close xss");
+
+    // 3. Vertical RTL CJK Ruby EPUB
+    let vert_uri = uri_from_local_path(&epub_dir.join("vertical_ruby_cjk.epub")).expect("vert uri");
+    let vert_doc = engine.doc_open(vert_uri.as_str()).expect("open vert epub");
+    let vert_info = engine
+        .epub_get_book_info(vert_doc.doc_id)
+        .expect("vert info");
+    assert_eq!(vert_info.page_progression, "rtl");
+    let vert_ch = engine
+        .epub_read_chapter(vert_doc.doc_id, 0)
+        .expect("read vert ch1");
+    assert!(vert_ch.html.contains("<ruby>"));
+    assert!(vert_ch.html.contains("<rt>"));
+    engine.doc_close(vert_doc.doc_id).expect("close vert");
+
+    // 4. Corrupted EPUB error & Recent Files isolation
+    let bad_uri = uri_from_local_path(&epub_dir.join("corrupted.epub")).expect("bad uri");
+    let err = engine
+        .doc_open(bad_uri.as_str())
+        .expect_err("corrupted epub must fail");
+    assert_eq!(err.code, omniview_core::ErrorCode::CorruptedDocument);
+    let recent = engine.doc_list_recent(20).expect("recent");
+    assert!(!recent.iter().any(|r| r.display_name == "corrupted.epub"));
+
+    // 5. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
+    drop(engine);
+    let engine2 = new_engine(host, sink).expect("reinit");
+    let reopened = engine2.doc_open(std_uri.as_str()).expect("reopen std");
+    assert_eq!(reopened.last_anchor, Some(cfi));
+    engine2.doc_close(reopened.doc_id).expect("close reopened");
+
+    drop(engine2);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn validates_pdf_plugin_lifecycle_rejects_corrupted_pdfs_and_persists_anchor() {
+    let pdf_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated")
+        .join("pdfs");
+    if !pdf_dir.exists() {
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_pdf_suite_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host.clone(), sink.clone()).expect("engine");
+
+    assert!(!engine.plugin_status(PDFIUM_PLUGIN_ID).installed);
+
+    // Corrupted PDFs fail cleanly before entering Recent Files
+    for bad_name in ["corrupted_header.pdf", "corrupted_xref.pdf"] {
+        let bad_uri = uri_from_local_path(&pdf_dir.join(bad_name)).expect("bad pdf uri");
+        let err = engine
+            .doc_open(bad_uri.as_str())
+            .expect_err("corrupted pdf must fail");
+        assert_eq!(err.code, omniview_core::ErrorCode::CorruptedDocument);
+    }
+    let recent = engine.doc_list_recent(20).expect("list recent");
+    assert!(!recent.iter().any(|r| r.display_name.contains("corrupted")));
+
+    // Valid 5p & 500p PDFs open safely in PendingPlugin mode without crashing when PDFium is absent
+    let std_uri = uri_from_local_path(&pdf_dir.join("standard_5p.pdf")).expect("5p uri");
+    let doc_5p = engine.doc_open(std_uri.as_str()).expect("open 5p pdf");
+    assert_eq!(doc_5p.viewer_kind, "pdf");
+    assert!(doc_5p.capabilities.outline);
+    assert!(doc_5p.capabilities.search);
+    let info_5p = engine.pdf_get_info(doc_5p.doc_id).expect("5p info");
+    assert!(!info_5p.plugin_installed);
+
+    let anchor = AnchorCoordinate::PdfPageRect {
+        page_index: 3,
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
+    engine
+        .doc_save_reading_state(doc_5p.doc_id, Some(anchor.clone()), 1.25, None)
+        .expect("save pdf anchor");
+    engine.doc_close(doc_5p.doc_id).expect("close 5p");
+
+    let large_path = pdf_dir.join("large_500p.pdf");
+    if large_path.exists() {
+        let lg_uri = uri_from_local_path(&large_path).expect("500p uri");
+        let doc_lg = engine.doc_open(lg_uri.as_str()).expect("open 500p pdf");
+        assert!(doc_lg.open_ms < 200, "open_ms={}", doc_lg.open_ms);
+        engine.doc_close(doc_lg.doc_id).expect("close 500p");
+    }
+
+    // Reopen on fresh engine instance verifies PdfPageRect restoration
+    drop(engine);
+    let engine2 = new_engine(host, sink).expect("reinit");
+    let reopened = engine2.doc_open(std_uri.as_str()).expect("reopen 5p");
+    assert_eq!(reopened.last_anchor, Some(anchor));
+    engine2.doc_close(reopened.doc_id).expect("close reopened");
+
+    drop(engine2);
+    let _ = fs::remove_dir_all(&root);
+}
+
+struct BundledTestHost {
+    root: PathBuf,
+    bundled_dir: PathBuf,
+}
+
+impl PlatformHost for BundledTestHost {
+    fn platform_kind(&self) -> PlatformKind {
+        PlatformKind::Windows
+    }
+    fn form_factor(&self) -> FormFactor {
+        FormFactor::Desktop
+    }
+    fn plugin_policy(&self) -> PluginPolicy {
+        PluginPolicy::DynamicDownload
+    }
+    fn device_id(&self) -> &str {
+        "test-win-bundled-device"
+    }
+    fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("data"))
+    }
+    fn cache_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("cache"))
+    }
+    fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("plugins"))
+    }
+    fn log_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("logs"))
+    }
+    fn system_locale(&self) -> Option<String> {
+        Some("en".into())
+    }
+    fn secure_store_get(&self, _key: &str) -> Result<Option<String>, AppError> {
+        Ok(None)
+    }
+    fn secure_store_set(&self, _key: &str, _value: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
+        Vec::new()
+    }
+    fn bundled_resource_dir_uri(&self) -> Result<Option<ResourceUri>, AppError> {
+        Ok(Some(uri_from_local_path(&self.bundled_dir)?))
+    }
+}
+
+#[test]
+fn renders_real_pdf_pages_extracts_text_and_searches_when_bundled_pdfium_present() {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf();
+    let res_dir = workspace_root
+        .join("apps")
+        .join("desktop")
+        .join("src-tauri")
+        .join("resources");
+    let pdf_dir = workspace_root.join("tests").join(".generated").join("pdfs");
+    if !res_dir
+        .join(PluginManager::pdfium_entry_filename())
+        .is_file()
+        || !pdf_dir.join("standard_5p.pdf").is_file()
+    {
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_real_pdfium_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(BundledTestHost {
+        root: root.clone(),
+        bundled_dir: res_dir,
+    });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink.clone()).expect("engine");
+
+    let status = engine.plugin_status(PDFIUM_PLUGIN_ID);
+    assert!(status.installed, "bundled pdfium must be discovered");
+    assert!(status.entry_ready);
+
+    let std_uri = uri_from_local_path(&pdf_dir.join("standard_5p.pdf")).expect("5p uri");
+    let doc_5p = engine.doc_open(std_uri.as_str()).expect("open standard_5p");
+    let info_5p = engine.pdf_get_info(doc_5p.doc_id).expect("pdf info");
+    assert!(info_5p.plugin_installed);
+    assert_eq!(info_5p.page_count, 5);
+    assert_eq!(info_5p.outline.len(), 5);
+
+    let (png, mime) = engine
+        .pdf_render_page(doc_5p.doc_id, 0, 1.0, 0)
+        .expect("render page 0");
+    assert_eq!(mime, "image/png");
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(png.len() > 1000);
+
+    let spans = engine
+        .pdf_get_page_text(doc_5p.doc_id, 0)
+        .expect("extract page 0 text");
+    let joined: String = spans.iter().map(|s| s.text.as_str()).collect();
+    assert!(
+        joined.contains("OmniViewSearchToken"),
+        "unexpected page text: {joined}"
+    );
+
+    engine
+        .pdf_search(doc_5p.doc_id, "OmniViewSearchToken".into(), false, 9901)
+        .expect("start pdf search");
+    let mut hit_count = 0usize;
+    for _ in 0..60 {
+        let guard = sink.events.lock().unwrap_or_else(|p| p.into_inner());
+        hit_count = guard
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::SearchHitBatch {
+                    request_id: 9901,
+                    anchors,
+                    ..
+                } => Some(anchors.len()),
+                _ => None,
+            })
+            .sum();
+        drop(guard);
+        if hit_count >= 5 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        hit_count >= 5,
+        "expected hits across 5 pages, got {hit_count}"
+    );
+    // Verify PDF-P0: 90-degree rotation swaps PNG dimensions (portrait 612x792 -> landscape)
+    let (rot_png, _) = engine
+        .pdf_render_page_with_options(
+            doc_5p.doc_id,
+            PdfRenderRequest {
+                page_index: 0,
+                scale: 1.0,
+                rotation_deg: 90,
+                crop: None,
+                priority: RenderPriority::High,
+            },
+            0,
+        )
+        .expect("render rotated page 0");
+    assert!(rot_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let rot_w = u32::from_be_bytes([rot_png[16], rot_png[17], rot_png[18], rot_png[19]]);
+    let rot_h = u32::from_be_bytes([rot_png[20], rot_png[21], rot_png[22], rot_png[23]]);
+    assert!(
+        rot_w > rot_h,
+        "90-deg rotated portrait page must have width > height, got {rot_w}x{rot_h}"
+    );
+
+    // Verify PDF-P0 Scheme A: high-zoom cropped viewport tile (5.0x scale, 50%x50% region)
+    let (crop_png, _) = engine
+        .pdf_render_page_with_options(
+            doc_5p.doc_id,
+            PdfRenderRequest {
+                page_index: 0,
+                scale: 5.0,
+                rotation_deg: 0,
+                crop: Some(omniview_viewer_pdf::PdfRenderCrop {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.5,
+                    h: 0.5,
+                }),
+                priority: RenderPriority::High,
+            },
+            0,
+        )
+        .expect("render Scheme A cropped tile");
+    assert!(crop_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let crop_w = u32::from_be_bytes([crop_png[16], crop_png[17], crop_png[18], crop_png[19]]);
+    let crop_h = u32::from_be_bytes([crop_png[20], crop_png[21], crop_png[22], crop_png[23]]);
+    assert!(
+        (1500..=1560).contains(&crop_w) && (1950..=2010).contains(&crop_h),
+        "expected ~1530x1980 cropped tile at 5x, got {crop_w}x{crop_h}"
+    );
+
+    // Verify PDF-P1: auto margin trim content box trims blank page margins safely
+    let cbox = engine
+        .pdf_get_page_content_box(doc_5p.doc_id, 0)
+        .expect("compute content box");
+    assert!(
+        cbox.x > 0.02 && cbox.w < 0.96 && cbox.h < 0.96,
+        "expected trimmed margins on synthetic page 0, got {cbox:?}"
+    );
+
+    engine.doc_close(doc_5p.doc_id).expect("close 5p");
+
+    // Verify PDF-P0: GoTo Action outline resolution + annotation rendering
+    let action_path = pdf_dir.join("action_outline_annot.pdf");
+    if action_path.is_file() {
+        let act_uri = uri_from_local_path(&action_path).expect("action pdf uri");
+        let doc_act = engine.doc_open(act_uri.as_str()).expect("open action pdf");
+        let info_act = engine.pdf_get_info(doc_act.doc_id).expect("action info");
+        let pages: Vec<Option<u32>> = info_act.outline.iter().map(|o| o.page_index).collect();
+        assert_eq!(
+            pages,
+            vec![Some(0), Some(1), Some(2), Some(3)],
+            "GoTo Action outline bookmarks must resolve exact page indices"
+        );
+        let (annot_png, _) = engine
+            .pdf_render_page(doc_act.doc_id, 0, 1.0, 0)
+            .expect("render annotated page 0");
+        assert!(annot_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        engine.doc_close(doc_act.doc_id).expect("close action pdf");
+    }
+
+    // Verify PDF-P0: password-protected PDF lock -> wrong password -> unlock -> render
+    let enc_path = pdf_dir.join("encrypted_rc4.pdf");
+    if enc_path.is_file() {
+        let enc_uri = uri_from_local_path(&enc_path).expect("enc pdf uri");
+        let doc_enc = engine
+            .doc_open(enc_uri.as_str())
+            .expect("open encrypted pdf");
+        let locked_info = engine.pdf_get_info(doc_enc.doc_id).expect("locked info");
+        assert!(locked_info.plugin_installed);
+        assert!(
+            locked_info.password_required,
+            "encrypted PDF must request password"
+        );
+        assert_eq!(locked_info.page_count, 0);
+
+        let wrong_err = engine
+            .pdf_unlock(doc_enc.doc_id, "wrong-pass")
+            .expect_err("wrong password must fail");
+        assert_eq!(wrong_err.code, omniview_core::ErrorCode::PermissionDenied);
+
+        let unlocked = engine
+            .pdf_unlock(doc_enc.doc_id, "omniview123")
+            .expect("unlock with valid user password");
+        assert!(!unlocked.password_required);
+        assert_eq!(unlocked.page_count, 1);
+
+        let spans = engine
+            .pdf_get_page_text(doc_enc.doc_id, 0)
+            .expect("extract unlocked text");
+        let text: String = spans.iter().map(|s| s.text.as_str()).collect();
+        assert!(
+            text.contains("Unlocked OmniView Encrypted PDF"),
+            "unexpected unlocked text: {text}"
+        );
+        engine
+            .doc_close(doc_enc.doc_id)
+            .expect("close encrypted pdf");
+    }
+
+    // Verify PDF-P2: page labels, document metadata, internal/external links, rich search
+    let acad_path = pdf_dir.join("academic_links_labels.pdf");
+    if acad_path.is_file() {
+        let acad_uri = uri_from_local_path(&acad_path).expect("acad uri");
+        let doc_acad = engine
+            .doc_open(acad_uri.as_str())
+            .expect("open academic pdf");
+        let info_acad = engine.pdf_get_info(doc_acad.doc_id).expect("academic info");
+        let labels: Vec<Option<String>> = info_acad.pages.iter().map(|p| p.label.clone()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                Some("i".into()),
+                Some("ii".into()),
+                Some("1".into()),
+                Some("2".into())
+            ]
+        );
+        assert_eq!(info_acad.metadata.author.as_deref(), Some("OmniView QA"));
+        assert_eq!(info_acad.metadata.pdf_version.as_deref(), Some("1.4"));
+        assert_eq!(info_acad.outline.len(), 2);
+        assert_eq!(info_acad.outline[0].level, 1);
+        assert_eq!(info_acad.outline[1].level, 2);
+
+        let links = engine
+            .pdf_get_page_links(doc_acad.doc_id, 0)
+            .expect("extract page 0 links");
+        assert!(
+            links.iter().any(|l| matches!(
+                l.target,
+                omniview_viewer_pdf::PdfLinkTarget::InternalPage { page_index: 3, .. }
+            )),
+            "expected internal link to page 3, got {links:?}"
+        );
+        assert!(
+            links.iter().any(|l| matches!(
+                &l.target,
+                omniview_viewer_pdf::PdfLinkTarget::ExternalUri { uri } if uri == "https://example.com/omniview"
+            )),
+            "expected external URI link, got {links:?}"
+        );
+
+        let rich_all = engine
+            .pdf_search_detailed(doc_acad.doc_id, "TokenAlpha".into(), false, false, 9910)
+            .expect("search insensitive");
+        assert_eq!(rich_all.total_matches, 5);
+        assert!(!rich_all.matches[0].snippet_match.is_empty());
+
+        let rich_exact = engine
+            .pdf_search_detailed(doc_acad.doc_id, "TokenAlpha".into(), true, true, 9911)
+            .expect("search case+whole");
+        assert_eq!(
+            rich_exact.total_matches, 3,
+            "case+whole-word should skip tokenalpha and TokenAlphaWhole"
+        );
+
+        engine
+            .doc_close(doc_acad.doc_id)
+            .expect("close academic pdf");
+    }
+
+    let large_path = pdf_dir.join("large_500p.pdf");
+    if large_path.is_file() {
+        let lg_uri = uri_from_local_path(&large_path).expect("500p uri");
+        let doc_lg = engine.doc_open(lg_uri.as_str()).expect("open 500p");
+        assert!(doc_lg.open_ms < 200, "open_ms={}", doc_lg.open_ms);
+        let info_lg = engine.pdf_get_info(doc_lg.doc_id).expect("500p info");
+        assert_eq!(info_lg.page_count, 500);
+        let (last_png, last_mime) = engine
+            .pdf_render_page(doc_lg.doc_id, 499, 0.5, 0)
+            .expect("render page 499");
+        assert_eq!(last_mime, "image/png");
+        assert!(last_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        engine.doc_close(doc_lg.doc_id).expect("close 500p");
+    }
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() {
+    let office_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated")
+        .join("offices");
+    if !office_dir.exists() {
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("omniview_office_suite_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host.clone(), sink.clone()).expect("engine");
+
+    // 1. Corrupted Office files fail cleanly and never enter Recent Files
+    for bad in ["corrupted.xlsx", "corrupted.docx"] {
+        let bad_uri = uri_from_local_path(&office_dir.join(bad)).expect("bad uri");
+        let err = engine
+            .doc_open(bad_uri.as_str())
+            .expect_err("corrupted office must fail");
+        assert_eq!(err.code, omniview_core::ErrorCode::CorruptedDocument);
+    }
+    let recent = engine.doc_list_recent(20).expect("list recent");
+    assert!(!recent.iter().any(|r| r.display_name.contains("corrupted")));
+
+    // 2. Workbook & SpreadsheetCell anchor persistence
+    let xlsx_uri = uri_from_local_path(&office_dir.join("workbook_sample.xlsx")).expect("xlsx uri");
+    let xlsx_doc = engine.doc_open(xlsx_uri.as_str()).expect("open xlsx");
+    assert_eq!(xlsx_doc.viewer_kind, "office");
+    let x_info = engine.office_get_info(xlsx_doc.doc_id).expect("xlsx info");
+    assert_eq!(x_info.sheets.len(), 2);
+    let r0 = engine
+        .office_sheet_range(xlsx_doc.doc_id, 0, 0, 10, 0, 10)
+        .expect("sheet range");
+    assert_eq!(r0.rows[1][1], "财务概览");
+    let cell_anchor = AnchorCoordinate::SpreadsheetCell {
+        sheet: "Metrics".into(),
+        row: 2,
+        col: 1,
+    };
+    engine
+        .doc_save_reading_state(xlsx_doc.doc_id, Some(cell_anchor.clone()), 1.0, None)
+        .expect("save cell anchor");
+    engine.doc_close(xlsx_doc.doc_id).expect("close xlsx");
+
+    // 3. Large 100k XLSX windowed range
+    let large_xlsx = office_dir.join("large_100k.xlsx");
+    if large_xlsx.is_file() {
+        let lg_uri = uri_from_local_path(&large_xlsx).expect("100k uri");
+        let lg_doc = engine.doc_open(lg_uri.as_str()).expect("open 100k xlsx");
+        let tail = engine
+            .office_sheet_range(lg_doc.doc_id, 0, 99_990, 10, 0, 6)
+            .expect("read tail window");
+        assert_eq!(tail.total_rows, 100_000);
+        assert_eq!(tail.rows.len(), 10);
+        assert_eq!(tail.rows[9][1], "ITEM-100000");
+        engine.doc_close(lg_doc.doc_id).expect("close 100k xlsx");
+    }
+
+    // 4. DOCX sanitized HTML + zero-copy media
+    let docx_uri = uri_from_local_path(&office_dir.join("document_sample.docx")).expect("docx uri");
+    let docx_doc = engine.doc_open(docx_uri.as_str()).expect("open docx");
+    let d_info = engine.office_get_info(docx_doc.doc_id).expect("docx info");
+    let html = d_info.docx_html.as_deref().unwrap_or("");
+    assert!(!html.contains("<script>"));
+    assert!(!html.contains("javascript:"));
+    let (png, mime) = engine
+        .office_read_media(docx_doc.doc_id, "img_rIdImg1")
+        .expect("docx media");
+    assert_eq!(mime, "image/png");
+    assert!(png.starts_with(b"\x89PNG"));
+    engine.doc_close(docx_doc.doc_id).expect("close docx");
+
+    // 5. PPTX slides & OfficeParagraph anchor
+    let pptx_uri = uri_from_local_path(&office_dir.join("slides_sample.pptx")).expect("pptx uri");
+    let pptx_doc = engine.doc_open(pptx_uri.as_str()).expect("open pptx");
+    let p_info = engine.office_get_info(pptx_doc.doc_id).expect("pptx info");
+    assert_eq!(p_info.slide_count, 2);
+    let slide1 = engine
+        .office_get_slide(pptx_doc.doc_id, 1)
+        .expect("slide 1");
+    assert!(slide1.html.contains("Slide 2"));
+    engine.doc_close(pptx_doc.doc_id).expect("close pptx");
+
+    // 6. Legacy .doc boundary notice
+    let doc_uri = uri_from_local_path(&office_dir.join("legacy_sample.doc")).expect("doc uri");
+    let legacy_doc = engine.doc_open(doc_uri.as_str()).expect("open legacy doc");
+    let l_info = engine
+        .office_get_info(legacy_doc.doc_id)
+        .expect("legacy info");
+    assert_eq!(
+        l_info.kind,
+        omniview_viewer_office::OfficeKind::LegacyUnsupported
+    );
+    engine.doc_close(legacy_doc.doc_id).expect("close legacy");
+
+    // 7. Reopen workbook on fresh engine -> SpreadsheetCell restored
+    drop(engine);
+    let engine2 = new_engine(host, sink).expect("reinit");
+    let reopened = engine2.doc_open(xlsx_uri.as_str()).expect("reopen xlsx");
+    assert_eq!(reopened.last_anchor, Some(cell_anchor));
+    engine2.doc_close(reopened.doc_id).expect("close reopened");
+
+    drop(engine2);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persists_preferences_controls_ad_consent_and_rejects_invalid_entitlement_token() {
+    let root = std::env::temp_dir().join(format!("omniview_prefs_ent_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host.clone(), sink.clone()).expect("engine");
+
+    assert_eq!(
+        engine.entitlement_status().tier,
+        omniview_core::EntitlementTier::Free
+    );
+    assert!(engine.ad_slot_config().enabled);
+
+    engine
+        .prefs_set("theme", serde_json::json!("dark"))
+        .expect("set theme");
+    engine
+        .prefs_set("ad_privacy_consent", serde_json::json!(false))
+        .expect("set consent false");
+    assert!(!engine.ad_slot_config().enabled);
+
+    let err = engine
+        .entitlement_apply_token("{\"sub\":\"x\",\"tier\":\"pro\",\"issued_at\":1,\"expires_at\":2,\"grace_until\":3,\"signature\":\"00\"}")
+        .expect_err("forged token must fail");
+    assert_eq!(err.code, omniview_core::ErrorCode::EntitlementRequired);
+
+    drop(engine);
+    let engine2 = new_engine(host, sink).expect("reinit");
+    assert_eq!(
+        engine2.prefs_get("theme").expect("get theme"),
+        Some(serde_json::json!("dark"))
+    );
+    assert!(!engine2.ad_slot_config().enabled);
+
+    drop(engine2);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persists_bookmarks_across_restart_rename_and_truncation() {
+    let root = std::env::temp_dir().join(format!("omniview_bm_engine_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let log_path = root.join("incident.log");
+    let log_body = "\
+2026-12-05T01:00:00Z INFO Boot complete
+2026-12-05T01:00:05Z WARN High latency detected
+2026-12-05T01:00:10Z ERROR Connection refused to upstream
+2026-12-05T01:00:15Z INFO Recovered
+";
+    fs::write(&log_path, log_body.as_bytes()).expect("write log");
+
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+
+    let uri1 = uri_from_local_path(&log_path).expect("uri1");
+    let line1_off = "2026-12-05T01:00:00Z INFO Boot complete\n".len() as u64;
+    let line2_off = line1_off + "2026-12-05T01:00:05Z WARN High latency detected\n".len() as u64;
+
+    let bm1_id: String;
+    let bm2_id: String;
+    {
+        let engine = new_engine(host.clone(), sink.clone()).expect("engine 1");
+        let open1 = engine.doc_open(uri1.as_str()).expect("open 1");
+        assert!(engine
+            .doc_list_bookmarks(open1.doc_id)
+            .expect("empty initial")
+            .is_empty());
+
+        let bm1 = engine
+            .doc_upsert_bookmark(
+                open1.doc_id,
+                None,
+                "".to_string(),
+                AnchorCoordinate::TextByteRange {
+                    start_byte: line1_off,
+                    end_byte: line1_off,
+                    line_hint: Some(1),
+                },
+            )
+            .expect("upsert bm1");
+        let bm1_edited = engine
+            .doc_upsert_bookmark(
+                open1.doc_id,
+                Some(bm1.id.clone()),
+                "Latency spike start".to_string(),
+                AnchorCoordinate::TextByteRange {
+                    start_byte: line1_off,
+                    end_byte: line1_off,
+                    line_hint: Some(1),
+                },
+            )
+            .expect("edit bm1 note");
+        assert_eq!(bm1_edited.id, bm1.id);
+        bm1_id = bm1_edited.id;
+
+        let bm2 = engine
+            .doc_upsert_bookmark(
+                open1.doc_id,
+                None,
+                "Upstream down".to_string(),
+                AnchorCoordinate::TextByteRange {
+                    start_byte: line2_off,
+                    end_byte: line2_off,
+                    line_hint: Some(2),
+                },
+            )
+            .expect("upsert bm2");
+        bm2_id = bm2.id;
+
+        engine.doc_close(open1.doc_id).expect("close 1");
+    }
+
+    // 1. Simulated app restart: reopen same URI and confirm both bookmarks & previews restore
+    {
+        let engine2 = new_engine(host.clone(), sink.clone()).expect("engine 2");
+        let open2 = engine2.doc_open(uri1.as_str()).expect("reopen");
+        let restored = engine2
+            .doc_list_bookmarks(open2.doc_id)
+            .expect("restored list");
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].id, bm1_id);
+        assert_eq!(restored[0].title, "Latency spike start");
+        assert!(!restored[0].stale);
+        assert!(restored[0]
+            .preview
+            .as_deref()
+            .unwrap_or("")
+            .contains("WARN High latency detected"));
+
+        assert_eq!(restored[1].id, bm2_id);
+        assert_eq!(restored[1].title, "Upstream down");
+        assert!(restored[1]
+            .preview
+            .as_deref()
+            .unwrap_or("")
+            .contains("ERROR Connection refused"));
+
+        // Delete first bookmark and confirm soft-delete persists
+        assert!(engine2
+            .doc_delete_bookmark(open2.doc_id, bm1_id.clone())
+            .expect("delete bm1"));
+        engine2.doc_close(open2.doc_id).expect("close 2");
+    }
+
+    // 2. Rename/move same file to a new path -> fingerprint matches and preserves bookmark
+    let moved_path = root.join("incident-renamed.log");
+    fs::rename(&log_path, &moved_path).expect("rename moved");
+    let moved_uri = uri_from_local_path(&moved_path).expect("moved uri");
+    {
+        let engine3 = new_engine(host.clone(), sink.clone()).expect("engine 3");
+        let open_moved = engine3.doc_open(moved_uri.as_str()).expect("open moved");
+        let moved_bms = engine3
+            .doc_list_bookmarks(open_moved.doc_id)
+            .expect("moved bms");
+        assert_eq!(moved_bms.len(), 1);
+        assert_eq!(moved_bms[0].id, bm2_id);
+        assert_eq!(moved_bms[0].title, "Upstream down");
+        assert!(!moved_bms[0].stale);
+        engine3.doc_close(open_moved.doc_id).expect("close moved");
+    }
+
+    // 3. Truncate active file externally -> reopened bookmark marks stale without failing
+    fs::write(&moved_path, b"short\n").expect("truncate log");
+    {
+        let engine4 = new_engine(host, sink).expect("engine 4");
+        let open_trunc = engine4
+            .doc_open(moved_uri.as_str())
+            .expect("open truncated");
+        let trunc_bms = engine4
+            .doc_list_bookmarks(open_trunc.doc_id)
+            .expect("trunc bms");
+        assert_eq!(trunc_bms.len(), 1);
+        assert!(trunc_bms[0].stale);
+        assert!(trunc_bms[0].preview.is_none());
+        assert_eq!(trunc_bms[0].title, "Upstream down");
+
+        let cleared = engine4
+            .doc_clear_bookmarks(open_trunc.doc_id)
+            .expect("clear all");
+        assert_eq!(cleared, 1);
+        assert!(engine4
+            .doc_list_bookmarks(open_trunc.doc_id)
+            .expect("after clear")
+            .is_empty());
+        engine4.doc_close(open_trunc.doc_id).expect("close trunc");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persists_full_view_state_across_restart_and_late_close_save() {
+    let root = std::env::temp_dir().join(format!("omniview_full_state_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let log_path = root.join("service.log");
+    fs::write(&log_path, b"line0\nline1 ERROR timeout\nline2 INFO ok\n").expect("write log");
+    let uri = uri_from_local_path(&log_path).expect("uri");
+
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+
+    let anchor = AnchorCoordinate::TextByteRange {
+        start_byte: 6,
+        end_byte: 6,
+        line_hint: Some(1),
+    };
+    let view_v1 = serde_json::json!({
+        "startLine": 1,
+        "wrap": true,
+        "fontSize": 16,
+        "searchMode": "filter",
+        "selectedLevels": ["ERROR"],
+        "highlightRules": [{"id": "r1", "pattern": "timeout", "slot": 1, "enabled": true}],
+    });
+    let view_v2 = serde_json::json!({
+        "startLine": 1,
+        "wrap": true,
+        "fontSize": 18,
+        "encodingOverride": "UTF-8",
+        "searchMode": "filter",
+        "selectedLevels": ["ERROR", "WARN"],
+        "highlightRules": [{"id": "r1", "pattern": "timeout", "slot": 1, "enabled": true}],
+        "bookmarksOpen": true,
+        "histogramOpen": true
+    });
+
+    {
+        let engine = new_engine(host.clone(), sink.clone()).expect("engine 1");
+        let opened = engine.doc_open(uri.as_str()).expect("open 1");
+        assert!(opened.view_state.is_none());
+
+        engine
+            .doc_save_reading_state(opened.doc_id, Some(anchor.clone()), 1.14, Some(view_v1))
+            .expect("initial save");
+        engine.doc_close(opened.doc_id).expect("close doc");
+
+        // Late unmount flush arriving right after doc_close must still succeed
+        engine
+            .doc_save_reading_state(
+                opened.doc_id,
+                Some(anchor.clone()),
+                1.28,
+                Some(view_v2.clone()),
+            )
+            .expect("late save after close");
+    }
+
+    // Simulated restart: reopen engine and verify anchor, zoom_scale, and full view_state restored
+    {
+        let engine2 = new_engine(host, sink).expect("engine 2");
+        let reopened = engine2.doc_open(uri.as_str()).expect("reopen");
+        assert_eq!(reopened.last_anchor, Some(anchor));
+        assert!((reopened.zoom_scale - 1.28).abs() < 1e-6);
+        assert_eq!(reopened.view_state, Some(view_v2));
+        engine2.doc_close(reopened.doc_id).expect("close 2");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn reads_markdown_local_images_safely_and_blocks_non_image_or_traversal() {
+    let root = std::env::temp_dir().join(format!(
+        "omniview_engine_md_img_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let docs_dir = root.join("docs");
+    let img_dir = docs_dir.join("img");
+    fs::create_dir_all(&img_dir).expect("create dirs");
+    let md_path = docs_dir.join("guide.md");
+    let png_path = img_dir.join("arch.png");
+    let secret_path = root.join("secret.txt");
+    let png_bytes = b"\x89PNG\r\n\x1a\nFAKEPNGDATA";
+    fs::write(&md_path, b"# Guide\n![Arch](img/arch.png)\n").expect("write md");
+    fs::write(&png_path, png_bytes).expect("write png");
+    fs::write(&secret_path, b"secret").expect("write secret");
+
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+    let uri = uri_from_local_path(&md_path).expect("uri");
+    let opened = engine.doc_open(uri.as_str()).expect("open md");
+
+    let html = engine
+        .text_render_markdown(opened.doc_id)
+        .expect("render md");
+    assert!(html.contains("omniview-md-rel://img/arch.png"));
+
+    let (data, mime) = engine
+        .text_read_markdown_image(opened.doc_id, "img/arch.png")
+        .expect("read relative png");
+    assert_eq!(mime, "image/png");
+    assert_eq!(data, png_bytes);
+
+    // Reject directory traversal and non-image extensions
+    assert!(engine
+        .text_read_markdown_image(opened.doc_id, "../secret.txt")
+        .is_err());
+    assert!(engine
+        .text_read_markdown_image(opened.doc_id, "../secret.png")
+        .is_err());
+    assert!(engine
+        .text_read_markdown_image(opened.doc_id, "guide.md")
+        .is_err());
+
+    engine.doc_close(opened.doc_id).expect("close md");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn honors_request_cancel_arriving_before_task_registration() {
+    let root = std::env::temp_dir().join(format!("omniview_cancel_race_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+
+    // Cancel arrives BEFORE the protocol handler registers request_id 777
+    engine.request_cancel(777);
+    let token = engine.register_cancellable_task(777);
+    assert!(
+        token.is_cancelled(),
+        "late-arriving registration must observe pre-cancellation"
+    );
+
+    // Normal in-flight cancellation still works
+    let active = engine.register_cancellable_task(778);
+    assert!(!active.is_cancelled());
+    engine.request_cancel(778);
+    assert!(active.is_cancelled());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn polymorphic_session_dispatches_capabilities_text_stream_and_rejects_wrong_downcast() {
+    let root = std::env::temp_dir().join(format!("omniview_poly_test_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create root");
+    let txt_path = root.join("poly_sample.txt");
+    fs::write(&txt_path, "alpha line\nbeta line\n").expect("write txt");
+    let png_path = root.join("poly_sample.png");
+    // Valid 1x1 RGB PNG fixture (zero extra dev-dependency)
+    const ONE_BY_ONE_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    fs::write(&png_path, ONE_BY_ONE_PNG).expect("save png");
+
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+
+    let txt_uri = uri_from_local_path(&txt_path).expect("txt uri");
+    let txt_doc = engine.doc_open(txt_uri.as_str()).expect("open txt");
+    assert_eq!(txt_doc.viewer_kind, "text");
+    assert!(txt_doc.capabilities.search);
+    assert!(txt_doc.capabilities.text_extract);
+
+    // Polymorphic DocumentSession access: metadata, streaming text extract & bookmark hydration
+    let dyn_txt = engine.doc_session(txt_doc.doc_id).expect("dyn txt");
+    assert_eq!(dyn_txt.viewer_kind(), "text");
+    assert_eq!(dyn_txt.metadata().expect("meta").mime_or_ext, "txt");
+    let mut extracted = String::new();
+    dyn_txt
+        .extract_text_stream(&mut |chunk| {
+            extracted.push_str(&chunk.text);
+            Ok(())
+        })
+        .expect("extract text");
+    assert!(extracted.contains("alpha line") && extracted.contains("beta line"));
+
+    // Cross-type downcast must fail cleanly with UnsupportedFormat
+    let wrong_pdf = engine.pdf_get_info(txt_doc.doc_id).unwrap_err();
+    assert_eq!(wrong_pdf.code, omniview_core::ErrorCode::UnsupportedFormat);
+
+    let png_uri = uri_from_local_path(&png_path).expect("png uri");
+    let png_doc = engine.doc_open(png_uri.as_str()).expect("open png");
+    assert_eq!(png_doc.viewer_kind, "image");
+    assert!(!png_doc.capabilities.search);
+    let wrong_text = engine.text_get_info(png_doc.doc_id).unwrap_err();
+    assert_eq!(wrong_text.code, omniview_core::ErrorCode::UnsupportedFormat);
+
+    // Non-text viewer default bookmark hydration returns empty preview without panicking
+    let bm = engine
+        .doc_upsert_bookmark(
+            png_doc.doc_id,
+            None,
+            "Img Pin".into(),
+            AnchorCoordinate::PdfPageRect {
+                page_index: 0,
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        )
+        .expect("upsert image bookmark");
+    assert_eq!(bm.preview, None);
+    assert!(!bm.stale);
+
+    let _ = fs::remove_dir_all(&root);
+}

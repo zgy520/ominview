@@ -1,0 +1,1433 @@
+use omniview_core::{
+    AppError, CancelToken, DocumentSession, EngineEvent, ErrorCode, EventSink, InvokeContext,
+    LiveResourceStat, ReadSeek, ResourceHandle, ResourceUri,
+};
+use omniview_ext_text_insights::{
+    ExcerptBookmarkMeta, FilterCombineMode, ProgressiveFilterJob, TextExcerptFormat,
+    TextExcerptOptions, TextExcerptSource, TextExportExcerptResponse, TextFilterQuery,
+    TextFilterSummary, TextFilteredViewportResponse, TextInsightsSession, TextMinimapResponse,
+    TextTimeHistogramResponse, TextTimestampJumpResponse,
+};
+use omniview_viewer_text::{TailPollKind, TextInsightsPort, TextViewerSession};
+use std::fs;
+use std::io::{Cursor, Read, Write};
+use std::ops::Deref;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+struct InsightsTestSession {
+    session: Arc<TextViewerSession>,
+    insights: Arc<TextInsightsSession>,
+}
+
+impl Deref for InsightsTestSession {
+    type Target = TextViewerSession;
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl InsightsTestSession {
+    fn open(handle: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
+        let insights = Arc::new(TextInsightsSession::new(None));
+        let mut session = TextViewerSession::open(handle, mime_or_ext)?;
+        session.set_insights(Arc::clone(&insights) as Arc<dyn TextInsightsPort>);
+        Ok(Self {
+            session: Arc::new(session),
+            insights,
+        })
+    }
+
+    fn apply_filter(
+        &self,
+        query: TextFilterQuery,
+        cancel: &CancelToken,
+    ) -> Result<TextFilterSummary, AppError> {
+        self.insights
+            .apply_filter(self.session.as_ref(), query, cancel)
+    }
+
+    fn start_filter_progressive(
+        &self,
+        query: TextFilterQuery,
+        cancel: &CancelToken,
+    ) -> Result<(TextFilterSummary, Option<ProgressiveFilterJob>), AppError> {
+        self.insights
+            .start_filter_progressive(self.session.as_ref(), query, cancel)
+    }
+
+    fn run_progressive_filter_job(
+        &self,
+        job: ProgressiveFilterJob,
+        cancel: &CancelToken,
+    ) -> Result<(), AppError> {
+        self.insights
+            .run_progressive_filter_job(self.session.as_ref(), job, cancel)
+    }
+
+    fn filter_status(&self) -> TextFilterSummary {
+        self.insights.filter_status(self.session.as_ref())
+    }
+
+    fn read_filtered_viewport(
+        &self,
+        start_index: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<TextFilteredViewportResponse, AppError> {
+        self.insights.read_filtered_viewport(
+            self.session.as_ref(),
+            start_index,
+            line_count,
+            col_start,
+            max_cols,
+        )
+    }
+
+    fn jump_to_timestamp(&self, query: &str) -> Result<TextTimestampJumpResponse, AppError> {
+        self.insights
+            .jump_to_timestamp(self.session.as_ref(), query)
+    }
+
+    fn compute_minimap(
+        &self,
+        bucket_count: usize,
+        cancel: &CancelToken,
+    ) -> Result<TextMinimapResponse, AppError> {
+        self.insights
+            .compute_minimap(self.session.as_ref(), bucket_count, cancel)
+    }
+
+    fn compute_time_histogram(
+        &self,
+        bucket_count: usize,
+        cancel: &CancelToken,
+    ) -> Result<TextTimeHistogramResponse, AppError> {
+        self.insights.compute_time_histogram_with_options(
+            self.session.as_ref(),
+            bucket_count,
+            None,
+            None,
+            false,
+            cancel,
+        )
+    }
+
+    fn compute_time_histogram_with_options(
+        &self,
+        bucket_count: usize,
+        start_ts_ms: Option<i64>,
+        end_ts_ms: Option<i64>,
+        use_active_filter: bool,
+        cancel: &CancelToken,
+    ) -> Result<TextTimeHistogramResponse, AppError> {
+        self.insights.compute_time_histogram_with_options(
+            self.session.as_ref(),
+            bucket_count,
+            start_ts_ms,
+            end_ts_ms,
+            use_active_filter,
+            cancel,
+        )
+    }
+
+    fn build_excerpt(
+        &self,
+        source: TextExcerptSource,
+        bookmark_lines: &[u64],
+        sanitize: bool,
+        max_lines: usize,
+    ) -> Result<TextExportExcerptResponse, AppError> {
+        self.insights.build_excerpt_with_options(
+            self.session.as_ref(),
+            source,
+            bookmark_lines,
+            sanitize,
+            max_lines,
+            &TextExcerptOptions::default(),
+        )
+    }
+
+    fn build_excerpt_with_options(
+        &self,
+        source: TextExcerptSource,
+        bookmark_lines: &[u64],
+        sanitize: bool,
+        max_lines: usize,
+        opts: &TextExcerptOptions,
+    ) -> Result<TextExportExcerptResponse, AppError> {
+        self.insights.build_excerpt_with_options(
+            self.session.as_ref(),
+            source,
+            bookmark_lines,
+            sanitize,
+            max_lines,
+            opts,
+        )
+    }
+}
+
+#[test]
+fn base_text_viewer_works_without_insights_and_rejects_insights_actions() {
+    let uri = ResourceUri::parse("file:///D:/standalone.log").unwrap();
+    let base = Arc::new(
+        TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: uri.clone(),
+                data: Arc::new(b"INFO boot\nERROR fail\n".to_vec()),
+            }),
+            "log",
+        )
+        .unwrap(),
+    );
+    assert_eq!(base.read_viewport(0, 10, 0, 120).unwrap().lines.len(), 2);
+
+    let ctx = InvokeContext {
+        doc_id: 1,
+        doc_uri: &uri,
+        request_id: 1,
+        cancel: CancelToken::new(),
+        sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+    };
+    let err = base
+        .invoke("text.filter_status", serde_json::Value::Null, &ctx)
+        .expect_err("unmounted insights must fail cleanly");
+    assert_eq!(err.code, ErrorCode::UnsupportedFormat);
+}
+
+struct MemHandle {
+    uri: ResourceUri,
+    data: Arc<Vec<u8>>,
+}
+
+impl ResourceHandle for MemHandle {
+    fn uri(&self) -> &ResourceUri {
+        &self.uri
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        None
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        Some(self.data.len() as u64)
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        Ok(Box::new(Cursor::new(Arc::clone(&self.data).to_vec())))
+    }
+}
+
+struct DynamicFileHandle {
+    uri: ResourceUri,
+    path: std::path::PathBuf,
+}
+
+impl ResourceHandle for DynamicFileHandle {
+    fn uri(&self) -> &ResourceUri {
+        &self.uri
+    }
+    fn try_local_path(&self) -> Option<&Path> {
+        Some(&self.path)
+    }
+    fn size_bytes(&self) -> Option<u64> {
+        fs::metadata(&self.path).ok().map(|m| m.len())
+    }
+    fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+        let f = fs::File::open(&self.path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AppError::file_not_found(self.uri.as_str())
+            } else {
+                AppError::internal(e.to_string())
+            }
+        })?;
+        Ok(Box::new(f))
+    }
+    fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+        let f = fs::File::open(&self.path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AppError::file_not_found(self.uri.as_str())
+            } else {
+                AppError::internal(e.to_string())
+            }
+        })?;
+        Ok(Box::new(f))
+    }
+    fn live_stat(&self) -> Result<Option<LiveResourceStat>, AppError> {
+        let meta = fs::metadata(&self.path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AppError::file_not_found(self.uri.as_str())
+            } else {
+                AppError::internal(e.to_string())
+            }
+        })?;
+        Ok(Some(LiveResourceStat {
+            size_bytes: meta.len(),
+            modified_unix_nanos: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos()),
+            created_unix_nanos: meta
+                .created()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos()),
+        }))
+    }
+}
+
+struct SinkCollector(Mutex<Vec<EngineEvent>>);
+impl EventSink for SinkCollector {
+    fn emit(&self, event: EngineEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn finds_matches_across_256kb_chunk_boundary_and_filters_with_context() {
+    let uri = ResourceUri::parse("file:///D:/logs/large_boundary.log").unwrap();
+    // Construct > 4.2 MB log file (LargeTextStorage path) with a token straddling 256 KB
+    let mut payload = Vec::with_capacity(4_300_000);
+    let pad_line = b"2026-12-04T10:00:00Z INFO  [health] heartbeat ok\n";
+    while payload.len() + 40 < 256 * 1024 {
+        payload.extend_from_slice(pad_line);
+    }
+    // Pad to 256*1024 - 5 so "CROSS_BOUNDARY_ERR" straddles 256 KB
+    while payload.len() < 256 * 1024 - 12 {
+        payload.push(b' ');
+    }
+    payload.extend_from_slice(
+        b"\n2026-12-04T10:01:00Z ERROR [checkout] CROSS_BOUNDARY_ERR trace=t-99\n",
+    );
+    while payload.len() < 4_250_000 {
+        payload.extend_from_slice(b"2026-12-04T10:02:00Z WARN  [cache] slow lookup key=k1\n");
+    }
+
+    let session = InsightsTestSession::open(
+        Arc::new(MemHandle {
+            uri,
+            data: Arc::new(payload),
+        }),
+        "log",
+    )
+    .unwrap();
+    session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+
+    let sink = SinkCollector(Mutex::new(Vec::new()));
+    let hits = session
+        .search(
+            "CROSS_BOUNDARY_ERR",
+            "",
+            true,
+            false,
+            1,
+            1,
+            &CancelToken::new(),
+            &sink,
+        )
+        .unwrap();
+    assert_eq!(hits, 1);
+
+    // Regex + exclude + level filter
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                include: r"CROSS_[A-Z]+_ERR".to_string(),
+                exclude: "health".to_string(),
+                case_sensitive: true,
+                use_regex: true,
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(summary.active);
+    assert_eq!(summary.matched_lines, 1);
+
+    let vp = session.read_filtered_viewport(0, 10, 0, 240).unwrap();
+    assert_eq!(vp.total_matched, 1);
+    assert!(vp.lines[0].text.contains("CROSS_BOUNDARY_ERR"));
+
+    let ctx = session
+        .read_context_lines(vp.lines[0].line_number, 2, 2, 0, 240)
+        .unwrap();
+    assert_eq!(ctx.len(), 5);
+    assert_eq!(ctx[2].line_number, vp.lines[0].line_number);
+}
+
+#[test]
+fn poll_tail_handles_append_truncate_and_rotation_without_locking() {
+    let dir = std::env::temp_dir().join(format!("omniview_tail_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("service.log");
+    fs::write(
+        &log_path,
+        b"2026-12-04T10:00:00Z INFO startup\n2026-12-04T10:00:01Z ERROR first fail\n",
+    )
+    .unwrap();
+
+    let uri = omniview_core::ResourceUri::parse(&format!(
+        "file:///{}",
+        log_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    ))
+    .unwrap();
+    let handle = Arc::new(DynamicFileHandle {
+        uri,
+        path: log_path.clone(),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                include: String::new(),
+                exclude: String::new(),
+                case_sensitive: false,
+                use_regex: false,
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(summary.matched_lines, 1);
+
+    // 1. Append new lines
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        f.write_all(
+            b"2026-12-04T10:00:02Z WARN retrying\n2026-12-04T10:00:03Z ERROR second fail\n",
+        )
+        .unwrap();
+    }
+    let poll1 = session.poll_tail().unwrap();
+    assert_eq!(poll1.kind, TailPollKind::Appended);
+    assert_eq!(poll1.total_lines, 4);
+    assert_eq!(poll1.added_lines, 2);
+    assert_eq!(poll1.filtered_total_lines, Some(2));
+
+    // 2. Truncate file to smaller size
+    fs::write(&log_path, b"2026-12-04T10:05:00Z INFO truncated\n").unwrap();
+    let poll2 = session.poll_tail().unwrap();
+    assert_eq!(poll2.kind, TailPollKind::Truncated);
+    assert_eq!(poll2.total_lines, 1);
+    assert_eq!(poll2.filtered_total_lines, Some(0));
+
+    // 3. Rotate file (rename old and create fresh file)
+    let rotated = dir.join("service.log.1");
+    fs::rename(&log_path, &rotated).unwrap();
+    // While file is briefly absent, poll_tail stays graceful
+    let transient = session.poll_tail().unwrap();
+    assert_eq!(transient.kind, TailPollKind::Unchanged);
+
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(
+        &log_path,
+        b"2026-12-04T10:06:00Z ERROR new rotated line\n2026-12-04T10:06:01Z INFO ok\n",
+    )
+    .unwrap();
+    let poll3 = session.poll_tail().unwrap();
+    assert_eq!(poll3.kind, TailPollKind::Rotated);
+    assert_eq!(poll3.total_lines, 2);
+    assert_eq!(poll3.filtered_total_lines, Some(1));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jumps_to_timestamp_and_computes_minimap_in_session() {
+    let content = concat!(
+        "2026-12-04T09:59:58Z INFO init service\n",
+        "2026-12-04T10:00:10Z ERROR unhandled exception\n",
+        "    at app.main(App.java:12)\n",
+        "    Caused by: java.io.IOException: reset\n",
+        "2026-12-04T10:02:00Z WARN cache miss\n",
+        "2026-12-04T10:05:00Z INFO steady\n",
+    );
+    let handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/p1.log").unwrap(),
+        data: Arc::new(content.as_bytes().to_vec()),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: String::new(),
+                exclude: String::new(),
+                case_sensitive: false,
+                use_regex: false,
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+    let jump = session.jump_to_timestamp("10:01:30").unwrap();
+    assert!(jump.found);
+    assert_eq!(jump.line_number, 4);
+
+    let minimap = session.compute_minimap(24, &CancelToken::new()).unwrap();
+    assert_eq!(minimap.total_lines, 6);
+    assert_eq!(minimap.buckets.len(), 24);
+    assert_eq!(
+        minimap.buckets.iter().map(|b| b.error_count).sum::<u32>(),
+        1
+    );
+    assert_eq!(
+        minimap.buckets.iter().map(|b| b.match_count).sum::<u32>(),
+        3
+    );
+}
+
+#[test]
+fn builds_time_histogram_filters_time_range_and_exports_sanitized_excerpts() {
+    let content = concat!(
+        "2026-12-04T10:00:00Z INFO login user=alice@example.com\n",
+        "2026-12-04T10:01:00Z ERROR Authorization: Bearer tok_12345678 from 10.1.2.3\n",
+        "2026-12-04T10:05:00Z INFO health ok\n",
+    );
+    let handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/p2.log").unwrap(),
+        data: Arc::new(content.as_bytes().to_vec()),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+
+    let hist = session
+        .compute_time_histogram(12, &CancelToken::new())
+        .unwrap();
+    assert!(hist.has_timestamps);
+    assert_eq!(hist.buckets.iter().map(|b| b.error_count).sum::<u32>(), 1);
+
+    let b0 = &hist.buckets[0];
+    let b2 = &hist.buckets[2];
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                include: String::new(),
+                exclude: String::new(),
+                case_sensitive: false,
+                use_regex: false,
+                levels: vec![],
+                start_ts_ms: Some(b0.start_ms),
+                end_ts_ms: Some(b2.end_ms),
+                include_stack_traces: true,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(summary.matched_lines, 2);
+
+    let filtered_excerpt = session
+        .build_excerpt(TextExcerptSource::Filtered, &[], true, 100)
+        .unwrap();
+    assert_eq!(filtered_excerpt.line_count, 2);
+    assert!(filtered_excerpt.content.contains("[REDACTED_EMAIL]"));
+    assert!(filtered_excerpt.content.contains("[REDACTED_TOKEN]"));
+    assert!(filtered_excerpt.content.contains("[REDACTED_IP]"));
+    assert!(filtered_excerpt.redacted_count >= 3);
+
+    let bm_excerpt = session
+        .build_excerpt(TextExcerptSource::Bookmarks, &[1], false, 100)
+        .unwrap();
+    assert_eq!(bm_excerpt.line_count, 1);
+    assert_eq!(bm_excerpt.redacted_count, 0);
+    assert!(bm_excerpt.content.contains("10.1.2.3"));
+}
+
+#[test]
+fn preserves_multiline_stack_traces_when_filtering_and_respects_toggle_exclude_and_cap() {
+    let content = concat!(
+        "2026-12-04T10:00:00Z INFO boot complete\n",
+        "2026-12-04T10:00:01Z ERROR java.lang.RuntimeException: boom\n",
+        "    at com.acme.Service.run(Service.java:42)\n",
+        "    at com.acme.Main.main(Main.java:10)\n",
+        "Caused by: java.io.IOException: pipe broken\n",
+        "    ... 14 more\n",
+        "2026-12-04T10:00:02Z ERROR Traceback (most recent call last):\n",
+        "  File \"/srv/app.py\", line 88, in handle\n",
+        "    raise ValueError('bad input')\n",
+        "ValueError: bad input\n",
+        "2026-12-04T10:00:03Z INFO heartbeat\n",
+        "2026-12-04T10:00:04Z ERROR goroutine 7 [running]:\n",
+        "main.worker(0x1)\n",
+        "\t/app/worker.go:19 +0x3c\n",
+        "2026-12-04T10:00:05Z ERROR panic: index out of bounds\n",
+        "   0: std::panicking::rust_panic\n",
+        "             at /rustc/lib.rs:55\n",
+        "2026-12-04T10:00:06Z INFO recovered\n",
+    );
+    let handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/stacks.log").unwrap(),
+        data: Arc::new(content.as_bytes().to_vec()),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+
+    // 1. Default include_stack_traces = true keeps Java, Python, Go, Rust stacks
+    let summary = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(summary.level_counts.error, 4);
+    assert_eq!(summary.attached_stack_lines, 11);
+    assert_eq!(summary.matched_lines, 15);
+    let vp = session.read_filtered_viewport(0, 30, 0, 512).unwrap();
+    let texts: Vec<&str> = vp.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("Service.java:42")));
+    assert!(texts
+        .iter()
+        .any(|t| t.contains("raise ValueError('bad input')")));
+    assert!(texts.iter().any(|t| t.contains("ValueError: bad input")));
+    assert!(texts.iter().any(|t| t.contains("/app/worker.go:19")));
+    assert!(texts.iter().any(|t| t.contains("/rustc/lib.rs:55")));
+    assert!(!texts.iter().any(|t| t.contains("heartbeat")));
+
+    // 2. Disable include_stack_traces -> keeps only header lines
+    let single_only = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                include_stack_traces: false,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(single_only.attached_stack_lines, 0);
+    assert_eq!(single_only.matched_lines, 4);
+
+    // 3. Exclude still overrides attached stack lines
+    let excluded = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                exclude: "Main.java".to_string(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(excluded.matched_lines, 14);
+    let ex_vp = session.read_filtered_viewport(0, 30, 0, 512).unwrap();
+    assert!(!ex_vp.lines.iter().any(|l| l.text.contains("Main.java")));
+
+    // 4. Cap at MAX_STACK_FOLLOW_LINES (200)
+    let mut huge_stack = String::from("2026-12-04T10:00:00Z ERROR giant\n");
+    for idx in 0..250 {
+        huge_stack.push_str(&format!("    at com.acme.F.m{idx}(F.java:{idx})\n"));
+    }
+    let cap_handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/giant-stack.log").unwrap(),
+        data: Arc::new(huge_stack.into_bytes()),
+    });
+    let cap_session = InsightsTestSession::open(cap_handle, "log").unwrap();
+    let cap_summary = cap_session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        cap_summary.attached_stack_lines,
+        omniview_ext_text_insights::filter::MAX_STACK_FOLLOW_LINES as u64
+    );
+    assert_eq!(
+        cap_summary.matched_lines,
+        1 + omniview_ext_text_insights::filter::MAX_STACK_FOLLOW_LINES as u64
+    );
+}
+
+#[test]
+fn tail_append_attaches_split_stack_frames_and_batch_read_lines_works() {
+    let dir = std::env::temp_dir().join(format!(
+        "omniview_p3_tail_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("tail_stack.log");
+    fs::write(&log_path, b"2026-12-04T10:00:00Z ERROR initial fail\n").unwrap();
+
+    let uri = ResourceUri::parse(&format!(
+        "file:///{}",
+        log_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    ))
+    .unwrap();
+    let handle = Arc::new(DynamicFileHandle {
+        uri,
+        path: log_path.clone(),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+    let init_summary = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(init_summary.matched_lines, 1);
+
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        f.write_all(b"    at com.acme.Worker.call(Worker.java:21)\n2026-12-04T10:00:02Z INFO ok\n")
+            .unwrap();
+    }
+    let poll = session.poll_tail().unwrap();
+    assert_eq!(poll.kind, TailPollKind::Appended);
+    assert_eq!(poll.filtered_total_lines, Some(2));
+
+    let picked = session.read_lines_by_numbers(&[2, 0, 1], 0, 256).unwrap();
+    assert_eq!(picked.len(), 3);
+    assert_eq!(picked[0].line_number, 2);
+    assert!(picked[0].text.contains("INFO ok"));
+    assert_eq!(picked[2].line_number, 1);
+    assert!(picked[2].text.contains("Worker.java:21"));
+
+    // Large-file (> 4 MB) read_lines_by_numbers check
+    let mut big = Vec::with_capacity(4 * 1024 * 1024 + 4096);
+    let mut line_idx = 0u64;
+    while big.len() < 4 * 1024 * 1024 + 512 {
+        let entry = format!("line-{line_idx:06} payload=ok\n");
+        big.extend_from_slice(entry.as_bytes());
+        line_idx += 1;
+    }
+    let big_handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/big_batch.log").unwrap(),
+        data: Arc::new(big),
+    });
+    let big_session = InsightsTestSession::open(big_handle, "log").unwrap();
+    big_session
+        .complete_background_index(&CancelToken::new())
+        .unwrap();
+    let big_picked = big_session
+        .read_lines_by_numbers(&[0, 500, line_idx - 1], 0, 128)
+        .unwrap();
+    assert_eq!(big_picked.len(), 3);
+    assert!(big_picked[0].text.starts_with("line-000000"));
+    assert!(big_picked[1].text.starts_with("line-000500"));
+    assert!(big_picked[2]
+        .text
+        .starts_with(&format!("line-{:06}", line_idx - 1)));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn computes_disjunctive_facet_counts_and_reads_large_filtered_lines_before_bg_index_completes() {
+    // 1. Disjunctive facet counts: include/exclude constrain level_counts
+    let facet_log = concat!(
+        "2026-12-04T10:00:00Z ERROR auth failed\n",
+        "2026-12-04T10:00:01Z INFO checkout ok\n",
+        "2026-12-04T10:00:02Z WARN checkout slow\n",
+    );
+    let small_handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/facet.log").unwrap(),
+        data: Arc::new(facet_log.as_bytes().to_vec()),
+    });
+    let small_session = InsightsTestSession::open(small_handle, "log").unwrap();
+    let summary = small_session
+        .apply_filter(
+            TextFilterQuery {
+                include: "checkout".to_string(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(summary.level_counts.error, 0);
+    assert_eq!(summary.level_counts.warn, 1);
+    assert_eq!(summary.level_counts.info, 1);
+
+    // 2. Large-file (> 4 MB) filter BEFORE complete_background_index: ERROR appears past line 2000
+    let mut big = Vec::with_capacity(4 * 1024 * 1024 + 8192);
+    let mut idx = 0u64;
+    while big.len() < 4 * 1024 * 1024 + 2048 {
+        if idx == 3500 {
+            big.extend_from_slice(
+                b"2026-12-04T10:35:00Z ERROR late crash past initial 2000 scan\n",
+            );
+        } else {
+            big.extend_from_slice(
+                format!("2026-12-04T10:00:00Z INFO padding line {idx:06}\n").as_bytes(),
+            );
+        }
+        idx += 1;
+    }
+    let big_handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/late_error.log").unwrap(),
+        data: Arc::new(big),
+    });
+    // Open without calling complete_background_index first!
+    let big_session = InsightsTestSession::open(big_handle, "log").unwrap();
+    assert!(!big_session.info().indexing_complete);
+
+    let err_summary = big_session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(err_summary.matched_lines, 1);
+    assert_eq!(err_summary.level_counts.error, 1);
+
+    let vp = big_session.read_filtered_viewport(0, 20, 0, 512).unwrap();
+    assert_eq!(vp.total_matched, 1);
+    assert_eq!(vp.lines.len(), 1);
+    assert_eq!(vp.lines[0].line_number, 3500);
+    assert!(vp.lines[0]
+        .text
+        .contains("late crash past initial 2000 scan"));
+}
+
+#[test]
+fn e2e_user_journey_large_log_all_features_before_and_after_bg_index() {
+    let dir = std::env::temp_dir().join(format!(
+        "omniview_e2e_journey_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("prod_large.log");
+
+    let mut payload = Vec::with_capacity(4 * 1024 * 1024 + 65536);
+    let mut idx = 0u64;
+    let mut error_line_num = 0u64;
+    let mut warn_line_num = 0u64;
+    while payload.len() < 4 * 1024 * 1024 + 32768 {
+        if idx == 3200 {
+            error_line_num = idx;
+            payload.extend_from_slice(
+                    b"2026-12-04T10:40:00Z ERROR auth Authorization: Bearer secret_abc99 user=alice@acme.io ip=10.2.3.4 crash\n",
+                );
+            idx += 1;
+            payload.extend_from_slice(b"    at com.acme.AuthService.verify(AuthService.java:77)\n");
+            idx += 1;
+            payload.extend_from_slice(b"    at com.acme.Router.handle(Router.java:19)\n");
+            idx += 1;
+        } else if idx == 4500 {
+            warn_line_num = idx;
+            payload.extend_from_slice(
+                    b"2026-12-04T10:50:00Z WARN {\"service\":\"billing\",\"latency_ms\":980,\"trace\":\"tr-4500\"}\n",
+                );
+            idx += 1;
+        } else {
+            let ts_total_secs = (idx * 2400) / 3200; // monotonic 10:00:00 -> 10:39:59 before 3200, then >= 10:40:00
+            let clamped_secs = if idx < 3200 {
+                ts_total_secs.min(2399)
+            } else if idx < 4500 {
+                (2401 + ((idx - 3200) * 590) / 1300).min(2999)
+            } else {
+                3001 + ((idx - 4500) / 200).min(590)
+            };
+            let min = clamped_secs / 60;
+            let sec = clamped_secs % 60;
+            payload.extend_from_slice(
+                    format!(
+                        "2026-12-04T10:{min:02}:{sec:02}Z INFO [health] heartbeat worker=0 row={idx:06}\n"
+                    )
+                    .as_bytes(),
+                );
+            idx += 1;
+        }
+    }
+    let initial_total_lines = idx;
+    fs::write(&log_path, &payload).unwrap();
+
+    let uri = ResourceUri::parse(&format!(
+        "file:///{}",
+        log_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    ))
+    .unwrap();
+    let handle = Arc::new(DynamicFileHandle {
+        uri,
+        path: log_path.clone(),
+    });
+
+    // Open large file WITHOUT pre-running complete_background_index (exact real user open path!)
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+    assert!(!session.info().indexing_complete);
+
+    // 1. Disjunctive facet counts under include filter
+    let checkout_filter = session
+        .apply_filter(
+            TextFilterQuery {
+                include: "billing".to_string(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(checkout_filter.level_counts.error, 0);
+    assert_eq!(checkout_filter.level_counts.warn, 1);
+
+    // 2. Filter ERROR immediately on unopened background index -> keeps error + 2 Java stack frames past line 3200
+    let err_filter = session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(err_filter.level_counts.error, 1);
+    assert_eq!(err_filter.attached_stack_lines, 2);
+    assert_eq!(err_filter.matched_lines, 3);
+
+    let filtered_vp = session.read_filtered_viewport(0, 10, 0, 512).unwrap();
+    assert_eq!(filtered_vp.lines.len(), 3);
+    assert_eq!(filtered_vp.lines[0].line_number, error_line_num);
+    assert!(filtered_vp.lines[1].text.contains("AuthService.java:77"));
+
+    // 3. Context lines around filtered line past 3200
+    let ctx = session
+        .read_context_lines(error_line_num, 2, 3, 0, 256)
+        .unwrap();
+    assert_eq!(ctx.len(), 6);
+    assert_eq!(ctx[2].line_number, error_line_num);
+
+    // 4. Read viewport directly at warn_line_num (4500)
+    let warn_vp = session.read_viewport(warn_line_num, 5, 0, 512).unwrap();
+    assert!(warn_vp.indexing_complete);
+    assert_eq!(warn_vp.total_lines, initial_total_lines);
+    assert!(warn_vp.lines[0].text.contains("tr-4500"));
+
+    // 5. Jump by timestamp past line 3200 & verify minimap + histogram + time range filter
+    let fresh_handle = Arc::new(DynamicFileHandle {
+        uri: ResourceUri::parse(&format!(
+            "file:///{}",
+            log_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap(),
+        path: log_path.clone(),
+    });
+    let fresh_session = InsightsTestSession::open(fresh_handle, "log").unwrap();
+    assert!(!fresh_session.info().indexing_complete);
+
+    let ts_jump = fresh_session.jump_to_timestamp("10:40:00").unwrap();
+    assert!(ts_jump.found);
+    assert_eq!(ts_jump.line_number, error_line_num);
+
+    let minimap = fresh_session
+        .compute_minimap(32, &CancelToken::new())
+        .unwrap();
+    assert_eq!(minimap.total_lines, initial_total_lines);
+    assert_eq!(
+        minimap.buckets.iter().map(|b| b.error_count).sum::<u32>(),
+        1
+    );
+
+    let hist = fresh_session
+        .compute_time_histogram(12, &CancelToken::new())
+        .unwrap();
+    assert!(hist.has_timestamps);
+
+    // 6. Streaming search + read_lines_by_numbers + find_next_occurrence
+    let sink = SinkCollector(Mutex::new(Vec::new()));
+    let hits = fresh_session
+        .search(
+            "tr-4500",
+            "",
+            false,
+            false,
+            99,
+            1,
+            &CancelToken::new(),
+            &sink,
+        )
+        .unwrap();
+    assert_eq!(hits, 1);
+    let picked = fresh_session
+        .read_lines_by_numbers(&[error_line_num, warn_line_num], 0, 256)
+        .unwrap();
+    assert_eq!(picked.len(), 2);
+    assert!(picked[0].text.contains("secret_abc99"));
+    assert!(picked[1].text.contains("tr-4500"));
+    assert_eq!(
+        fresh_session
+            .find_next_occurrence("tr-4500", 0, false, false)
+            .unwrap(),
+        Some(warn_line_num)
+    );
+
+    // 7. Export sanitized excerpt (filtered + bookmarks past 2000)
+    fresh_session
+        .apply_filter(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let ex_filtered = fresh_session
+        .build_excerpt(TextExcerptSource::Filtered, &[], true, 100)
+        .unwrap();
+    assert_eq!(ex_filtered.line_count, 3);
+    assert!(ex_filtered.content.contains("[REDACTED_TOKEN]"));
+    assert!(ex_filtered.content.contains("[REDACTED_EMAIL]"));
+    assert!(ex_filtered.content.contains("[REDACTED_IP]"));
+
+    // Clear filter restores active: false
+    let cleared = fresh_session
+        .apply_filter(TextFilterQuery::default(), &CancelToken::new())
+        .unwrap();
+    assert!(!cleared.active);
+
+    let ex_bm = fresh_session
+        .build_excerpt(TextExcerptSource::Bookmarks, &[warn_line_num], true, 100)
+        .unwrap();
+    assert_eq!(ex_bm.line_count, 1);
+    assert!(ex_bm.content.contains("tr-4500"));
+
+    // 8. Live Tail append + encoding switch round-trip
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        f.write_all(b"2026-12-04T10:55:00Z ERROR final tail crash\n")
+            .unwrap();
+    }
+    let poll = fresh_session.poll_tail().unwrap();
+    assert_eq!(poll.kind, TailPollKind::Appended);
+    assert_eq!(poll.added_lines, 1);
+
+    let enc_gb = fresh_session.set_encoding("GB18030").unwrap();
+    assert_eq!(enc_gb.encoding, "GB18030");
+    let enc_utf = fresh_session.set_encoding("UTF-8").unwrap();
+    assert_eq!(enc_utf.encoding, "UTF-8");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn progressive_filter_streams_first_screen_and_cancels_superseded_jobs() {
+    let dir = std::env::temp_dir().join(format!(
+        "omniview_progressive_filter_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("big_progressive.log");
+
+    // Build > 6 MiB log so LargeTextStorage activates without complete_background_index()
+    {
+        let mut f = fs::File::create(&log_path).unwrap();
+        for i in 0..30 {
+            writeln!(f, "2026-12-05T01:00:00Z ERROR stage1-hit-{i}").unwrap();
+        }
+        writeln!(f, "2026-12-05T01:00:01Z WARN 支付TOKEN retry-mixed").unwrap();
+        let filler =
+            "2026-12-05T01:00:02Z INFO normal traffic filler payload 0123456789abcdef0123456789\n";
+        for _ in 0..75_000 {
+            f.write_all(filler.as_bytes()).unwrap();
+        }
+        for i in 0..50 {
+            writeln!(
+                f,
+                "2026-12-05T01:05:00Z ERROR tail-hit-{i} tail_marker_only"
+            )
+            .unwrap();
+        }
+    }
+
+    let uri = ResourceUri::parse(&format!(
+        "file:///{}",
+        log_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    ))
+    .unwrap();
+    let handle = Arc::new(DynamicFileHandle {
+        uri,
+        path: log_path.clone(),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+    assert!(!session.info().indexing_complete);
+
+    // Stage 1 returns immediately at 4 MiB cap with scanning: true and first 30 ERRORs
+    let cancel_1 = CancelToken::new();
+    let (stage1, maybe_job1) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                levels: vec!["error".to_string()],
+                ..Default::default()
+            },
+            &cancel_1,
+        )
+        .unwrap();
+    assert!(stage1.active);
+    assert!(stage1.scanning);
+    assert_eq!(stage1.matched_lines, 30);
+
+    // O(1) offset viewport read works while sparse line index is incomplete
+    let vp1 = session.read_filtered_viewport(0, 20, 0, 256).unwrap();
+    assert_eq!(vp1.lines.len(), 20);
+    assert!(vp1.lines[0].text.contains("stage1-hit-0"));
+
+    // Run background Stage 2 job to completion
+    let job1 = maybe_job1.expect("expected background job for > 4 MiB file");
+    session.run_progressive_filter_job(job1, &cancel_1).unwrap();
+    let done_status = session.filter_status();
+    assert!(!done_status.scanning);
+    assert_eq!(done_status.matched_lines, 80);
+    assert_eq!(done_status.level_counts.error, 80);
+
+    let vp_tail = session.read_filtered_viewport(75, 10, 0, 256).unwrap();
+    assert_eq!(vp_tail.lines.len(), 5);
+    assert!(vp_tail.lines[0].text.contains("tail-hit-45"));
+
+    // Generation cancellation + mixed CJK/ASCII case-insensitive matching
+    let cancel_2 = CancelToken::new();
+    let (cjk_s1, maybe_job2) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                include: "支付token".to_string(),
+                case_sensitive: false,
+                ..Default::default()
+            },
+            &cancel_2,
+        )
+        .unwrap();
+    assert_eq!(cjk_s1.matched_lines, 1);
+
+    // Supersede job2 with job3 before running job2
+    let cancel_3 = CancelToken::new();
+    let (s3, maybe_job3) = session
+        .start_filter_progressive(
+            TextFilterQuery {
+                include: "tail_marker_only".to_string(),
+                case_sensitive: false,
+                ..Default::default()
+            },
+            &cancel_3,
+        )
+        .unwrap();
+    assert_eq!(s3.matched_lines, 0);
+    assert!(s3.scanning);
+
+    if let Some(job2) = maybe_job2 {
+        session.run_progressive_filter_job(job2, &cancel_2).unwrap();
+    }
+    // Stale job2 must not overwrite job3's state
+    assert_eq!(session.filter_status().matched_lines, 0);
+
+    let job3 = maybe_job3.expect("expected job3");
+    session.run_progressive_filter_job(job3, &cancel_3).unwrap();
+    let final_s3 = session.filter_status();
+    assert!(!final_s3.scanning);
+    assert_eq!(final_s3.matched_lines, 50);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_term_include_and_or_and_multi_exclude_filters_accurately() {
+    let sample = concat!(
+        "2026-12-05T01:00:00Z INFO [search-engine] [worker-01] client=10.0.0.1 ok\n",
+        "2026-12-05T01:00:01Z INFO [search-engine] [worker-02] client=10.21.15.100 noise\n",
+        "2026-12-05T01:00:02Z ERROR [search-engine] [worker-01] client=10.21.15.100 timeout\n",
+        "2026-12-05T01:00:03Z ERROR [payment-svc] [worker-03] 支付Timeout healthcheck\n",
+        "2026-12-05T01:00:04Z ERROR [payment-svc] [worker-04] 支付timeout real_issue\n",
+    );
+    let handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/multi_filter.log").unwrap(),
+        data: Arc::new(sample.as_bytes().to_vec()),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+
+    // 1. Multi-include ALL (AND) + multi-exclude (NOR)
+    let and_summary = session
+        .apply_filter(
+            TextFilterQuery {
+                include_terms: vec!["search-engine".to_string(), "worker-01".to_string()],
+                exclude_terms: vec!["10.21.15.100".to_string(), "healthcheck".to_string()],
+                include_mode: FilterCombineMode::All,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(and_summary.matched_lines, 1);
+    let vp_and = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
+    assert_eq!(vp_and.lines[0].line_number, 0);
+
+    // 2. Multi-include ANY (OR) + CJK/ASCII mixed case-insensitive + multi-exclude
+    let or_summary = session
+        .apply_filter(
+            TextFilterQuery {
+                include_terms: vec!["search-engine".to_string(), "支付TIMEOUT".to_string()],
+                exclude_terms: vec!["10.21.15.100".to_string(), "healthcheck".to_string()],
+                include_mode: FilterCombineMode::Any,
+                case_sensitive: false,
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(or_summary.matched_lines, 2);
+    let vp_or = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
+    assert_eq!(vp_or.lines[0].line_number, 0);
+    assert_eq!(vp_or.lines[1].line_number, 4);
+
+    // 3. Multi-term Find (search_multi) mirrors Filter AND/OR + multi-exclude behavior
+    let sink_and = SinkCollector(Mutex::new(Vec::new()));
+    let hits_and = session
+        .search_multi(
+            "",
+            &["search-engine".to_string(), "worker-01".to_string()],
+            "",
+            &["10.21.15.100".to_string(), "healthcheck".to_string()],
+            FilterCombineMode::All,
+            false,
+            false,
+            10,
+            1,
+            &CancelToken::new(),
+            &sink_and,
+        )
+        .unwrap();
+    // Line 0 matches both include terms (2 hit anchors on line 0) and neither exclude term
+    assert_eq!(hits_and, 2);
+    let collected_and = sink_and.0.lock().unwrap();
+    assert_eq!(collected_and.len(), 1);
+    if let EngineEvent::SearchHitBatch { anchors, .. } = &collected_and[0] {
+        assert_eq!(anchors.len(), 2);
+        for a in anchors {
+            if let omniview_core::AnchorCoordinate::TextByteRange { line_hint, .. } = a {
+                assert_eq!(*line_hint, Some(0));
+            }
+        }
+    }
+
+    let sink_or = SinkCollector(Mutex::new(Vec::new()));
+    let hits_or = session
+        .search_multi(
+            "",
+            &["search-engine".to_string(), "支付TIMEOUT".to_string()],
+            "",
+            &["10.21.15.100".to_string(), "healthcheck".to_string()],
+            FilterCombineMode::Any,
+            false,
+            false,
+            10,
+            2,
+            &CancelToken::new(),
+            &sink_or,
+        )
+        .unwrap();
+    // Matches line 0 (search-engine) and line 4 (支付timeout) = 2 hits
+    assert_eq!(hits_or, 2);
+}
+
+#[test]
+fn large_file_exact_filtered_and_zoomed_histogram_streams_without_sampling() {
+    let dir = std::env::temp_dir().join(format!(
+        "omniview_hist_large_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("large_hist.log");
+
+    // > 5 MiB so LargeTextStorage is active cleanly
+    {
+        let mut f = fs::File::create(&log_path).unwrap();
+        for i in 0..70_000u64 {
+            let sec = i % 60;
+            let min = (i / 60) % 60;
+            let hr = i / 3600;
+            if i == 100 || i == 69_900 {
+                writeln!(
+                        f,
+                        "2026-12-05T{hr:02}:{min:02}:{sec:02}Z ERROR [payment-svc] critical_spike line={i} padding_0123456789abcdef0123456789"
+                    )
+                    .unwrap();
+            } else {
+                writeln!(
+                        f,
+                        "2026-12-05T{hr:02}:{min:02}:{sec:02}Z INFO  [api-gateway] healthy traffic line={i} padding_0123456789abcdef0123456789"
+                    )
+                    .unwrap();
+            }
+        }
+    }
+
+    let uri = ResourceUri::parse(&format!(
+        "file:///{}",
+        log_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    ))
+    .unwrap();
+    let handle = Arc::new(DynamicFileHandle {
+        uri,
+        path: log_path.clone(),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+
+    // Unfiltered large histogram -> sampled == false, exact 70,000 matched lines, 2 errors
+    let full = session
+        .compute_time_histogram_with_options(24, None, None, true, &CancelToken::new())
+        .unwrap();
+    assert!(full.has_timestamps);
+    assert!(!full.sampled);
+    assert!(!full.filtered);
+    assert_eq!(full.total_matched, 70_000);
+    assert_eq!(full.total_errors, 2);
+
+    // Apply payment-svc filter, then verify timeline reflects only the 2 filtered ERROR lines
+    session
+        .apply_filter(
+            TextFilterQuery {
+                include: "payment-svc".to_string(),
+                ..Default::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    let filtered_hist = session
+        .compute_time_histogram_with_options(24, None, None, true, &CancelToken::new())
+        .unwrap();
+    assert!(!filtered_hist.sampled);
+    assert!(filtered_hist.filtered);
+    assert_eq!(filtered_hist.total_matched, 2);
+    assert_eq!(filtered_hist.total_errors, 2);
+    assert!(filtered_hist.peak_error_bucket_idx.is_some());
+
+    // Zoom into the first bucket (narrow slice) -> finds only the early error
+    let b0 = &filtered_hist.buckets[0];
+    let zoomed = session
+        .compute_time_histogram_with_options(
+            12,
+            Some(b0.start_ms),
+            Some(b0.end_ms),
+            true,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(zoomed.total_matched, 1);
+    assert_eq!(zoomed.total_errors, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn excerpt_supports_bookmark_context_span_line_numbers_and_markdown_report() {
+    let raw = concat!(
+        "2026-12-05T10:00:00Z INFO line-1 boot\n",
+        "2026-12-05T10:00:01Z INFO line-2 Bearer tok_abc123456\n",
+        "2026-12-05T10:00:02Z WARN line-3 slow\n",
+        "2026-12-05T10:00:03Z INFO line-4 middle\n",
+        "2026-12-05T10:00:04Z INFO line-5 middle\n",
+        "2026-12-05T10:00:05Z INFO line-6 pre-error\n",
+        "2026-12-05T10:00:06Z ERROR line-7 fatal\n",
+        "2026-12-05T10:00:07Z INFO line-8 post-error\n",
+    );
+    let handle = Arc::new(MemHandle {
+        uri: ResourceUri::parse("file:///D:/logs/clip.log").unwrap(),
+        data: Arc::new(raw.as_bytes().to_vec()),
+    });
+    let session = InsightsTestSession::open(handle, "log").unwrap();
+
+    // 1. Bookmarks + context_radius=1 + line numbers (bookmarks 1 and 6 -> lines 0..=2 and 5..=7, gap between 2 and 5)
+    let ctx_res = session
+        .build_excerpt_with_options(
+            TextExcerptSource::Bookmarks,
+            &[1, 6],
+            true,
+            100,
+            &TextExcerptOptions {
+                context_radius: 1,
+                include_line_numbers: true,
+                format: TextExcerptFormat::Plain,
+                title: None,
+                bookmark_meta: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(ctx_res.line_count, 6);
+    assert!(ctx_res.content.contains("L2 ★ |"));
+    assert!(ctx_res.content.contains("L7 ★ |"));
+    assert!(ctx_res.content.contains("[REDACTED_TOKEN]"));
+    assert!(ctx_res.content.contains("--- ... omitted 2 lines ... ---"));
+
+    // 2. BookmarkSpan (#2..=#7 => lines 1..=6 = 6 lines) formatted as Markdown incident report
+    let md_res = session
+        .build_excerpt_with_options(
+            TextExcerptSource::BookmarkSpan,
+            &[1, 6],
+            true,
+            100,
+            &TextExcerptOptions {
+                context_radius: 0,
+                include_line_numbers: true,
+                format: TextExcerptFormat::Markdown,
+                title: Some("clip.log".to_string()),
+                bookmark_meta: vec![
+                    ExcerptBookmarkMeta {
+                        line_number: 1,
+                        note: Some("Entry request".to_string()),
+                        delta_label: Some("Start".to_string()),
+                    },
+                    ExcerptBookmarkMeta {
+                        line_number: 6,
+                        note: Some("Fatal failure".to_string()),
+                        delta_label: Some("+5.00 s".to_string()),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+    assert_eq!(md_res.line_count, 6);
+    assert!(md_res.content.contains("# Log Excerpt: clip.log"));
+    assert!(md_res.content.contains("| #2 | Start | Entry request |"));
+    assert!(md_res.content.contains("| #7 | +5.00 s | Fatal failure |"));
+    assert!(md_res.content.contains("```log"));
+    assert!(md_res.content.contains("[REDACTED_TOKEN]"));
+    assert!(!md_res.content.contains("tok_abc123456"));
+}

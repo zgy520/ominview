@@ -2,7 +2,11 @@ use crate::docx::DocxDoc;
 use crate::pptx::PptxDoc;
 use crate::spreadsheet::SpreadsheetDoc;
 use crate::{OfficeDocumentInfo, OfficeKind, PptxSlideContent, SheetRangeResponse};
-use omniview_core::{AppError, DocumentCapabilities, ResourceHandle};
+use omniview_core::{
+    AppError, AssetPayload, AssetProvider, DocumentCapabilities, DocumentMetadata, DocumentSession,
+    InvokeContext, OutlineNode, ResourceHandle, TextChunk,
+};
+use serde::Deserialize;
 use std::io::Read;
 use std::sync::Arc;
 
@@ -184,6 +188,120 @@ impl OfficeViewerSession {
         found
             .map(|(bytes, mime)| (bytes.clone(), *mime))
             .ok_or_else(|| AppError::file_not_found(media_id))
+    }
+}
+
+impl AssetProvider for OfficeViewerSession {
+    fn read_asset(
+        &self,
+        sub_path: &str,
+        _query: Option<&str>,
+        _ctx: &InvokeContext<'_>,
+    ) -> Result<AssetPayload, AppError> {
+        let trimmed = sub_path.trim_start_matches('/');
+        let media_id = trimmed.strip_prefix("media/").unwrap_or(trimmed).trim();
+        if media_id.is_empty() {
+            return Err(AppError::invalid_uri(sub_path));
+        }
+        let (bytes, mime) = self.read_media(media_id)?;
+        Ok(AssetPayload::from_vec(bytes, mime))
+    }
+}
+
+#[derive(Deserialize)]
+struct SheetRangeArgs {
+    sheet_index: usize,
+    row_start: usize,
+    row_count: usize,
+    col_start: usize,
+    col_count: usize,
+}
+
+#[derive(Deserialize)]
+struct GetSlideArgs {
+    slide_index: u32,
+}
+
+impl DocumentSession for OfficeViewerSession {
+    fn viewer_kind(&self) -> &'static str {
+        "office"
+    }
+
+    fn capabilities(&self) -> DocumentCapabilities {
+        OfficeViewerSession::capabilities(self)
+    }
+
+    fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+        Ok(DocumentMetadata {
+            title: self.title.clone(),
+            mime_or_ext: self.format_ext.clone(),
+            size_bytes: None,
+        })
+    }
+
+    fn outline(&self) -> Result<Vec<OutlineNode>, AppError> {
+        match &self.backend {
+            OfficeBackend::Docx(d) => Ok(d
+                .outline
+                .iter()
+                .map(|item| OutlineNode {
+                    title: item.title.clone(),
+                    level: item.level,
+                })
+                .collect()),
+            OfficeBackend::Pptx(p) => Ok(p
+                .slides
+                .iter()
+                .map(|slide| OutlineNode {
+                    title: slide.title.clone(),
+                    level: 1,
+                })
+                .collect()),
+            OfficeBackend::Spreadsheet(_) | OfficeBackend::LegacyUnsupported => Ok(Vec::new()),
+        }
+    }
+
+    fn extract_text_stream(
+        &self,
+        _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn invoke(
+        self: Arc<Self>,
+        action: &str,
+        payload: serde_json::Value,
+        _ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
+            val.map_err(|e| AppError::internal(format!("serialize office response: {e}")))
+        };
+        match action {
+            "office.get_info" => to_json(serde_json::to_value(self.info())),
+            "office.sheet_range" => {
+                let args: SheetRangeArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid office.sheet_range: {e}")))?;
+                let res = self.read_sheet_range(
+                    args.sheet_index,
+                    args.row_start,
+                    args.row_count,
+                    args.col_start,
+                    args.col_count,
+                )?;
+                to_json(serde_json::to_value(res))
+            }
+            "office.get_slide" => {
+                let args: GetSlideArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid office.get_slide: {e}")))?;
+                to_json(serde_json::to_value(self.get_slide(args.slide_index)?))
+            }
+            _ => Err(AppError::unsupported_action("office", action)),
+        }
+    }
+
+    fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
+        Some(self)
     }
 }
 

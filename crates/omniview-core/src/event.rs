@@ -1,24 +1,85 @@
 use crate::anchor::AnchorCoordinate;
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-/// Zero-dependency cancellation token for background rendering, search, and hashing tasks.
-#[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+struct CancelInner {
+    cancelled: AtomicBool,
+    on_drop: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Drop for CancelInner {
+    fn drop(&mut self) {
+        if let Some(cb) = &self.on_drop {
+            cb();
+        }
+    }
+}
+
+/// Zero-dependency cancellation token with optional RAII cleanup hook when the last clone drops.
+#[derive(Clone)]
+pub struct CancelToken(Arc<CancelInner>);
+
+/// Weak handle used by registries to signal cancellation without keeping the token alive.
+#[derive(Clone)]
+pub struct CancelHandle(Weak<CancelInner>);
+
+impl CancelHandle {
+    pub fn cancel(&self) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CancelToken")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
+}
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl CancelToken {
     pub fn new() -> Self {
-        Self::default()
+        Self(Arc::new(CancelInner {
+            cancelled: AtomicBool::new(false),
+            on_drop: None,
+        }))
+    }
+
+    /// Creates a `(CancelToken, CancelHandle)` pair whose `on_drop` runs automatically
+    /// when the last strong `CancelToken` clone (sync scope or background thread) is dropped.
+    pub fn with_cleanup<F>(on_drop: F) -> (Self, CancelHandle)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let inner = Arc::new(CancelInner {
+            cancelled: AtomicBool::new(false),
+            on_drop: Some(Box::new(on_drop)),
+        });
+        let handle = CancelHandle(Arc::downgrade(&inner));
+        (Self(inner), handle)
     }
 
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.cancelled.store(true, Ordering::Relaxed);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.cancelled.load(Ordering::Relaxed)
     }
 }
 
@@ -52,19 +113,32 @@ pub enum EngineEvent {
         doc_id: u64,
         uri: ResourceUri,
     },
-    TextIndexCompleted {
+    /// Generic format/plugin event envelope preventing format-specific variants from leaking into `omniview-core`.
+    ViewerEvent {
         doc_id: u64,
-        total_lines: u64,
+        viewer_kind: String,
+        topic: String,
+        request_id: Option<u64>,
+        payload: serde_json::Value,
     },
-    PdfSearchProgress {
-        request_id: u64,
+}
+
+impl EngineEvent {
+    pub fn viewer_event(
         doc_id: u64,
-        scanned_pages: u32,
-        total_pages: u32,
-        matches: serde_json::Value,
-        truncated: bool,
-        done: bool,
-    },
+        viewer_kind: impl Into<String>,
+        topic: impl Into<String>,
+        request_id: Option<u64>,
+        payload: serde_json::Value,
+    ) -> Self {
+        Self::ViewerEvent {
+            doc_id,
+            viewer_kind: viewer_kind.into(),
+            topic: topic.into(),
+            request_id,
+            payload,
+        }
+    }
 }
 
 pub trait EventSink: Send + Sync {

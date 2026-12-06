@@ -1,4 +1,5 @@
-import type { PdfPaperToneMode, ThemeId } from '../../store/appStore';
+import type { ThemeId } from '../../store/appStore';
+import type { PdfPaperToneMode } from '../../types/pdf';
 import type { PdfContentBox } from '../../types/engine';
 
 export interface PdfPaperVisualStyle {

@@ -1,8 +1,11 @@
+use crate::anchor::AnchorCoordinate;
 use crate::error::AppError;
+use crate::event::{CancelToken, EventSink};
 use crate::uri::ResourceUri;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +57,32 @@ pub trait VfsProvider: Send + Sync {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
+    /// Optional atomic write port for Phase 2+ editing (ISP: read-only VFS returns `None`).
+    fn as_writer(&self) -> Option<&dyn VfsWriter> {
+        None
+    }
+}
+
+/// Phase 2+ atomic write-back port enforcing temp-write + fsync + replace with optional conflict check.
+pub trait VfsWriter: Send + Sync {
+    fn write_atomic(
+        &self,
+        uri: &ResourceUri,
+        expected_stat: Option<LiveResourceStat>,
+        bytes: &[u8],
+    ) -> Result<LiveResourceStat, AppError>;
+}
+
+/// Core-owned read-only VFS port injected into providers needing auxiliary reads (e.g. Markdown images, image siblings).
+pub trait VfsAccessor: Send + Sync {
+    fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
+    fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
+    fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
+}
+
+/// Core-owned plugin entry resolver port decoupling viewers from `omniview-plugin-host`.
+pub trait PluginResolver: Send + Sync {
+    fn resolve_verified_entry(&self, plugin_id: &str) -> Result<PathBuf, AppError>;
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,14 +114,91 @@ pub struct TextChunk {
     pub byte_offset: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookmarkPreview {
+    pub preview: Option<String>,
+    pub stale: bool,
+}
+
+/// Zero-stamp-coupling document open request; format-specific caches/resolvers live inside each provider.
+pub struct OpenRequest<'a> {
+    pub uri: &'a ResourceUri,
+    pub display_name: &'a str,
+    pub mime_or_ext: &'a str,
+    pub handle: Arc<dyn ResourceHandle>,
+}
+
+/// Unified zero-copy binary asset payload shared by WebView protocols and native FFI shells.
+#[derive(Debug, Clone)]
+pub struct AssetPayload {
+    pub bytes: Arc<[u8]>,
+    pub mime: &'static str,
+}
+
+impl AssetPayload {
+    pub fn from_vec(bytes: Vec<u8>, mime: &'static str) -> Self {
+        Self {
+            bytes: Arc::from(bytes.into_boxed_slice()),
+            mime,
+        }
+    }
+
+    pub fn from_arc(bytes: Arc<[u8]>, mime: &'static str) -> Self {
+        Self { bytes, mime }
+    }
+}
+
+/// Context passed into session-level `invoke` and `AssetProvider::read_asset`.
+pub struct InvokeContext<'a> {
+    pub doc_id: u64,
+    pub doc_uri: &'a ResourceUri,
+    pub request_id: u64,
+    pub cancel: CancelToken,
+    pub sink: Arc<dyn EventSink>,
+}
+
+/// Context passed into provider-level `invoke_provider` (operations not bound to an open `doc_id`).
+pub struct ProviderInvokeContext {
+    pub request_id: u64,
+    pub cancel: CancelToken,
+    pub sink: Arc<dyn EventSink>,
+}
+
 pub trait DocumentProvider: Send + Sync {
     fn id(&self) -> &'static str;
-    fn supported_extensions(&self) -> &'static [&'static str];
-    fn sniff_magic(&self, header: &[u8]) -> bool;
-    fn open(&self, resource: &dyn ResourceHandle) -> Result<Box<dyn DocumentSession>, AppError>;
+    fn viewer_kind(&self) -> &'static str;
+    fn sniff_magic(&self, _header: &[u8], _ext: Option<&str>) -> Option<String> {
+        None
+    }
+    fn match_extension(&self, _ext: &str) -> Option<String> {
+        None
+    }
+    fn sniff_heuristic(&self, _header: &[u8], _ext: Option<&str>) -> Option<String> {
+        None
+    }
+    fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError>;
+    fn invoke_provider(
+        &self,
+        action: &str,
+        _payload: serde_json::Value,
+        _ctx: &ProviderInvokeContext,
+    ) -> Result<serde_json::Value, AppError> {
+        Err(AppError::unsupported_action(self.viewer_kind(), action))
+    }
+}
+
+/// Capability facet for serving binary assets (images, rendered PDF pages, Office media, EPUB resources).
+pub trait AssetProvider: Send + Sync {
+    fn read_asset(
+        &self,
+        sub_path: &str,
+        query: Option<&str>,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<AssetPayload, AppError>;
 }
 
 pub trait DocumentSession: Send + Sync {
+    fn viewer_kind(&self) -> &'static str;
     fn capabilities(&self) -> DocumentCapabilities;
     fn metadata(&self) -> Result<DocumentMetadata, AppError>;
     fn outline(&self) -> Result<Vec<OutlineNode>, AppError>;
@@ -100,16 +206,56 @@ pub trait DocumentSession: Send + Sync {
         &self,
         sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
     ) -> Result<(), AppError>;
+    /// Optional post-open hook for viewer-owned background tasks (e.g. sparse line indexing).
+    fn on_opened(self: Arc<Self>, _doc_id: u64, _cancel: CancelToken, _sink: Arc<dyn EventSink>) {}
+    /// Hydrates human-readable preview snippets and staleness flags for stored bookmarks.
+    fn hydrate_bookmark_previews(
+        &self,
+        anchors: &[AnchorCoordinate],
+    ) -> Result<Vec<BookmarkPreview>, AppError> {
+        Ok(vec![BookmarkPreview::default(); anchors.len()])
+    }
+    /// Dual-track command dispatch (Track B): handles format-specific actions without engine downcasting.
+    fn invoke(
+        self: Arc<Self>,
+        action: &str,
+        _payload: serde_json::Value,
+        _ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        Err(AppError::unsupported_action(self.viewer_kind(), action))
+    }
+    fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
+        None
+    }
+    fn as_editable(&self) -> Option<&dyn EditableDocument> {
+        None
+    }
+    fn as_exportable(&self) -> Option<&dyn ExportableDocument> {
+        None
+    }
 }
 
+/// Phase 2+ editing capability using `&self` + interior mutability so sessions work safely inside `Arc<dyn DocumentSession>`.
 pub trait EditableDocument: DocumentSession {
-    fn apply_patch(&mut self, patch_json: serde_json::Value) -> Result<(), AppError>;
-    fn save(&mut self, target_uri: &ResourceUri) -> Result<(), AppError>;
+    fn is_dirty(&self) -> bool;
+    fn apply_patch(&self, patch_json: serde_json::Value) -> Result<serde_json::Value, AppError>;
+    fn undo(&self) -> Result<bool, AppError>;
+    fn redo(&self) -> Result<bool, AppError>;
+    fn save(
+        &self,
+        writer: &dyn VfsWriter,
+        target_uri: &ResourceUri,
+    ) -> Result<LiveResourceStat, AppError>;
 }
 
 pub trait ExportableDocument: DocumentSession {
     fn supported_targets(&self) -> &'static [&'static str];
-    fn export_to(&self, target_ext: &str, out_uri: &ResourceUri) -> Result<(), AppError>;
+    fn export_to(
+        &self,
+        target_ext: &str,
+        writer: &dyn VfsWriter,
+        out_uri: &ResourceUri,
+    ) -> Result<(), AppError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -90,11 +90,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     useAppStore.setState({
       tabs: [],
       activeDocId: null,
-      tabViewStates: {},
-      imageViewStates: {},
-      epubViewStates: {},
-      pdfViewStates: {},
-      officeViewStates: {},
+      viewerStates: {},
       recentFiles: [],
       theme: 'light',
       locale: 'en',

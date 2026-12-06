@@ -30,7 +30,7 @@ const logTab: DocOpenResponse = {
 describe('Slice P0: Log filter view, context expansion, level facets, and Smart Tail -F', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useAppStore.setState({ tabs: [], activeDocId: null, tabViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   afterEach(() => {

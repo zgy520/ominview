@@ -5,7 +5,10 @@ use crate::tile_pyramid::{
     PREVIEW_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
 };
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader};
-use omniview_core::{AppError, ResourceHandle};
+use omniview_core::{
+    AppError, AssetPayload, AssetProvider, DocumentCapabilities, DocumentMetadata, DocumentSession,
+    InvokeContext, OutlineNode, ResourceHandle, TextChunk, VfsAccessor,
+};
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Cursor, Read};
 use std::sync::Arc;
@@ -51,14 +54,32 @@ enum ImagePayload {
     Tiled(TilePyramid),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageSiblingItem {
+    pub uri: String,
+    pub display_name: String,
+}
+
 pub struct ImageViewerSession {
+    title: String,
     info: ImageDocumentInfo,
     payload: ImagePayload,
+    vfs: Option<Arc<dyn VfsAccessor>>,
 }
 
 impl ImageViewerSession {
+    pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn VfsAccessor>) {
+        self.vfs = Some(vfs);
+    }
     pub fn open(handle: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
         let ext_lower = mime_or_ext.to_ascii_lowercase();
+        let title = handle
+            .uri()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or("image")
+            .to_string();
         let file_size_hint = handle.size_bytes();
 
         if ext_lower == "svg" {
@@ -87,11 +108,13 @@ impl ImageViewerSession {
                 exif: ImageExifMetadata::default(),
             };
             return Ok(Self {
+                title,
                 info,
                 payload: ImagePayload::InMemory {
                     bytes: sanitized,
                     mime: "image/svg+xml",
                 },
+                vfs: None,
             });
         }
 
@@ -167,12 +190,14 @@ impl ImageViewerSession {
 
         if is_tiled {
             return Ok(Self {
+                title,
                 info,
                 payload: ImagePayload::Tiled(TilePyramid::new(
                     handle,
                     exif.orientation,
                     detected_fmt,
                 )),
+                vfs: None,
             });
         }
 
@@ -191,11 +216,13 @@ impl ImageViewerSession {
             let oriented = apply_exif_orientation(decoded, exif.orientation);
             let png_bytes = encode_png(&oriented)?;
             return Ok(Self {
+                title,
                 info,
                 payload: ImagePayload::InMemory {
                     bytes: png_bytes,
                     mime: "image/png",
                 },
+                vfs: None,
             });
         }
 
@@ -204,7 +231,12 @@ impl ImageViewerSession {
             Some(bytes) => ImagePayload::InMemory { bytes, mime },
             None => ImagePayload::StreamHandle { handle, mime },
         };
-        Ok(Self { info, payload })
+        Ok(Self {
+            title,
+            info,
+            payload,
+            vfs: None,
+        })
     }
 
     pub fn info(&self) -> ImageDocumentInfo {
@@ -252,6 +284,105 @@ fn probe_raster_metadata(
             format_hint,
             None,
         ),
+    }
+}
+
+impl AssetProvider for ImageViewerSession {
+    fn read_asset(
+        &self,
+        sub_path: &str,
+        _query: Option<&str>,
+        _ctx: &InvokeContext<'_>,
+    ) -> Result<AssetPayload, AppError> {
+        let parts: Vec<&str> = sub_path
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let kind = match parts.as_slice() {
+            ["raw"] => ImageAssetKind::Raw,
+            ["preview"] => ImageAssetKind::Preview,
+            ["tile", z, x, y] => {
+                let z = z
+                    .parse::<u32>()
+                    .map_err(|_| AppError::invalid_uri(sub_path))?;
+                let x = x
+                    .parse::<u32>()
+                    .map_err(|_| AppError::invalid_uri(sub_path))?;
+                let y = y
+                    .parse::<u32>()
+                    .map_err(|_| AppError::invalid_uri(sub_path))?;
+                ImageAssetKind::Tile { z, x, y }
+            }
+            _ => return Err(AppError::invalid_uri(sub_path)),
+        };
+        let (bytes, mime) = self.read_asset(kind)?;
+        Ok(AssetPayload::from_vec(bytes, mime))
+    }
+}
+
+impl DocumentSession for ImageViewerSession {
+    fn viewer_kind(&self) -> &'static str {
+        "image"
+    }
+
+    fn capabilities(&self) -> DocumentCapabilities {
+        DocumentCapabilities {
+            read: true,
+            search: false,
+            outline: false,
+            text_extract: false,
+            edit: false,
+            export: false,
+        }
+    }
+
+    fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+        Ok(DocumentMetadata {
+            title: self.title.clone(),
+            mime_or_ext: self.info.format.to_ascii_lowercase(),
+            size_bytes: Some(self.info.file_size),
+        })
+    }
+
+    fn outline(&self) -> Result<Vec<OutlineNode>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn extract_text_stream(
+        &self,
+        _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn invoke(
+        self: Arc<Self>,
+        action: &str,
+        _payload: serde_json::Value,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
+            val.map_err(|e| AppError::internal(format!("serialize image response: {e}")))
+        };
+        match action {
+            "image.get_info" => to_json(serde_json::to_value(self.info())),
+            "image.list_siblings" => {
+                let siblings = match &self.vfs {
+                    Some(vfs) => crate::provider::list_siblings_via_vfs(vfs.as_ref(), ctx.doc_uri)?,
+                    None => vec![ImageSiblingItem {
+                        uri: ctx.doc_uri.as_str().to_string(),
+                        display_name: self.title.clone(),
+                    }],
+                };
+                to_json(serde_json::to_value(siblings))
+            }
+            _ => Err(AppError::unsupported_action("image", action)),
+        }
+    }
+
+    fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
+        Some(self)
     }
 }
 

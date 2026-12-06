@@ -38,6 +38,11 @@ pub enum AnchorCoordinate {
         text_quote: String,
         url_fragment: Option<String>,
     },
+    /// Open extension anchor for optional/third-party plugins without modifying `omniview-core`.
+    Custom {
+        format: String,
+        payload: serde_json::Value,
+    },
 }
 
 #[cfg(test)]

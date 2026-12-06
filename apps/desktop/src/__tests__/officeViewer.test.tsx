@@ -37,7 +37,7 @@ describe('OfficeViewer component', () => {
     useAppStore.setState({
       tabs: [],
       activeDocId: null,
-      officeViewStates: {},
+      viewerStates: {},
     });
   });
 

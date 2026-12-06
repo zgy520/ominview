@@ -1,0 +1,2056 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
+import { engineClient } from '../../services/engineClient';
+import type { AnchorCoordinate } from '../../types/core';
+import type {
+  FilterCombineMode,
+  TextDocumentInfo,
+  TextFilterQuery,
+  TextFilterSummary,
+  TextLineSlice,
+  TextViewMode,
+} from '../../types/text';
+import type { HighlightRule, HighlightSlot } from './utils/logHighlight';
+import {
+  clearUnpinnedHistory,
+  loadSearchHistory,
+  recordSearchHistory,
+  removeHistoryItem,
+  saveSearchHistory,
+  togglePinHistoryItem,
+  type SearchHistoryItem,
+  type SearchPreset,
+} from './utils/searchHistory';
+import type { FilterChipItem } from './utils/textViewerHelpers';
+import type { GroupedSearchHitRow } from './SearchResultsDrawer';
+import type { TextTimeRange } from './useTextTimeline';
+
+export interface RunSearchOrFilterOptions {
+  mode: 'find' | 'filter';
+  query: string;
+  exclude: string;
+  includeTerms?: FilterChipItem[];
+  excludeTerms?: FilterChipItem[];
+  combineMode?: FilterCombineMode;
+  caseSens: boolean;
+  regex: boolean;
+  levels: string[];
+  keepStacks?: boolean;
+  timeRange?: TextTimeRange | null;
+  initialFilterStartIndex?: number;
+  commitHistoryMode?: 'none' | 'dwell' | 'immediate';
+}
+
+export interface TextSearchFilterActions {
+  jumpToLine: (lineNum: number) => void;
+  clearTimelineSelection: () => void;
+  getSelectedTimeRange: () => TextTimeRange | null;
+  getWheelFilterState: () => { isFilterActive: boolean; activeStartRow: number };
+  getMarkdownHitCount: () => number;
+  stepMarkdownHit: (delta: number) => void;
+}
+
+export interface RestoreSearchStateParams {
+  searchOpen: boolean;
+  searchMode: 'find' | 'filter';
+  searchQuery: string;
+  excludeQuery: string;
+  includeChips: FilterChipItem[];
+  excludeChips: FilterChipItem[];
+  includeMode: FilterCombineMode;
+  selectedLevels: string[];
+  includeStackTraces: boolean;
+  caseSensitive: boolean;
+  useRegex: boolean;
+  resultsDrawerOpen: boolean;
+  filterStartIndex: number;
+  highlightRules: HighlightRule[];
+  timeRange: TextTimeRange | null;
+}
+
+export interface UseTextSearchFilterParams {
+  docId: number;
+  maxCols: number;
+  overscanRows: number;
+  viewMode: TextViewMode;
+  setViewMode: Dispatch<SetStateAction<TextViewMode>>;
+  setInfo: Dispatch<SetStateAction<TextDocumentInfo | null>>;
+  startLine: number;
+  focusedLine: TextLineSlice | null;
+  setFocusedLine: Dispatch<SetStateAction<TextLineSlice | null>>;
+  activeDocIdRef: MutableRefObject<number>;
+  viewportSeqRef: MutableRefObject<number>;
+  needsScrollSyncRef: MutableRefObject<boolean>;
+  visibleRowsRef: MutableRefObject<number>;
+  fetchRowsRef: MutableRefObject<number>;
+  pendingRevealRef: MutableRefObject<{ lineNumber: number; slot?: HighlightSlot } | null>;
+  actionsRef: MutableRefObject<TextSearchFilterActions>;
+  t: (key: string, params?: Record<string, unknown>) => string;
+}
+
+export function useTextSearchFilter({
+  docId,
+  maxCols,
+  overscanRows,
+  viewMode,
+  setViewMode,
+  setInfo,
+  startLine,
+  focusedLine,
+  setFocusedLine,
+  activeDocIdRef,
+  viewportSeqRef,
+  needsScrollSyncRef,
+  visibleRowsRef,
+  fetchRowsRef,
+  pendingRevealRef,
+  actionsRef,
+  t,
+}: UseTextSearchFilterParams) {
+  const activeSearchIdRef = useRef<number>(0);
+  const activeFilterIdRef = useRef<number>(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchBarContainerRef = useRef<HTMLDivElement>(null);
+  const searchDebounceRef = useRef<number | null>(null);
+  const historyCommitTimerRef = useRef<number | null>(null);
+  const pendingHitBatchRef = useRef<AnchorCoordinate[]>([]);
+  const hitFlushTimerRef = useRef<number | null>(null);
+  const csvFilterTimerRef = useRef<number | null>(null);
+  const filterChipSeqRef = useRef<number>(1);
+  const skipNextFilterReloadRef = useRef<boolean>(false);
+
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [searchMode, setSearchMode] = useState<'find' | 'filter'>('find');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [excludeQuery, setExcludeQuery] = useState<string>('');
+  const [caseSensitive, setCaseSensitive] = useState<boolean>(false);
+  const [useRegex, setUseRegex] = useState<boolean>(false);
+  const [selectedLevels, setSelectedLevels] = useState<string[]>([]);
+  const [includeStackTraces, setIncludeStackTraces] = useState<boolean>(true);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchHits, setSearchHits] = useState<AnchorCoordinate[]>([]);
+  const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
+  const [searchScanning, setSearchScanning] = useState<boolean>(false);
+  const [resultsDrawerOpen, setResultsDrawerOpen] = useState<boolean>(false);
+  const [drawerCacheEpoch, setDrawerCacheEpoch] = useState<number>(0);
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() =>
+    loadSearchHistory(),
+  );
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [historyCycleIdx, setHistoryCycleIdx] = useState<number>(-1);
+
+  const [includeChips, setIncludeChips] = useState<FilterChipItem[]>([]);
+  const [excludeChips, setExcludeChips] = useState<FilterChipItem[]>([]);
+  const [includeMode, setIncludeMode] = useState<FilterCombineMode>('all');
+  const [filterStartIndex, setFilterStartIndex] = useState<number>(0);
+  const [filteredLines, setFilteredLines] = useState<TextLineSlice[]>([]);
+  const [filterSummary, setFilterSummary] = useState<TextFilterSummary | null>(null);
+  const [expandedContexts, setExpandedContexts] = useState<
+    Record<number, { radius: number; lines: TextLineSlice[] }>
+  >({});
+
+  const [csvHeaderLine, setCsvHeaderLine] = useState<string | null>(null);
+  const [csvFilterQuery, setCsvFilterQuery] = useState<string>('');
+  const [csvFilterPending, setCsvFilterPending] = useState<boolean>(false);
+
+  const [highlightRules, setHighlightRules] = useState<HighlightRule[]>([]);
+  const [newHighlightInput, setNewHighlightInput] = useState<string>('');
+
+  const isCsvFilterActive =
+    viewMode === 'csv_table' &&
+    csvFilterQuery.trim().length > 0 &&
+    Boolean(filterSummary?.active);
+  const isFilterActive =
+    (searchMode === 'filter' || isCsvFilterActive) && Boolean(filterSummary?.active);
+  const isFilterScanning = isFilterActive && Boolean(filterSummary?.scanning);
+
+  const latestFilteredStateRef = useRef({
+    filteredLinesLen: 0,
+    filterStartIndex: 0,
+  });
+  latestFilteredStateRef.current = {
+    filteredLinesLen: filteredLines.length,
+    filterStartIndex,
+  };
+
+  const loadFilteredViewport = useCallback(
+    async (idx: number, col: number) => {
+      const seq = ++viewportSeqRef.current;
+      const resp = await engineClient.textReadFilteredViewport(
+        docId,
+        idx,
+        fetchRowsRef.current,
+        col,
+        maxCols,
+      );
+      if (seq !== viewportSeqRef.current) return;
+      setFilteredLines(resp.lines);
+      setFilterSummary((prev) =>
+        prev
+          ? {
+              ...prev,
+              matched_lines: resp.total_matched,
+            }
+          : prev,
+      );
+      setInfo((prev) => (prev ? { ...prev, total_lines: resp.total_lines } : prev));
+    },
+    [docId, fetchRowsRef, maxCols, setInfo, viewportSeqRef],
+  );
+
+  const flushPendingHitBatch = useCallback(() => {
+    if (hitFlushTimerRef.current !== null) {
+      window.clearTimeout(hitFlushTimerRef.current);
+      hitFlushTimerRef.current = null;
+    }
+    if (pendingHitBatchRef.current.length === 0) return;
+    const chunk = pendingHitBatchRef.current;
+    pendingHitBatchRef.current = [];
+    setSearchHits((prev) => [...prev, ...chunk]);
+  }, []);
+
+  const enqueueSearchHitBatch = useCallback(
+    (requestId: number, anchors: AnchorCoordinate[]) => {
+      if (requestId !== activeSearchIdRef.current) return;
+      pendingHitBatchRef.current.push(...anchors);
+      if (hitFlushTimerRef.current === null) {
+        hitFlushTimerRef.current = window.setTimeout(() => {
+          flushPendingHitBatch();
+        }, 50);
+      }
+    },
+    [flushPendingHitBatch],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (hitFlushTimerRef.current !== null) {
+        window.clearTimeout(hitFlushTimerRef.current);
+      }
+      if (searchDebounceRef.current !== null) {
+        window.clearTimeout(searchDebounceRef.current);
+      }
+      if (historyCommitTimerRef.current !== null) {
+        window.clearTimeout(historyCommitTimerRef.current);
+      }
+      if (csvFilterTimerRef.current !== null) {
+        window.clearTimeout(csvFilterTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Poll progressive background filter scan and pull first screen if Stage 1 had sparse matches
+  useEffect(() => {
+    if (!isFilterScanning) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void engineClient
+        .textFilterStatus(docId)
+        .then((next) => {
+          if (cancelled || !next.active) return;
+          setFilterSummary(next);
+          const { filteredLinesLen, filterStartIndex: curStart } = latestFilteredStateRef.current;
+          if (
+            filteredLinesLen < visibleRowsRef.current + overscanRows &&
+            next.matched_lines > curStart + filteredLinesLen
+          ) {
+            void loadFilteredViewport(curStart, 0);
+          }
+        })
+        .catch(() => {});
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isFilterScanning, docId, loadFilteredViewport, overscanRows, visibleRowsRef]);
+
+  const cancelPendingSearchTimers = useCallback(() => {
+    if (searchDebounceRef.current !== null) {
+      window.clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    if (historyCommitTimerRef.current !== null) {
+      window.clearTimeout(historyCommitTimerRef.current);
+      historyCommitTimerRef.current = null;
+    }
+  }, []);
+
+  const commitHistoryEntry = useCallback(
+    (
+      entry: {
+        mode: 'find' | 'filter';
+        query: string;
+        exclude: string;
+        includeTerms?: FilterChipItem[];
+        excludeTerms?: FilterChipItem[];
+        combineMode?: FilterCombineMode;
+        caseSens: boolean;
+        regex: boolean;
+        levels: string[];
+      },
+      forcePinned?: boolean,
+    ) => {
+      const incTerms = (entry.includeTerms ?? [])
+        .filter((c) => c.enabled && c.term.trim().length > 0)
+        .map((c) => c.term.trim());
+      const excTerms = (entry.excludeTerms ?? [])
+        .filter((c) => c.enabled && c.term.trim().length > 0)
+        .map((c) => c.term.trim());
+      setSearchHistory((prev) => {
+        const next = recordSearchHistory(prev, {
+          query: entry.query,
+          exclude: entry.exclude,
+          ...(incTerms.length > 0 ? { includeTerms: incTerms } : {}),
+          ...(excTerms.length > 0 ? { excludeTerms: excTerms } : {}),
+          ...(entry.combineMode === 'any' ? { includeMode: 'any' } : {}),
+          mode: entry.mode,
+          caseSensitive: entry.caseSens,
+          useRegex: entry.regex,
+          levels: entry.levels,
+          ...(forcePinned !== undefined ? { forcePinned } : {}),
+        });
+        saveSearchHistory(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const scheduleHistoryCommit = useCallback(
+    (entry: {
+      mode: 'find' | 'filter';
+      query: string;
+      exclude: string;
+      includeTerms?: FilterChipItem[];
+      excludeTerms?: FilterChipItem[];
+      combineMode?: FilterCombineMode;
+      caseSens: boolean;
+      regex: boolean;
+      levels: string[];
+    }) => {
+      if (historyCommitTimerRef.current !== null) {
+        window.clearTimeout(historyCommitTimerRef.current);
+        historyCommitTimerRef.current = null;
+      }
+      const hasChips =
+        (entry.includeTerms ?? []).some((c) => c.enabled && c.term.trim().length > 0) ||
+        (entry.excludeTerms ?? []).some((c) => c.enabled && c.term.trim().length > 0);
+      if (!entry.query.trim() && !entry.exclude.trim() && entry.levels.length === 0 && !hasChips) {
+        return;
+      }
+      historyCommitTimerRef.current = window.setTimeout(() => {
+        historyCommitTimerRef.current = null;
+        commitHistoryEntry(entry);
+      }, 1200);
+    },
+    [commitHistoryEntry],
+  );
+
+  const resetBackendFilterIfActive = useCallback(
+    (wasActive: boolean) => {
+      if (activeFilterIdRef.current > 0) {
+        void engineClient.requestCancel(activeFilterIdRef.current);
+      }
+      const nextFilterId = activeFilterIdRef.current + 1;
+      activeFilterIdRef.current = nextFilterId;
+      if (wasActive) {
+        void engineClient
+          .textFilterApply(
+            docId,
+            {
+              include: '',
+              exclude: '',
+              case_sensitive: false,
+              use_regex: false,
+              levels: [],
+            },
+            nextFilterId,
+          )
+          .catch(() => {});
+      }
+    },
+    [docId],
+  );
+
+  const clearFilterViewState = useCallback(() => {
+    resetBackendFilterIfActive(Boolean(filterSummary?.active));
+    setFilterSummary(null);
+    setFilteredLines([]);
+    setExpandedContexts({});
+    needsScrollSyncRef.current = true;
+  }, [filterSummary?.active, needsScrollSyncRef, resetBackendFilterIfActive]);
+
+  const handleClearAllFilters = useCallback(() => {
+    cancelPendingSearchTimers();
+    if (activeSearchIdRef.current > 0) {
+      void engineClient.requestCancel(activeSearchIdRef.current);
+      activeSearchIdRef.current += 1;
+    }
+    pendingHitBatchRef.current = [];
+    if (hitFlushTimerRef.current !== null) {
+      window.clearTimeout(hitFlushTimerRef.current);
+      hitFlushTimerRef.current = null;
+    }
+    if (csvFilterTimerRef.current !== null) {
+      window.clearTimeout(csvFilterTimerRef.current);
+      csvFilterTimerRef.current = null;
+    }
+    setCsvFilterQuery('');
+    setCsvFilterPending(false);
+    resetBackendFilterIfActive(Boolean(filterSummary?.active));
+    setSearchScanning(false);
+    setSearchHits([]);
+    setActiveHitIdx(0);
+    setSearchQuery('');
+    setExcludeQuery('');
+    setIncludeChips([]);
+    setExcludeChips([]);
+    setIncludeMode('all');
+    setSelectedLevels([]);
+    actionsRef.current.clearTimelineSelection();
+    setFilterSummary(null);
+    setFilteredLines([]);
+    setExpandedContexts({});
+    setSearchError(null);
+    setHistoryCycleIdx(-1);
+    needsScrollSyncRef.current = true;
+  }, [
+    actionsRef,
+    cancelPendingSearchTimers,
+    filterSummary?.active,
+    needsScrollSyncRef,
+    resetBackendFilterIfActive,
+  ]);
+
+  const closeSearchBarAndReset = useCallback(() => {
+    handleClearAllFilters();
+    setSearchOpen(false);
+    setHistoryOpen(false);
+    setResultsDrawerOpen(false);
+    setSearchMode('find');
+  }, [handleClearAllFilters]);
+
+  const runSearchOrFilter = useCallback(
+    async (opts: RunSearchOrFilterOptions) => {
+      setSearchError(null);
+      if (opts.mode === 'find') {
+        if (activeSearchIdRef.current > 0) {
+          await engineClient.requestCancel(activeSearchIdRef.current);
+        }
+        const nextId = activeSearchIdRef.current + 1;
+        activeSearchIdRef.current = nextId;
+        pendingHitBatchRef.current = [];
+        if (hitFlushTimerRef.current !== null) {
+          window.clearTimeout(hitFlushTimerRef.current);
+          hitFlushTimerRef.current = null;
+        }
+        setSearchHits([]);
+        setActiveHitIdx(0);
+        const activeIncludeTerms = (opts.includeTerms ?? includeChips)
+          .filter((c) => c.enabled && c.term.trim().length > 0)
+          .map((c) => c.term.trim());
+        const activeExcludeTerms = (opts.excludeTerms ?? excludeChips)
+          .filter((c) => c.enabled && c.term.trim().length > 0)
+          .map((c) => c.term.trim());
+        const effectiveCombineMode = opts.combineMode ?? includeMode;
+        if (!opts.query.trim() && activeIncludeTerms.length === 0) {
+          setSearchScanning(false);
+          return;
+        }
+        setSearchScanning(true);
+        try {
+          const hasMultiOptions =
+            activeIncludeTerms.length > 0 ||
+            activeExcludeTerms.length > 0 ||
+            effectiveCombineMode === 'any';
+          if (hasMultiOptions) {
+            await engineClient.textSearch(
+              docId,
+              opts.query,
+              opts.caseSens,
+              nextId,
+              opts.regex,
+              opts.exclude,
+              {
+                includeTerms: activeIncludeTerms,
+                excludeTerms: activeExcludeTerms,
+                includeMode: effectiveCombineMode,
+              },
+            );
+          } else {
+            await engineClient.textSearch(
+              docId,
+              opts.query,
+              opts.caseSens,
+              nextId,
+              opts.regex,
+              opts.exclude,
+            );
+          }
+          if (nextId === activeSearchIdRef.current) {
+            flushPendingHitBatch();
+            setSearchScanning(false);
+            if (opts.commitHistoryMode === 'immediate') {
+              commitHistoryEntry(opts);
+            } else if (opts.commitHistoryMode === 'dwell') {
+              scheduleHistoryCommit(opts);
+            }
+          }
+        } catch {
+          if (nextId === activeSearchIdRef.current) {
+            flushPendingHitBatch();
+            setSearchScanning(false);
+            setSearchError(t('text_viewer.invalid_regex'));
+          }
+        }
+        return;
+      }
+
+      // Filter mode: bump activeSearchIdRef so stale in-flight find errors cannot overwrite filter state.
+      if (csvFilterTimerRef.current !== null) {
+        window.clearTimeout(csvFilterTimerRef.current);
+        csvFilterTimerRef.current = null;
+      }
+      setCsvFilterQuery('');
+      setCsvFilterPending(false);
+      if (activeSearchIdRef.current > 0) {
+        await engineClient.requestCancel(activeSearchIdRef.current);
+      }
+      activeSearchIdRef.current += 1;
+      setSearchScanning(false);
+      if (activeFilterIdRef.current > 0) {
+        await engineClient.requestCancel(activeFilterIdRef.current);
+      }
+      const nextFilterId = activeFilterIdRef.current + 1;
+      activeFilterIdRef.current = nextFilterId;
+      setExpandedContexts({});
+      const effectiveRange =
+        opts.timeRange !== undefined ? opts.timeRange : actionsRef.current.getSelectedTimeRange();
+      const effectiveKeepStacks = opts.keepStacks ?? includeStackTraces;
+      const activeIncludeTerms = (opts.includeTerms ?? includeChips)
+        .filter((c) => c.enabled && c.term.trim().length > 0)
+        .map((c) => c.term.trim());
+      const activeExcludeTerms = (opts.excludeTerms ?? excludeChips)
+        .filter((c) => c.enabled && c.term.trim().length > 0)
+        .map((c) => c.term.trim());
+      const effectiveCombineMode = opts.combineMode ?? includeMode;
+      const filterPayload: TextFilterQuery = {
+        include: opts.query,
+        exclude: opts.exclude,
+        ...(activeIncludeTerms.length > 0 ? { include_terms: activeIncludeTerms } : {}),
+        ...(activeExcludeTerms.length > 0 ? { exclude_terms: activeExcludeTerms } : {}),
+        ...(effectiveCombineMode === 'any' ? { include_mode: 'any' } : {}),
+        case_sensitive: opts.caseSens,
+        use_regex: opts.regex,
+        levels: opts.levels,
+        ...(!effectiveKeepStacks ? { include_stack_traces: false } : {}),
+        ...(effectiveRange
+          ? {
+              start_ts_ms: effectiveRange.startMs,
+              end_ts_ms: effectiveRange.endMs,
+            }
+          : {}),
+      };
+      try {
+        const summary = await engineClient.textFilterApply(docId, filterPayload, nextFilterId);
+        if (nextFilterId !== activeFilterIdRef.current) return;
+        const requestedStart = Math.max(0, opts.initialFilterStartIndex ?? 0);
+        const targetFilterStart =
+          summary.matched_lines > 0
+            ? Math.min(requestedStart, Math.max(0, summary.matched_lines - 1))
+            : 0;
+        const wheelState = actionsRef.current.getWheelFilterState();
+        skipNextFilterReloadRef.current =
+          summary.active &&
+          (!wheelState.isFilterActive || wheelState.activeStartRow !== targetFilterStart);
+        setFilterSummary(summary);
+        setFilterStartIndex(targetFilterStart);
+        needsScrollSyncRef.current = true;
+        if (summary.active) {
+          const vp = await engineClient.textReadFilteredViewport(
+            docId,
+            targetFilterStart,
+            visibleRowsRef.current + overscanRows,
+            0,
+            maxCols,
+          );
+          if (nextFilterId !== activeFilterIdRef.current) return;
+          setFilteredLines(vp.lines);
+          if (opts.commitHistoryMode === 'immediate') {
+            commitHistoryEntry(opts);
+          } else if (opts.commitHistoryMode === 'dwell') {
+            scheduleHistoryCommit(opts);
+          }
+        } else {
+          setFilteredLines([]);
+        }
+      } catch {
+        setSearchError(t('text_viewer.invalid_regex'));
+      }
+    },
+    [
+      actionsRef,
+      commitHistoryEntry,
+      docId,
+      excludeChips,
+      flushPendingHitBatch,
+      includeChips,
+      includeMode,
+      includeStackTraces,
+      maxCols,
+      needsScrollSyncRef,
+      overscanRows,
+      scheduleHistoryCommit,
+      t,
+      visibleRowsRef,
+    ],
+  );
+  const runSearchOrFilterRef = useRef(runSearchOrFilter);
+  runSearchOrFilterRef.current = runSearchOrFilter;
+
+  const handleCsvFilterChange = useCallback(
+    (rawQuery: string) => {
+      if (csvFilterTimerRef.current !== null) {
+        window.clearTimeout(csvFilterTimerRef.current);
+        csvFilterTimerRef.current = null;
+      }
+      setCsvFilterQuery(rawQuery);
+      const trimmed = rawQuery.trim();
+      if (!trimmed) {
+        setCsvFilterPending(false);
+        if (searchMode === 'filter') {
+          void runSearchOrFilterRef.current({
+            mode: 'filter',
+            query: searchQuery,
+            exclude: excludeQuery,
+            caseSens: caseSensitive,
+            regex: useRegex,
+            levels: selectedLevels,
+            commitHistoryMode: 'none',
+          });
+        } else {
+          clearFilterViewState();
+        }
+        return;
+      }
+      setCsvFilterPending(true);
+      const targetDocId = docId;
+      csvFilterTimerRef.current = window.setTimeout(() => {
+        csvFilterTimerRef.current = null;
+        void (async () => {
+          if (activeDocIdRef.current !== targetDocId) return;
+          if (activeFilterIdRef.current > 0) {
+            await engineClient.requestCancel(activeFilterIdRef.current);
+          }
+          const nextFilterId = activeFilterIdRef.current + 1;
+          activeFilterIdRef.current = nextFilterId;
+          try {
+            const summary = await engineClient.textFilterApply(
+              targetDocId,
+              {
+                include: trimmed,
+                exclude: '',
+                case_sensitive: false,
+                use_regex: false,
+                levels: [],
+                include_stack_traces: false,
+              },
+              nextFilterId,
+            );
+            if (
+              nextFilterId !== activeFilterIdRef.current ||
+              activeDocIdRef.current !== targetDocId
+            ) {
+              return;
+            }
+            const wheelState = actionsRef.current.getWheelFilterState();
+            skipNextFilterReloadRef.current =
+              summary.active &&
+              (!wheelState.isFilterActive || wheelState.activeStartRow !== 0);
+            setFilterSummary(summary);
+            setFilterStartIndex(0);
+            needsScrollSyncRef.current = true;
+            if (summary.active) {
+              const vp = await engineClient.textReadFilteredViewport(
+                targetDocId,
+                0,
+                visibleRowsRef.current + overscanRows,
+                0,
+                maxCols,
+              );
+              if (
+                nextFilterId !== activeFilterIdRef.current ||
+                activeDocIdRef.current !== targetDocId
+              ) {
+                return;
+              }
+              setFilteredLines(vp.lines);
+            } else {
+              setFilteredLines([]);
+            }
+          } finally {
+            if (
+              nextFilterId === activeFilterIdRef.current &&
+              activeDocIdRef.current === targetDocId
+            ) {
+              setCsvFilterPending(false);
+            }
+          }
+        })();
+      }, 100);
+    },
+    [
+      actionsRef,
+      activeDocIdRef,
+      caseSensitive,
+      clearFilterViewState,
+      docId,
+      excludeQuery,
+      maxCols,
+      needsScrollSyncRef,
+      overscanRows,
+      searchMode,
+      searchQuery,
+      selectedLevels,
+      useRegex,
+      visibleRowsRef,
+    ],
+  );
+
+  const handleResetCsvFilterOnExit = useCallback(() => {
+    if (csvFilterQuery.trim().length > 0) {
+      if (csvFilterTimerRef.current !== null) {
+        window.clearTimeout(csvFilterTimerRef.current);
+        csvFilterTimerRef.current = null;
+      }
+      setCsvFilterQuery('');
+      setCsvFilterPending(false);
+      if (searchMode !== 'filter') {
+        clearFilterViewState();
+      }
+    }
+  }, [clearFilterViewState, csvFilterQuery, searchMode]);
+
+  const scheduleDebouncedSearch = useCallback(
+    (opts: {
+      mode: 'find' | 'filter';
+      query: string;
+      exclude: string;
+      caseSens: boolean;
+      regex: boolean;
+      levels: string[];
+    }) => {
+      cancelPendingSearchTimers();
+      searchDebounceRef.current = window.setTimeout(() => {
+        searchDebounceRef.current = null;
+        void runSearchOrFilterRef.current({
+          ...opts,
+          commitHistoryMode: 'dwell',
+        });
+      }, 180);
+    },
+    [cancelPendingSearchTimers],
+  );
+
+  const upsertChipList = useCallback(
+    (existing: FilterChipItem[], termsToAdd: string[]): FilterChipItem[] => {
+      const next = existing.map((c) => ({ ...c }));
+      for (const raw of termsToAdd) {
+        const clean = raw.trim();
+        if (!clean) continue;
+        const found = next.find((c) => c.term === clean);
+        if (found) {
+          found.enabled = true;
+        } else {
+          next.push({
+            id: `fc-${filterChipSeqRef.current++}`,
+            term: clean,
+            enabled: true,
+          });
+        }
+      }
+      return next;
+    },
+    [],
+  );
+
+  const jumpAndRevealSearchLine = useCallback(
+    (lineNum: number) => {
+      if (viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+      }
+      setViewMode('source');
+      pendingRevealRef.current = { lineNumber: lineNum };
+      setFocusedLine({
+        line_number: lineNum,
+        byte_offset: 0,
+        text: '',
+        truncated: false,
+        total_line_bytes: 0,
+      });
+      actionsRef.current.jumpToLine(lineNum);
+    },
+    [actionsRef, needsScrollSyncRef, pendingRevealRef, setFocusedLine, setViewMode, viewMode],
+  );
+
+  const stepSearchHit = useCallback(
+    (delta: number) => {
+      if (viewMode === 'markdown' && searchMode === 'find') {
+        if (actionsRef.current.getMarkdownHitCount() === 0) return;
+        actionsRef.current.stepMarkdownHit(delta);
+        return;
+      }
+      if (searchHits.length === 0) return;
+      const nextIdx = (activeHitIdx + delta + searchHits.length) % searchHits.length;
+      setActiveHitIdx(nextIdx);
+      const hit = searchHits[nextIdx];
+      if (hit.kind === 'text_byte_range' && hit.line_hint != null) {
+        jumpAndRevealSearchLine(hit.line_hint);
+      }
+    },
+    [actionsRef, activeHitIdx, jumpAndRevealSearchLine, searchHits, searchMode, viewMode],
+  );
+
+  const handleApplyPreset = useCallback(
+    (preset: SearchPreset) => {
+      cancelPendingSearchTimers();
+      setSearchOpen(true);
+      setSearchMode('filter');
+      setSearchQuery(preset.query);
+      setExcludeQuery(preset.exclude);
+      setIncludeChips([]);
+      setExcludeChips([]);
+      setIncludeMode('all');
+      setCaseSensitive(preset.caseSensitive);
+      setUseRegex(preset.useRegex);
+      setSelectedLevels(preset.levels);
+      setHistoryOpen(false);
+      setHistoryCycleIdx(-1);
+      if (viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      }
+      void runSearchOrFilter({
+        mode: 'filter',
+        query: preset.query,
+        exclude: preset.exclude,
+        includeTerms: [],
+        excludeTerms: [],
+        combineMode: 'all',
+        caseSens: preset.caseSensitive,
+        regex: preset.useRegex,
+        levels: preset.levels,
+        commitHistoryMode: 'immediate',
+      });
+    },
+    [cancelPendingSearchTimers, needsScrollSyncRef, runSearchOrFilter, setViewMode, viewMode],
+  );
+
+  const handleApplyHistoryItem = useCallback(
+    (item: SearchHistoryItem) => {
+      cancelPendingSearchTimers();
+      const restoredInc = upsertChipList([], item.includeTerms ?? []);
+      const restoredExc = upsertChipList([], item.excludeTerms ?? []);
+      const restoredCombine: FilterCombineMode = item.includeMode === 'any' ? 'any' : 'all';
+      setSearchOpen(true);
+      setSearchMode(item.mode);
+      setSearchQuery(item.query);
+      setExcludeQuery(item.exclude);
+      setIncludeChips(restoredInc);
+      setExcludeChips(restoredExc);
+      setIncludeMode(restoredCombine);
+      setCaseSensitive(item.caseSensitive);
+      setUseRegex(item.useRegex);
+      setSelectedLevels(item.levels);
+      setHistoryOpen(false);
+      if (item.mode === 'filter' && viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      }
+      void runSearchOrFilter({
+        mode: item.mode,
+        query: item.query,
+        exclude: item.exclude,
+        includeTerms: restoredInc,
+        excludeTerms: restoredExc,
+        combineMode: restoredCombine,
+        caseSens: item.caseSensitive,
+        regex: item.useRegex,
+        levels: item.levels,
+        commitHistoryMode: 'immediate',
+      });
+    },
+    [
+      cancelPendingSearchTimers,
+      needsScrollSyncRef,
+      runSearchOrFilter,
+      setViewMode,
+      upsertChipList,
+      viewMode,
+    ],
+  );
+
+  const handleCycleHistory = useCallback(
+    (delta: number) => {
+      if (searchHistory.length === 0) return;
+      const nextIdx =
+        historyCycleIdx < 0
+          ? delta > 0
+            ? 0
+            : searchHistory.length - 1
+          : (historyCycleIdx + delta + searchHistory.length) % searchHistory.length;
+      setHistoryCycleIdx(nextIdx);
+      const chosen = searchHistory[nextIdx];
+      const restoredInc = upsertChipList([], chosen.includeTerms ?? []);
+      const restoredExc = upsertChipList([], chosen.excludeTerms ?? []);
+      const restoredCombine: FilterCombineMode = chosen.includeMode === 'any' ? 'any' : 'all';
+      cancelPendingSearchTimers();
+      setSearchMode(chosen.mode);
+      setSearchQuery(chosen.query);
+      setExcludeQuery(chosen.exclude);
+      setIncludeChips(restoredInc);
+      setExcludeChips(restoredExc);
+      setIncludeMode(restoredCombine);
+      setCaseSensitive(chosen.caseSensitive);
+      setUseRegex(chosen.useRegex);
+      setSelectedLevels(chosen.levels);
+      if (chosen.mode === 'filter' && viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      }
+      void runSearchOrFilter({
+        mode: chosen.mode,
+        query: chosen.query,
+        exclude: chosen.exclude,
+        includeTerms: restoredInc,
+        excludeTerms: restoredExc,
+        combineMode: restoredCombine,
+        caseSens: chosen.caseSensitive,
+        regex: chosen.useRegex,
+        levels: chosen.levels,
+        commitHistoryMode: 'none',
+      });
+    },
+    [
+      cancelPendingSearchTimers,
+      historyCycleIdx,
+      needsScrollSyncRef,
+      runSearchOrFilter,
+      searchHistory,
+      setViewMode,
+      upsertChipList,
+      viewMode,
+    ],
+  );
+
+  const handleToggleLevel = useCallback(
+    (levelKey: string) => {
+      cancelPendingSearchTimers();
+      const nextLevels = selectedLevels.includes(levelKey)
+        ? selectedLevels.filter((l) => l !== levelKey)
+        : [...selectedLevels, levelKey];
+      setSelectedLevels(nextLevels);
+      setSearchMode('filter');
+      if (viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      }
+      void runSearchOrFilter({
+        mode: 'filter',
+        query: searchQuery,
+        exclude: excludeQuery,
+        caseSens: caseSensitive,
+        regex: useRegex,
+        levels: nextLevels,
+      });
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      excludeQuery,
+      needsScrollSyncRef,
+      runSearchOrFilter,
+      searchQuery,
+      selectedLevels,
+      setViewMode,
+      useRegex,
+      viewMode,
+    ],
+  );
+
+  const handleToggleIncludeStacks = useCallback(() => {
+    cancelPendingSearchTimers();
+    const next = !includeStackTraces;
+    setIncludeStackTraces(next);
+    if (searchMode === 'filter') {
+      void runSearchOrFilter({
+        mode: 'filter',
+        query: searchQuery,
+        exclude: excludeQuery,
+        caseSens: caseSensitive,
+        regex: useRegex,
+        levels: selectedLevels,
+        keepStacks: next,
+      });
+    }
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    excludeQuery,
+    includeStackTraces,
+    runSearchOrFilter,
+    searchMode,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleToggleContext = useCallback(
+    async (lineNum: number, radius = 5) => {
+      const existing = expandedContexts[lineNum];
+      if (existing && existing.radius === radius) {
+        setExpandedContexts((prev) => {
+          const next = { ...prev };
+          delete next[lineNum];
+          return next;
+        });
+        return;
+      }
+      const ctxLines = await engineClient.textReadContextLines(
+        docId,
+        lineNum,
+        radius,
+        radius,
+        0,
+        maxCols,
+      );
+      setExpandedContexts((prev) => ({
+        ...prev,
+        [lineNum]: { radius, lines: ctxLines },
+      }));
+    },
+    [docId, expandedContexts, maxCols],
+  );
+
+  const handleJumpFromFilteredToSource = useCallback(
+    (lineNum: number) => {
+      clearFilterViewState();
+      setSearchMode('find');
+      setViewMode('source');
+      needsScrollSyncRef.current = true;
+      actionsRef.current.jumpToLine(lineNum);
+    },
+    [actionsRef, clearFilterViewState, needsScrollSyncRef, setViewMode],
+  );
+
+  const handleAddHighlightRule = useCallback((rawPattern: string) => {
+    const trimmed = rawPattern.trim();
+    if (!trimmed) return;
+    setHighlightRules((prev) => {
+      if (prev.some((r) => r.pattern === trimmed)) {
+        return prev.map((r) => (r.pattern === trimmed ? { ...r, enabled: true } : r));
+      }
+      if (prev.length >= 5) return prev;
+      const used = new Set(prev.map((r) => r.slot));
+      const freeSlot = ([0, 1, 2, 3, 4] as HighlightSlot[]).find((s) => !used.has(s)) ?? 0;
+      return [
+        ...prev,
+        {
+          id: `${freeSlot}-${Date.now()}`,
+          pattern: trimmed,
+          slot: freeSlot,
+          enabled: true,
+          caseSensitive: false,
+        },
+      ];
+    });
+  }, []);
+
+  const handleToggleHighlightRule = useCallback((id: string) => {
+    setHighlightRules((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)),
+    );
+  }, []);
+
+  const handleRemoveHighlightRule = useCallback((id: string) => {
+    setHighlightRules((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  const handleJumpHighlightRule = useCallback(
+    async (rule: HighlightRule, backward: boolean) => {
+      if (!rule.pattern) return;
+      if (!rule.enabled) {
+        setHighlightRules((prev) =>
+          prev.map((r) => (r.id === rule.id ? { ...r, enabled: true } : r)),
+        );
+      }
+      const fromLine = focusedLine?.line_number ?? startLine;
+      const targetLine = await engineClient.textFindNext(
+        docId,
+        rule.pattern,
+        fromLine,
+        backward,
+        rule.caseSensitive,
+      );
+      if (targetLine === null) return;
+      pendingRevealRef.current = { lineNumber: targetLine, slot: rule.slot };
+      clearFilterViewState();
+      setSearchMode('find');
+      setViewMode('source');
+      setFocusedLine({
+        line_number: targetLine,
+        byte_offset: 0,
+        text: rule.pattern,
+        truncated: false,
+        total_line_bytes: rule.pattern.length,
+      });
+      actionsRef.current.jumpToLine(targetLine);
+    },
+    [
+      actionsRef,
+      clearFilterViewState,
+      docId,
+      focusedLine?.line_number,
+      pendingRevealRef,
+      setFocusedLine,
+      setViewMode,
+      startLine,
+    ],
+  );
+
+  const handleCommitFilterChip = useCallback(
+    (kind: 'include' | 'exclude', rawTerm: string) => {
+      const clean = rawTerm.trim();
+      if (!clean) return;
+      cancelPendingSearchTimers();
+      if (searchMode === 'filter' && viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      }
+      if (kind === 'include') {
+        const nextInclude = upsertChipList(includeChips, [clean]);
+        setIncludeChips(nextInclude);
+        setSearchQuery('');
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: '',
+          exclude: excludeQuery,
+          includeTerms: nextInclude,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      } else {
+        const nextExclude = upsertChipList(excludeChips, [clean]);
+        setExcludeChips(nextExclude);
+        setExcludeQuery('');
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: '',
+          excludeTerms: nextExclude,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      }
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      excludeChips,
+      excludeQuery,
+      includeChips,
+      needsScrollSyncRef,
+      runSearchOrFilter,
+      searchMode,
+      searchQuery,
+      selectedLevels,
+      setViewMode,
+      upsertChipList,
+      useRegex,
+      viewMode,
+    ],
+  );
+
+  const handleToggleFilterChip = useCallback(
+    (kind: 'include' | 'exclude', chipId: string) => {
+      cancelPendingSearchTimers();
+      if (kind === 'include') {
+        const nextInclude = includeChips.map((c) =>
+          c.id === chipId ? { ...c, enabled: !c.enabled } : c,
+        );
+        setIncludeChips(nextInclude);
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: excludeQuery,
+          includeTerms: nextInclude,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      } else {
+        const nextExclude = excludeChips.map((c) =>
+          c.id === chipId ? { ...c, enabled: !c.enabled } : c,
+        );
+        setExcludeChips(nextExclude);
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: excludeQuery,
+          excludeTerms: nextExclude,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      }
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      excludeChips,
+      excludeQuery,
+      includeChips,
+      runSearchOrFilter,
+      searchMode,
+      searchQuery,
+      selectedLevels,
+      useRegex,
+    ],
+  );
+
+  const handleRemoveFilterChip = useCallback(
+    (kind: 'include' | 'exclude', chipId: string) => {
+      cancelPendingSearchTimers();
+      if (kind === 'include') {
+        const nextInclude = includeChips.filter((c) => c.id !== chipId);
+        setIncludeChips(nextInclude);
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: excludeQuery,
+          includeTerms: nextInclude,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      } else {
+        const nextExclude = excludeChips.filter((c) => c.id !== chipId);
+        setExcludeChips(nextExclude);
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: excludeQuery,
+          excludeTerms: nextExclude,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      }
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      excludeChips,
+      excludeQuery,
+      includeChips,
+      runSearchOrFilter,
+      searchMode,
+      searchQuery,
+      selectedLevels,
+      useRegex,
+    ],
+  );
+
+  const handleToggleIncludeMode = useCallback(() => {
+    cancelPendingSearchTimers();
+    const nextMode: FilterCombineMode = includeMode === 'all' ? 'any' : 'all';
+    setIncludeMode(nextMode);
+    void runSearchOrFilter({
+      mode: searchMode,
+      query: searchQuery,
+      exclude: excludeQuery,
+      combineMode: nextMode,
+      caseSens: caseSensitive,
+      regex: useRegex,
+      levels: selectedLevels,
+    });
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    excludeQuery,
+    includeMode,
+    runSearchOrFilter,
+    searchMode,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleFilterAllHighlights = useCallback(() => {
+    cancelPendingSearchTimers();
+    const enabled = highlightRules.filter((r) => r.enabled && r.pattern.trim().length > 0);
+    if (enabled.length === 0) return;
+    const nextChips = upsertChipList(
+      [],
+      enabled.map((r) => r.pattern),
+    );
+    setSearchOpen(true);
+    setSearchMode('filter');
+    setUseRegex(false);
+    setIncludeMode('any');
+    setIncludeChips(nextChips);
+    setSearchQuery('');
+    if (viewMode !== 'source') {
+      needsScrollSyncRef.current = true;
+      setViewMode('source');
+    }
+    void runSearchOrFilter({
+      mode: 'filter',
+      query: '',
+      exclude: excludeQuery,
+      includeTerms: nextChips,
+      combineMode: 'any',
+      caseSens: caseSensitive,
+      regex: false,
+      levels: selectedLevels,
+    });
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    excludeQuery,
+    highlightRules,
+    needsScrollSyncRef,
+    runSearchOrFilter,
+    selectedLevels,
+    setViewMode,
+    upsertChipList,
+    viewMode,
+  ]);
+
+  const handleQuickFilter = useCallback(
+    (kind: 'include' | 'exclude', token: string) => {
+      cancelPendingSearchTimers();
+      const clean = token.trim();
+      if (!clean) return;
+      setSearchOpen(true);
+      setSearchMode('filter');
+      const keepExistingLiteralDraft = !useRegex;
+      setUseRegex(false);
+      if (viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+        setViewMode('source');
+      }
+      if (kind === 'include') {
+        const seeds =
+          keepExistingLiteralDraft && searchQuery.trim() ? [searchQuery, clean] : [clean];
+        const nextInclude = upsertChipList(includeChips, seeds);
+        setIncludeChips(nextInclude);
+        setSearchQuery('');
+        void runSearchOrFilter({
+          mode: 'filter',
+          query: '',
+          exclude: excludeQuery,
+          includeTerms: nextInclude,
+          caseSens: caseSensitive,
+          regex: false,
+          levels: selectedLevels,
+        });
+      } else {
+        const seeds =
+          keepExistingLiteralDraft && excludeQuery.trim() ? [excludeQuery, clean] : [clean];
+        const nextExclude = upsertChipList(excludeChips, seeds);
+        setExcludeChips(nextExclude);
+        setExcludeQuery('');
+        void runSearchOrFilter({
+          mode: 'filter',
+          query: searchQuery,
+          exclude: '',
+          excludeTerms: nextExclude,
+          caseSens: caseSensitive,
+          regex: false,
+          levels: selectedLevels,
+        });
+      }
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      excludeChips,
+      excludeQuery,
+      includeChips,
+      needsScrollSyncRef,
+      runSearchOrFilter,
+      searchQuery,
+      selectedLevels,
+      setViewMode,
+      upsertChipList,
+      useRegex,
+      viewMode,
+    ],
+  );
+
+  const handleAltLAction = useCallback(() => {
+    const wasFilter = searchMode === 'filter' || isFilterActive;
+    if (wasFilter) {
+      cancelPendingSearchTimers();
+      clearFilterViewState();
+      setSearchMode('find');
+      setResultsDrawerOpen(true);
+      void runSearchOrFilter({
+        mode: 'find',
+        query: searchQuery,
+        exclude: excludeQuery,
+        caseSens: caseSensitive,
+        regex: useRegex,
+        levels: selectedLevels,
+      });
+    } else {
+      setResultsDrawerOpen((open) => !open);
+    }
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    clearFilterViewState,
+    excludeQuery,
+    isFilterActive,
+    runSearchOrFilter,
+    searchMode,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleSelectFindMode = useCallback(() => {
+    cancelPendingSearchTimers();
+    clearFilterViewState();
+    setSearchMode('find');
+    needsScrollSyncRef.current = true;
+    void runSearchOrFilter({
+      mode: 'find',
+      query: searchQuery,
+      exclude: excludeQuery,
+      caseSens: caseSensitive,
+      regex: useRegex,
+      levels: selectedLevels,
+    });
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    clearFilterViewState,
+    excludeQuery,
+    needsScrollSyncRef,
+    runSearchOrFilter,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleSelectFilterMode = useCallback(() => {
+    cancelPendingSearchTimers();
+    setSearchMode('filter');
+    if (viewMode !== 'source' && viewMode !== 'csv_table') {
+      needsScrollSyncRef.current = true;
+      setViewMode('source');
+    }
+    void runSearchOrFilter({
+      mode: 'filter',
+      query: searchQuery,
+      exclude: excludeQuery,
+      caseSens: caseSensitive,
+      regex: useRegex,
+      levels: selectedLevels,
+    });
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    excludeQuery,
+    needsScrollSyncRef,
+    runSearchOrFilter,
+    searchQuery,
+    selectedLevels,
+    setViewMode,
+    useRegex,
+    viewMode,
+  ]);
+
+  const handleSearchQueryChange = useCallback(
+    (q: string) => {
+      setSearchQuery(q);
+      setHistoryCycleIdx(-1);
+      if (!q) {
+        cancelPendingSearchTimers();
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: '',
+          exclude: excludeQuery,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      } else {
+        scheduleDebouncedSearch({
+          mode: searchMode,
+          query: q,
+          exclude: excludeQuery,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      }
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      excludeQuery,
+      runSearchOrFilter,
+      scheduleDebouncedSearch,
+      searchMode,
+      selectedLevels,
+      useRegex,
+    ],
+  );
+
+  const handleSearchInputKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        e.preventDefault();
+        handleCycleHistory(e.key === 'ArrowUp' ? 1 : -1);
+        return;
+      }
+      if (e.key === 'ArrowDown' && !searchQuery.trim()) {
+        e.preventDefault();
+        setHistoryOpen(true);
+        return;
+      }
+      if (e.key === 'Backspace' && !searchQuery && includeChips.length > 0) {
+        e.preventDefault();
+        const last = includeChips[includeChips.length - 1];
+        handleRemoveFilterChip('include', last.id);
+        return;
+      }
+      if (e.key === 'Enter') {
+        if (
+          searchQuery.trim().length > 0 &&
+          (searchMode === 'filter' || e.ctrlKey || e.metaKey)
+        ) {
+          e.preventDefault();
+          handleCommitFilterChip('include', searchQuery);
+          return;
+        }
+        if (searchDebounceRef.current !== null) {
+          cancelPendingSearchTimers();
+          void runSearchOrFilter({
+            mode: searchMode,
+            query: searchQuery,
+            exclude: excludeQuery,
+            caseSens: caseSensitive,
+            regex: useRegex,
+            levels: selectedLevels,
+            commitHistoryMode: 'immediate',
+          });
+          if (
+            viewMode === 'markdown' &&
+            searchMode === 'find' &&
+            actionsRef.current.getMarkdownHitCount() > 0
+          ) {
+            stepSearchHit(e.shiftKey ? -1 : 1);
+          }
+          return;
+        }
+        commitHistoryEntry({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: excludeQuery,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+        if (searchMode === 'find') {
+          stepSearchHit(e.shiftKey ? -1 : 1);
+        } else {
+          void runSearchOrFilter({
+            mode: 'filter',
+            query: searchQuery,
+            exclude: excludeQuery,
+            caseSens: caseSensitive,
+            regex: useRegex,
+            levels: selectedLevels,
+            commitHistoryMode: 'immediate',
+          });
+        }
+      }
+    },
+    [
+      actionsRef,
+      cancelPendingSearchTimers,
+      caseSensitive,
+      commitHistoryEntry,
+      excludeQuery,
+      handleCommitFilterChip,
+      handleCycleHistory,
+      handleRemoveFilterChip,
+      includeChips,
+      runSearchOrFilter,
+      searchMode,
+      searchQuery,
+      selectedLevels,
+      stepSearchHit,
+      useRegex,
+      viewMode,
+    ],
+  );
+
+  const handleClearSearchQuery = useCallback(() => {
+    cancelPendingSearchTimers();
+    setSearchQuery('');
+    setHistoryCycleIdx(-1);
+    void runSearchOrFilter({
+      mode: searchMode,
+      query: '',
+      exclude: excludeQuery,
+      caseSens: caseSensitive,
+      regex: useRegex,
+      levels: selectedLevels,
+    });
+    searchInputRef.current?.focus();
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    excludeQuery,
+    runSearchOrFilter,
+    searchMode,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleToggleCaseSensitive = useCallback(() => {
+    cancelPendingSearchTimers();
+    const next = !caseSensitive;
+    setCaseSensitive(next);
+    void runSearchOrFilter({
+      mode: searchMode,
+      query: searchQuery,
+      exclude: excludeQuery,
+      caseSens: next,
+      regex: useRegex,
+      levels: selectedLevels,
+    });
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    excludeQuery,
+    runSearchOrFilter,
+    searchMode,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleToggleUseRegex = useCallback(() => {
+    cancelPendingSearchTimers();
+    const next = !useRegex;
+    setUseRegex(next);
+    void runSearchOrFilter({
+      mode: searchMode,
+      query: searchQuery,
+      exclude: excludeQuery,
+      caseSens: caseSensitive,
+      regex: next,
+      levels: selectedLevels,
+    });
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    excludeQuery,
+    runSearchOrFilter,
+    searchMode,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleExcludeQueryChange = useCallback(
+    (ex: string) => {
+      setExcludeQuery(ex);
+      if (!ex) {
+        cancelPendingSearchTimers();
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: '',
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      } else {
+        scheduleDebouncedSearch({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: ex,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+        });
+      }
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      runSearchOrFilter,
+      scheduleDebouncedSearch,
+      searchMode,
+      searchQuery,
+      selectedLevels,
+      useRegex,
+    ],
+  );
+
+  const handleExcludeInputKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Backspace' && !excludeQuery && excludeChips.length > 0) {
+        e.preventDefault();
+        const last = excludeChips[excludeChips.length - 1];
+        handleRemoveFilterChip('exclude', last.id);
+        return;
+      }
+      if (e.key === 'Enter') {
+        if (excludeQuery.trim().length > 0) {
+          e.preventDefault();
+          handleCommitFilterChip('exclude', excludeQuery);
+          return;
+        }
+        cancelPendingSearchTimers();
+        void runSearchOrFilter({
+          mode: searchMode,
+          query: searchQuery,
+          exclude: excludeQuery,
+          caseSens: caseSensitive,
+          regex: useRegex,
+          levels: selectedLevels,
+          commitHistoryMode: 'immediate',
+        });
+      }
+    },
+    [
+      cancelPendingSearchTimers,
+      caseSensitive,
+      excludeChips,
+      excludeQuery,
+      handleCommitFilterChip,
+      handleRemoveFilterChip,
+      runSearchOrFilter,
+      searchMode,
+      searchQuery,
+      selectedLevels,
+      useRegex,
+    ],
+  );
+
+  const handleClearExcludeQuery = useCallback(() => {
+    cancelPendingSearchTimers();
+    setExcludeQuery('');
+    void runSearchOrFilter({
+      mode: searchMode,
+      query: searchQuery,
+      exclude: '',
+      caseSens: caseSensitive,
+      regex: useRegex,
+      levels: selectedLevels,
+    });
+  }, [
+    cancelPendingSearchTimers,
+    caseSensitive,
+    runSearchOrFilter,
+    searchMode,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleToggleHistoryPin = useCallback((id: string) => {
+    setSearchHistory((prev) => {
+      const next = togglePinHistoryItem(prev, id);
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const handleRemoveHistoryItem = useCallback((id: string) => {
+    setSearchHistory((prev) => {
+      const next = removeHistoryItem(prev, id);
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const handleSaveCurrentHistory = useCallback(() => {
+    commitHistoryEntry(
+      {
+        mode: searchMode,
+        query: searchQuery,
+        exclude: excludeQuery,
+        includeTerms: includeChips,
+        excludeTerms: excludeChips,
+        combineMode: includeMode,
+        caseSens: caseSensitive,
+        regex: useRegex,
+        levels: selectedLevels,
+      },
+      true,
+    );
+  }, [
+    caseSensitive,
+    commitHistoryEntry,
+    excludeChips,
+    excludeQuery,
+    includeChips,
+    includeMode,
+    searchMode,
+    searchQuery,
+    selectedLevels,
+    useRegex,
+  ]);
+
+  const handleClearRecentHistory = useCallback(() => {
+    setSearchHistory((prev) => {
+      const next = clearUnpinnedHistory(prev);
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const handleStopSearchScan = useCallback(() => {
+    setSearchScanning(false);
+    if (activeSearchIdRef.current > 0) {
+      void engineClient.requestCancel(activeSearchIdRef.current);
+    }
+    flushPendingHitBatch();
+  }, [flushPendingHitBatch]);
+
+  const restoreSearchForDocSwitch = useCallback((params: RestoreSearchStateParams) => {
+    filterChipSeqRef.current = Math.max(
+      filterChipSeqRef.current,
+      params.includeChips.length + params.excludeChips.length + 1,
+    );
+    setCsvHeaderLine(null);
+    setCsvFilterQuery('');
+    setCsvFilterPending(false);
+    if (csvFilterTimerRef.current !== null) {
+      window.clearTimeout(csvFilterTimerRef.current);
+      csvFilterTimerRef.current = null;
+    }
+    setSearchOpen(params.searchOpen);
+    setSearchMode(params.searchMode);
+    setSearchQuery(params.searchQuery);
+    setExcludeQuery(params.excludeQuery);
+    setCaseSensitive(params.caseSensitive);
+    setUseRegex(params.useRegex);
+    setSelectedLevels(params.selectedLevels);
+    setIncludeStackTraces(params.includeStackTraces);
+    setSearchHits([]);
+    setActiveHitIdx(0);
+    setSearchScanning(false);
+    setResultsDrawerOpen(params.resultsDrawerOpen && params.searchMode === 'find');
+    setHistoryOpen(false);
+    setHistoryCycleIdx(-1);
+    pendingHitBatchRef.current = [];
+    if (hitFlushTimerRef.current !== null) {
+      window.clearTimeout(hitFlushTimerRef.current);
+      hitFlushTimerRef.current = null;
+    }
+    if (searchDebounceRef.current !== null) {
+      window.clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    if (historyCommitTimerRef.current !== null) {
+      window.clearTimeout(historyCommitTimerRef.current);
+      historyCommitTimerRef.current = null;
+    }
+    setFilterSummary(null);
+    setFilteredLines([]);
+    setFilterStartIndex(params.filterStartIndex);
+    setIncludeChips(params.includeChips);
+    setExcludeChips(params.excludeChips);
+    setIncludeMode(params.includeMode);
+    setExpandedContexts({});
+    setSearchError(null);
+    setHighlightRules(params.highlightRules);
+    setNewHighlightInput('');
+  }, []);
+
+  const retriggerRestoredSearch = useCallback((params: RestoreSearchStateParams) => {
+    const hasActiveFilterCriteria = Boolean(
+      params.searchQuery.trim() ||
+        params.excludeQuery.trim() ||
+        params.includeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
+        params.excludeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
+        params.selectedLevels.length > 0 ||
+        params.timeRange !== null,
+    );
+    if (params.searchMode === 'filter' && hasActiveFilterCriteria) {
+      void runSearchOrFilterRef.current({
+        mode: 'filter',
+        query: params.searchQuery,
+        exclude: params.excludeQuery,
+        includeTerms: params.includeChips,
+        excludeTerms: params.excludeChips,
+        combineMode: params.includeMode,
+        caseSens: params.caseSensitive,
+        regex: params.useRegex,
+        levels: params.selectedLevels,
+        keepStacks: params.includeStackTraces,
+        timeRange: params.timeRange,
+        initialFilterStartIndex: params.filterStartIndex,
+        commitHistoryMode: 'none',
+      });
+    } else if (
+      params.searchMode === 'find' &&
+      params.searchOpen &&
+      (params.searchQuery.trim().length > 0 ||
+        params.includeChips.some((c) => c.enabled && c.term.trim().length > 0))
+    ) {
+      void runSearchOrFilterRef.current({
+        mode: 'find',
+        query: params.searchQuery,
+        exclude: params.excludeQuery,
+        includeTerms: params.includeChips,
+        excludeTerms: params.excludeChips,
+        combineMode: params.includeMode,
+        caseSens: params.caseSensitive,
+        regex: params.useRegex,
+        levels: params.selectedLevels,
+        commitHistoryMode: 'none',
+      });
+    }
+  }, []);
+
+  const activeHitLine =
+    searchHits[activeHitIdx]?.kind === 'text_byte_range'
+      ? searchHits[activeHitIdx].line_hint
+      : undefined;
+
+  const groupedSearchHits = useMemo<GroupedSearchHitRow[]>(() => {
+    if (searchHits.length === 0) return [];
+    const grouped: GroupedSearchHitRow[] = [];
+    const lineSlot = new Map<number, number>();
+    for (let i = 0; i < searchHits.length; i++) {
+      const hit = searchHits[i];
+      if (hit.kind !== 'text_byte_range' || hit.line_hint == null) continue;
+      const lineNo = hit.line_hint;
+      const existing = lineSlot.get(lineNo);
+      if (existing === undefined) {
+        lineSlot.set(lineNo, grouped.length);
+        grouped.push({ lineNumber: lineNo, hitCount: 1, firstHitIndex: i });
+      } else {
+        grouped[existing].hitCount += 1;
+      }
+    }
+    return grouped;
+  }, [searchHits]);
+
+  return {
+    searchInputRef,
+    searchBarContainerRef,
+    skipNextFilterReloadRef,
+    searchOpen,
+    setSearchOpen,
+    searchMode,
+    setSearchMode,
+    searchQuery,
+    excludeQuery,
+    caseSensitive,
+    useRegex,
+    selectedLevels,
+    includeStackTraces,
+    searchError,
+    searchHits,
+    activeHitIdx,
+    setActiveHitIdx,
+    searchScanning,
+    resultsDrawerOpen,
+    setResultsDrawerOpen,
+    drawerCacheEpoch,
+    setDrawerCacheEpoch,
+    searchHistory,
+    historyOpen,
+    setHistoryOpen,
+    includeChips,
+    excludeChips,
+    includeMode,
+    filterStartIndex,
+    setFilterStartIndex,
+    filteredLines,
+    filterSummary,
+    setFilterSummary,
+    expandedContexts,
+    csvHeaderLine,
+    setCsvHeaderLine,
+    csvFilterQuery,
+    csvFilterPending,
+    isCsvFilterActive,
+    isFilterActive,
+    highlightRules,
+    setHighlightRules,
+    newHighlightInput,
+    setNewHighlightInput,
+    activeHitLine,
+    groupedSearchHits,
+    loadFilteredViewport,
+    enqueueSearchHitBatch,
+    cancelPendingSearchTimers,
+    clearFilterViewState,
+    handleClearAllFilters,
+    closeSearchBarAndReset,
+    runSearchOrFilter,
+    handleCsvFilterChange,
+    handleResetCsvFilterOnExit,
+    jumpAndRevealSearchLine,
+    stepSearchHit,
+    handleApplyPreset,
+    handleApplyHistoryItem,
+    handleToggleLevel,
+    handleToggleIncludeStacks,
+    handleToggleContext,
+    handleJumpFromFilteredToSource,
+    handleAddHighlightRule,
+    handleToggleHighlightRule,
+    handleRemoveHighlightRule,
+    handleJumpHighlightRule,
+    handleCommitFilterChip,
+    handleToggleFilterChip,
+    handleRemoveFilterChip,
+    handleToggleIncludeMode,
+    handleFilterAllHighlights,
+    handleQuickFilter,
+    handleAltLAction,
+    handleSelectFindMode,
+    handleSelectFilterMode,
+    handleSearchQueryChange,
+    handleSearchInputKeyDown,
+    handleClearSearchQuery,
+    handleToggleCaseSensitive,
+    handleToggleUseRegex,
+    handleExcludeQueryChange,
+    handleExcludeInputKeyDown,
+    handleClearExcludeQuery,
+    handleToggleHistoryPin,
+    handleRemoveHistoryItem,
+    handleSaveCurrentHistory,
+    handleClearRecentHistory,
+    handleStopSearchScan,
+    restoreSearchForDocSwitch,
+    retriggerRestoredSearch,
+  };
+}

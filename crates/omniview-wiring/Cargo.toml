@@ -1,0 +1,22 @@
+[package]
+name = "omniview-wiring"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omniview-core.workspace = true
+omniview-engine.workspace = true
+omniview-viewer-text.workspace = true
+omniview-ext-text-insights.workspace = true
+omniview-viewer-image.workspace = true
+omniview-viewer-epub.workspace = true
+omniview-viewer-pdf.workspace = true
+omniview-viewer-office.workspace = true
+
+[dev-dependencies]
+omniview-vfs.workspace = true
+omniview-plugin-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

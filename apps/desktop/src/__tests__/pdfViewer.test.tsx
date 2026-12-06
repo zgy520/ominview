@@ -142,7 +142,7 @@ describe('pdfGeometry helpers', () => {
 describe('PdfViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useAppStore.setState({ tabs: [], activeDocId: null, pdfViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   it('shows on-demand PDFium install card when missing and transitions cleanly after install', async () => {
@@ -379,7 +379,7 @@ describe('PdfViewer component', () => {
 
   it('supports eye-care paper tones, spread cover page, auto margin trim, and selection context menu', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    useAppStore.setState({ theme: 'dark', tabs: [], activeDocId: null, pdfViewStates: {} });
+    useAppStore.setState({ theme: 'dark', tabs: [], activeDocId: null, viewerStates: {} });
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
@@ -494,7 +494,7 @@ describe('PdfViewer component', () => {
 
   it('supports links, Back/Forward history, collapsible outline, virtualized thumbs, bookmarks, rich search, and properties', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, pdfViewStates: {} });
+    useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, viewerStates: {} });
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
@@ -656,7 +656,7 @@ describe('PdfViewer component', () => {
 
   it('supports P3 target_y landing flash, Split View comparison, Presentation Mode (F5), and Reading Guide (G)', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, pdfViewStates: {} });
+    useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, viewerStates: {} });
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
 
     vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
@@ -1414,7 +1414,7 @@ describe('PdfViewer component', () => {
 
   it('supports cross-reference hover Peek, streaming search + highlight mute, Zen Mode + chapter breadcrumb, and Area Snapshot copy', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    useAppStore.setState({ tabs: [], activeDocId: null, pdfViewStates: {}, zenMode: false });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {}, zenMode: false });
 
     let capturedEventHandler: ((evt: import('../types/engine').EngineEventPayload) => void) | null =
       null;
@@ -1513,22 +1513,26 @@ describe('PdfViewer component', () => {
     // Simulate incremental streaming batch before search completes
     await act(async () => {
       capturedEventHandler?.({
-        event: 'pdf_search_progress',
+        event: 'viewer_event',
+        viewer_kind: 'pdf',
+        topic: 'search_progress',
         request_id: lastSearchReqId,
         doc_id: 45,
-        scanned_pages: 2,
-        total_pages: 4,
-        truncated: false,
-        done: false,
-        matches: [
-          {
-            page_index: 0,
-            rects: [{ x: 0.1, y: 0.3, w: 0.2, h: 0.03 }],
-            snippet_before: 'See ',
-            snippet_match: 'Theorem',
-            snippet_after: ' 1',
-          },
-        ],
+        payload: {
+          scanned_pages: 2,
+          total_pages: 4,
+          truncated: false,
+          done: false,
+          matches: [
+            {
+              page_index: 0,
+              rects: [{ x: 0.1, y: 0.3, w: 0.2, h: 0.03 }],
+              snippet_before: 'See ',
+              snippet_match: 'Theorem',
+              snippet_after: ' 1',
+            },
+          ],
+        },
       });
     });
     expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('Scanning 2 / 4 (1)');

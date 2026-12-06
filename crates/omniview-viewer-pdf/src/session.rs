@@ -1,8 +1,13 @@
 use crate::link_repair::DocumentLinkContext;
 use crate::pdfium_ffi::{normalize_rotation_code, OpenPdfError, PdfiumDoc};
 use crate::precheck::{validate_pdf_stream, validate_pdf_structure};
+use crate::provider::{PdfPrefetchSlot, PDFIUM_PLUGIN_ID};
 use crate::scheduler::{PdfiumScheduler, RenderPriority};
-use omniview_core::{AppError, CancelToken, EventSink, ResourceHandle};
+use omniview_core::{
+    AppError, AssetPayload, AssetProvider, CancelToken, DocumentCapabilities, DocumentMetadata,
+    DocumentSession, EventSink, InvokeContext, OutlineNode, PluginResolver, ResourceHandle,
+    TextChunk,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, SeekFrom};
@@ -459,6 +464,8 @@ pub struct PdfViewerSession {
     link_context: Mutex<Option<Arc<DocumentLinkContext>>>,
     prefetch_cancel: Mutex<CancelToken>,
     was_encrypted: Mutex<bool>,
+    plugin_resolver: Option<Arc<dyn PluginResolver>>,
+    prefetch_slot: Option<Arc<Mutex<PdfPrefetchSlot>>>,
 }
 
 impl Drop for PdfViewerSession {
@@ -468,6 +475,14 @@ impl Drop for PdfViewerSession {
 }
 
 impl PdfViewerSession {
+    pub(crate) fn set_runtime_hooks(
+        &mut self,
+        plugin_resolver: Option<Arc<dyn PluginResolver>>,
+        prefetch_slot: Arc<Mutex<PdfPrefetchSlot>>,
+    ) {
+        self.plugin_resolver = plugin_resolver;
+        self.prefetch_slot = Some(prefetch_slot);
+    }
     pub fn open(
         handle: Arc<dyn ResourceHandle>,
         title: String,
@@ -589,6 +604,8 @@ impl PdfViewerSession {
             link_context: Mutex::new(None),
             prefetch_cancel: Mutex::new(CancelToken::new()),
             was_encrypted: Mutex::new(initial_encrypted),
+            plugin_resolver: None,
+            prefetch_slot: None,
         })
     }
 
@@ -1121,6 +1138,322 @@ fn read_all_bytes(
         .read_to_end(&mut bytes)
         .map_err(|e| AppError::internal(format!("read pdf: {e}")))?;
     Ok(bytes)
+}
+
+#[derive(Deserialize)]
+struct UnlockArgs {
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct PrefetchPagesArgs {
+    page_indices: Vec<u32>,
+    scale: f32,
+    #[serde(default)]
+    rotation_deg: u16,
+}
+
+#[derive(Deserialize)]
+struct PageIndexArgs {
+    page_index: u32,
+}
+
+#[derive(Deserialize)]
+struct PdfSearchArgs {
+    query: String,
+    #[serde(default)]
+    case_sensitive: bool,
+}
+
+#[derive(Deserialize)]
+struct PdfSearchDetailedArgs {
+    query: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    whole_word: bool,
+}
+
+impl AssetProvider for PdfViewerSession {
+    fn read_asset(
+        &self,
+        sub_path: &str,
+        query: Option<&str>,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<AssetPayload, AppError> {
+        let parts: Vec<&str> = sub_path
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        match parts.as_slice() {
+            ["page", page_str] => {
+                let page_index = page_str
+                    .parse::<u32>()
+                    .map_err(|_| AppError::invalid_uri(sub_path))?;
+                let mut scale = 1.0f32;
+                let mut rotation_deg = 0u16;
+                let mut cx: Option<f32> = None;
+                let mut cy: Option<f32> = None;
+                let mut cw: Option<f32> = None;
+                let mut ch: Option<f32> = None;
+                let mut pri_raw: Option<&str> = None;
+                if let Some(q) = query {
+                    for pair in q.split('&') {
+                        if let Some((k, v)) = pair.split_once('=') {
+                            match k {
+                                "scale" => {
+                                    if let Ok(parsed) = v.parse::<f32>() {
+                                        scale = parsed;
+                                    }
+                                }
+                                "rot" => {
+                                    if let Ok(parsed) = v.parse::<u16>() {
+                                        rotation_deg = parsed;
+                                    }
+                                }
+                                "cx" => cx = v.parse::<f32>().ok(),
+                                "cy" => cy = v.parse::<f32>().ok(),
+                                "cw" => cw = v.parse::<f32>().ok(),
+                                "ch" => ch = v.parse::<f32>().ok(),
+                                "pri" => pri_raw = Some(v),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                let crop = match (cx, cy, cw, ch) {
+                    (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                        Some(PdfRenderCrop { x, y, w, h })
+                    }
+                    _ => None,
+                };
+                let priority = match pri_raw {
+                    Some(raw) => RenderPriority::from_str_opt(Some(raw)),
+                    None if scale <= 0.35 => RenderPriority::Low,
+                    None => RenderPriority::High,
+                };
+                let (bytes, mime) = self.render_page_with_options(
+                    PdfRenderRequest {
+                        page_index,
+                        scale,
+                        rotation_deg,
+                        crop,
+                        priority,
+                    },
+                    &ctx.cancel,
+                )?;
+                Ok(AssetPayload::from_arc(bytes, mime))
+            }
+            ["print", "page", page_str] => {
+                let page_index = page_str
+                    .parse::<u32>()
+                    .map_err(|_| AppError::invalid_uri(sub_path))?;
+                let mut max_dim = 2400u32;
+                if let Some(q) = query {
+                    for pair in q.split('&') {
+                        if let Some(("max_dim", v)) = pair.split_once('=') {
+                            if let Ok(parsed) = v.parse::<u32>() {
+                                max_dim = parsed;
+                            }
+                        }
+                    }
+                }
+                let rendered = self.render_page_for_print(page_index, max_dim, &ctx.cancel)?;
+                let mut out = Vec::with_capacity(8 + rendered.bgra.len());
+                out.extend_from_slice(&rendered.width.to_le_bytes());
+                out.extend_from_slice(&rendered.height.to_le_bytes());
+                out.extend_from_slice(&rendered.bgra);
+                Ok(AssetPayload::from_vec(out, "application/octet-stream"))
+            }
+            ["attachment", index_str] => {
+                let index = index_str
+                    .parse::<u32>()
+                    .map_err(|_| AppError::invalid_uri(sub_path))?;
+                let (name, bytes) = self.extract_attachment(index)?;
+                let name_bytes = name.as_bytes();
+                let mut out = Vec::with_capacity(4 + name_bytes.len() + bytes.len());
+                out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(name_bytes);
+                out.extend_from_slice(&bytes);
+                Ok(AssetPayload::from_vec(out, "application/octet-stream"))
+            }
+            _ => Err(AppError::invalid_uri(sub_path)),
+        }
+    }
+}
+
+impl DocumentSession for PdfViewerSession {
+    fn viewer_kind(&self) -> &'static str {
+        "pdf"
+    }
+
+    fn capabilities(&self) -> DocumentCapabilities {
+        DocumentCapabilities {
+            read: true,
+            search: true,
+            outline: true,
+            text_extract: true,
+            edit: false,
+            export: false,
+        }
+    }
+
+    fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+        Ok(DocumentMetadata {
+            title: self.title.clone(),
+            mime_or_ext: "pdf".to_string(),
+            size_bytes: self.handle.size_bytes(),
+        })
+    }
+
+    fn outline(&self) -> Result<Vec<OutlineNode>, AppError> {
+        let info = self.info()?;
+        Ok(info
+            .outline
+            .into_iter()
+            .map(|item| OutlineNode {
+                title: item.title,
+                level: item.level,
+            })
+            .collect())
+    }
+
+    fn extract_text_stream(
+        &self,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let info = self.info()?;
+        if !info.plugin_installed || info.password_required {
+            return Ok(());
+        }
+        for page_index in 0..info.page_count {
+            let spans = self.get_page_text(page_index)?;
+            if spans.is_empty() {
+                continue;
+            }
+            let text = spans
+                .into_iter()
+                .map(|span| span.text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            sink(TextChunk {
+                text,
+                byte_offset: u64::from(page_index),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn invoke(
+        self: Arc<Self>,
+        action: &str,
+        payload: serde_json::Value,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
+            val.map_err(|e| AppError::internal(format!("serialize pdf response: {e}")))
+        };
+        match action {
+            "pdf.get_info" => {
+                let mut info = self.info()?;
+                if !info.plugin_installed {
+                    if let Some(resolver) = &self.plugin_resolver {
+                        if let Ok(entry) = resolver.resolve_verified_entry(PDFIUM_PLUGIN_ID) {
+                            info = self.attach_pdfium(&entry)?;
+                        }
+                    }
+                }
+                to_json(serde_json::to_value(info))
+            }
+            "pdf.unlock" => {
+                let args: UnlockArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid pdf.unlock: {e}")))?;
+                to_json(serde_json::to_value(self.unlock(&args.password)?))
+            }
+            "pdf.prefetch_pages" => {
+                let args: PrefetchPagesArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid pdf.prefetch_pages: {e}")))?;
+                if let Some(slot) = self.prefetch_slot.clone() {
+                    PdfPrefetchSlot::schedule(
+                        &slot,
+                        self,
+                        args.page_indices,
+                        args.scale,
+                        args.rotation_deg,
+                    );
+                }
+                Ok(serde_json::Value::Null)
+            }
+            "pdf.get_page_text" => {
+                let args: PageIndexArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid pdf.get_page_text: {e}")))?;
+                to_json(serde_json::to_value(self.get_page_text(args.page_index)?))
+            }
+            "pdf.get_page_content_box" => {
+                let args: PageIndexArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid pdf.get_page_content_box: {e}"))
+                })?;
+                to_json(serde_json::to_value(
+                    self.get_page_content_box(args.page_index)?,
+                ))
+            }
+            "pdf.get_page_links" => {
+                let args: PageIndexArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid pdf.get_page_links: {e}")))?;
+                to_json(serde_json::to_value(self.get_page_links(args.page_index)?))
+            }
+            "pdf.get_page_annotations" => {
+                let args: PageIndexArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid pdf.get_page_annotations: {e}"))
+                })?;
+                to_json(serde_json::to_value(
+                    self.get_page_annotations(args.page_index)?,
+                ))
+            }
+            "pdf.list_all_annotations" => to_json(serde_json::to_value(
+                self.list_all_annotations(&ctx.cancel)?,
+            )),
+            "pdf.search_detailed" => {
+                let args: PdfSearchDetailedArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid pdf.search_detailed: {e}")))?;
+                let res = self.search_detailed_streaming(
+                    &args.query,
+                    args.case_sensitive,
+                    args.whole_word,
+                    ctx.doc_id,
+                    ctx.request_id,
+                    &ctx.cancel,
+                    ctx.sink.as_ref(),
+                )?;
+                to_json(serde_json::to_value(res))
+            }
+            "pdf.search" => {
+                let args: PdfSearchArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid pdf.search: {e}")))?;
+                let doc_id = ctx.doc_id;
+                let request_id = ctx.request_id;
+                let cancel = ctx.cancel.clone();
+                let sink = Arc::clone(&ctx.sink);
+                std::thread::spawn(move || {
+                    let _ = self.search(
+                        &args.query,
+                        args.case_sensitive,
+                        doc_id,
+                        request_id,
+                        &cancel,
+                        sink.as_ref(),
+                    );
+                });
+                Ok(serde_json::Value::Null)
+            }
+            _ => Err(AppError::unsupported_action("pdf", action)),
+        }
+    }
+
+    fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
+        Some(self)
+    }
 }
 
 #[cfg(test)]
@@ -2100,21 +2433,19 @@ mod tests {
         let progress_events: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                omniview_core::EngineEvent::PdfSearchProgress {
-                    request_id,
+                omniview_core::EngineEvent::ViewerEvent {
                     doc_id,
-                    scanned_pages,
-                    total_pages,
-                    matches,
-                    done,
-                    ..
-                } => Some((
-                    *request_id,
+                    viewer_kind,
+                    topic,
+                    request_id,
+                    payload,
+                } if viewer_kind == "pdf" && topic == "search_progress" => Some((
+                    request_id.unwrap_or(0),
                     *doc_id,
-                    *scanned_pages,
-                    *total_pages,
-                    matches.as_array().map_or(0, Vec::len),
-                    *done,
+                    payload["scanned_pages"].as_u64().unwrap_or(0) as u32,
+                    payload["total_pages"].as_u64().unwrap_or(0) as u32,
+                    payload["matches"].as_array().map_or(0, Vec::len),
+                    payload["done"].as_bool().unwrap_or(false),
                 )),
                 _ => None,
             })

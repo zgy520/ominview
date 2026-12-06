@@ -19,17 +19,19 @@ flowchart TD
         S4["其他 OS 壳 (预留 · C ABI / FFI 接入)"]
     end
 
+    Wiring["crates/omniview-wiring (极薄组装根 · 按平台注册 Providers / Extensions / Adapters)"]
     FFI["crates/omniview-ffi (预留 · C ABI / UniFFI 跨端桥接)"]
-    Engine["crates/omniview-engine (无头统一业务门面 · 会话/任务取消编排 · 零 UI 依赖)"]
-    Core["crates/omniview-core (PlatformHost · EventSink · CancelToken · ResourceUri · VfsProvider · DocumentProvider · AnchorCoordinate · AppError)"]
+    Engine["crates/omniview-engine (纯微内核 · 零具体 Viewer 依赖 · 会话/路由/事件总线/有界调度)"]
+    Core["crates/omniview-core (PlatformHost · EventSink · CancelToken · ResourceUri · VfsPorts · DocumentProvider · Capability Facets · AnchorCoordinate · AppError)"]
     Vfs["crates/omniview-vfs (URI 路由: file:// · disk:// · content:// · https:// · archive://)"]
-    Storage["crates/omniview-storage (SQLite WAL · 迁移器 · FTS5 · 未来 sqlite-vec)"]
+    Storage["crates/omniview-storage (SQLite WAL 读写分离 · 迁移器 · FTS5 · 未来 sqlite-vec)"]
     Sync["crates/omniview-sync (预留 · HLC/OpLog · E2EE · LAN P2P / WAN BYOS-Relay)"]
-    PluginHost["crates/omniview-plugin-host (Manifest · SHA-256 · 动态下载/静态编入/进程隔离)"]
+    PluginHost["crates/omniview-plugin-host (通用 Descriptor · SHA-256 · in_process / worker_process)"]
     Entitlement["crates/omniview-entitlement (Ed25519 离线凭证 · 广告状态机)"]
 
-    subgraph Viewers["独立格式垂直切片 (纯无头 Rust · 仅依赖 core)"]
-        V1["viewer-text (分层安全读取 + ropey)"]
+    subgraph Viewers["独立格式垂直切片与可插拔扩展 (纯无头 Rust · 仅依赖 core · 彼此零依赖)"]
+        V1["viewer-text (分层读取/编码/搜索/编辑)"]
+        V1E["ext-text-insights (可插拔日志过滤/直方图/JSON 树/摘录扩展)"]
         V2["viewer-image (Tile + Rgba8 Buffer)"]
         V3["viewer-epub (zip + ammonia + CSS)"]
         V4["viewer-office (calamine + OOXML)"]
@@ -38,24 +40,27 @@ flowchart TD
 
     Locales -.->|"词典驱动"| Shells
     Locales -.->|"ErrorCode/菜单映射"| Engine
-    S1 <-->|"控制流: Tauri IPC (URI) / 媒体流: Custom Protocol"| Engine
+    S1 <-->|"控制流: 稳定核心命令 + doc_invoke / 媒体流: 统一 AssetProvider"| Wiring
     S2 & S3 & S4 <-->|"控制流: FFI / 媒体流: 零拷贝缓冲"| FFI
-    FFI --> Engine
+    FFI --> Wiring
+    Wiring --> Engine
+    Wiring -.->|"启动注册 Built-in / Dynamic Providers & Extensions"| Viewers
     Shells -.->|"反向注入 PlatformHost & EventSink"| Engine
-    Engine -.->|"事件流: EventSink::emit"| Shells
+    Engine -.->|"UI 事件: EventSink / 内部订阅: DomainEventBus"| Shells
     Engine --> Core
     Engine --> Vfs
     Engine --> Storage
     Engine --> Sync
     Engine --> PluginHost
     Engine --> Entitlement
-    Engine --> Viewers
     Vfs --> Core
     Sync --> Core
     Sync --> Storage
     Viewers --> Core
     PluginHost --> Core
 ```
+
+> **微内核依赖倒置说明（见 [ADR-001](adr/001-microkernel-decoupling-and-dual-track-dispatch.md)）**：`omniview-engine` 严禁依赖任何具体 `omniview-viewer-*` 或 `omniview-ext-*` crate；格式查看器与专业洞察扩展由极薄组装根（`omniview-wiring`）在启动时注册至 `EngineBuilder`。
 
 ---
 
@@ -106,6 +111,18 @@ pub trait VfsProvider: Send + Sync {
     fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError>;
     fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError>;
     fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError>;
+    /// Phase 2+ 可选写能力端口（ISP 接口隔离，只读 VFS 返回 None）
+    fn as_writer(&self) -> Option<&dyn VfsWriter> { None }
+}
+
+/// Phase 2+ 原子写回端口：要求临时文件 + fsync + 原子替换，支持基于 LiveResourceStat 的外部冲突校验
+pub trait VfsWriter: Send + Sync {
+    fn write_atomic(
+        &self,
+        uri: &ResourceUri,
+        expected_stat: Option<LiveResourceStat>,
+        bytes: &[u8],
+    ) -> Result<LiveResourceStat, AppError>;
 }
 ```
 
@@ -180,6 +197,14 @@ pub enum EngineEvent {
     SyncHandoffReceived { file_id: String, source_device: String },
     PluginCrashed { plugin_id: String, doc_id: u64 },
     DocumentExternalModified { doc_id: u64, uri: ResourceUri },
+    /// 通用格式/插件事件信封：严禁在 omniview-core 中新增具体格式专属变体（ADR-001）
+    ViewerEvent {
+        doc_id: u64,
+        viewer_kind: String,
+        topic: String,
+        request_id: Option<u64>,
+        payload: serde_json::Value,
+    },
 }
 
 pub trait EventSink: Send + Sync {
@@ -239,6 +264,11 @@ pub enum AnchorCoordinate {
         text_quote: String,
         url_fragment: Option<String>,
     },
+    /// 开放扩展锚点：供第三方/可选插件（如 OFD/CAD/音频波形）在不修改 omniview-core 的前提下扩展坐标
+    Custom {
+        format: String,
+        payload: serde_json::Value,
+    },
 }
 ```
 
@@ -261,14 +291,57 @@ pub struct DocumentCapabilities {
     pub export: bool, // Phase 1 恒为 false
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookmarkPreview {
+    pub preview: Option<String>,
+    pub stale: bool,
+}
+
+/// 零印记耦合的文档打开请求（各 Provider 私有缓存/插件解析器由其在构造时自行持有，ADR-001）
+pub struct OpenRequest<'a> {
+    pub uri: &'a ResourceUri,
+    pub display_name: &'a str,
+    pub mime_or_ext: &'a str,
+    pub handle: Arc<dyn ResourceHandle>,
+}
+
+/// 统一零拷贝二进制资产载荷（供 WebView Custom Protocol 与原生 FFI 复用）
+pub struct AssetPayload {
+    pub bytes: Arc<[u8]>,
+    pub mime: &'static str,
+}
+
+/// 双轨命令分发上下文（为内置/动态/独立进程插件提供取消令牌、事件推送与受控 VFS 读取能力）
+pub struct InvokeContext<'a> {
+    pub doc_id: u64,
+    pub doc_uri: &'a ResourceUri,
+    pub request_id: u64,
+    pub cancel: CancelToken,
+    pub sink: Arc<dyn EventSink>,
+}
+
 pub trait DocumentProvider: Send + Sync {
     fn id(&self) -> &'static str;
-    fn supported_extensions(&self) -> &'static [&'static str];
-    fn sniff_magic(&self, header: &[u8]) -> bool;
-    fn open(&self, resource: &dyn ResourceHandle) -> Result<Box<dyn DocumentSession>, AppError>;
+    fn viewer_kind(&self) -> &'static str;
+    /// 四级探测：1. Magic Bytes -> 2. Extension -> 3. Heuristic（均由 Provider 自声明）
+    fn sniff_magic(&self, _header: &[u8], _ext: Option<&str>) -> Option<String> { None }
+    fn match_extension(&self, _ext: &str) -> Option<String> { None }
+    fn sniff_heuristic(&self, _header: &[u8], _ext: Option<&str>) -> Option<String> { None }
+    fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError>;
+}
+
+/// 统一二进制资产能力（替代封闭枚举 AssetRoute，消除内核对格式子路径的硬编码）
+pub trait AssetProvider: Send + Sync {
+    fn read_asset(
+        &self,
+        sub_path: &str,
+        query: Option<&str>,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<AssetPayload, AppError>;
 }
 
 pub trait DocumentSession: Send + Sync {
+    fn viewer_kind(&self) -> &'static str;
     fn capabilities(&self) -> DocumentCapabilities;
     fn metadata(&self) -> Result<DocumentMetadata, AppError>;
     fn outline(&self) -> Result<Vec<OutlineNode>, AppError>;
@@ -277,17 +350,42 @@ pub trait DocumentSession: Send + Sync {
         &self,
         sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
     ) -> Result<(), AppError>;
+    /// 打开后由各查看器自行启动后台任务（如大文本稀疏索引）
+    fn on_opened(self: Arc<Self>, _doc_id: u64, _cancel: CancelToken, _sink: Arc<dyn EventSink>) {}
+    /// 由各查看器按自身锚点语义填充书签预览与失效标记
+    fn hydrate_bookmark_previews(
+        &self,
+        anchors: &[AnchorCoordinate],
+    ) -> Result<Vec<BookmarkPreview>, AppError> {
+        Ok(vec![BookmarkPreview::default(); anchors.len()])
+    }
+    /// 双轨命令分发入口（轨道 B）：处理高易变格式专属动作，无需内核 downcast，原生兼容 worker_process 插件
+    fn invoke(
+        &self,
+        action: &str,
+        _payload: serde_json::Value,
+        _ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        Err(AppError::unsupported_action(self.viewer_kind(), action))
+    }
+    /// 能力查询（Capability Facets，替代具体类型 downcast）
+    fn as_asset_provider(&self) -> Option<&dyn AssetProvider> { None }
+    fn as_editable(&self) -> Option<&dyn EditableDocument> { None }
+    fn as_exportable(&self) -> Option<&dyn ExportableDocument> { None }
 }
 
-// Phase 2/3 扩展预留 Trait（Phase 1 仅定义接口，不写业务实现）
+// Phase 2/3 扩展预留 Trait（全部采用 `&self` + 内部并发控制，与 `Arc<dyn DocumentSession>` 兼容）
 pub trait EditableDocument: DocumentSession {
-    fn apply_patch(&mut self, patch_json: serde_json::Value) -> Result<(), AppError>;
-    fn save(&mut self, target_uri: &ResourceUri) -> Result<(), AppError>;
+    fn is_dirty(&self) -> bool;
+    fn apply_patch(&self, patch_json: serde_json::Value) -> Result<serde_json::Value, AppError>;
+    fn undo(&self) -> Result<bool, AppError>;
+    fn redo(&self) -> Result<bool, AppError>;
+    fn save(&self, writer: &dyn VfsWriter, target_uri: &ResourceUri) -> Result<LiveResourceStat, AppError>;
 }
 
 pub trait ExportableDocument: DocumentSession {
     fn supported_targets(&self) -> &'static [&'static str];
-    fn export_to(&self, target_ext: &str, out_uri: &ResourceUri) -> Result<(), AppError>;
+    fn export_to(&self, target_ext: &str, writer: &dyn VfsWriter, out_uri: &ResourceUri) -> Result<(), AppError>;
 }
 ```
 
@@ -325,25 +423,22 @@ pub struct AppError {
 
 ## 3. 无头引擎 API、IPC 与跨端桥接规范
 
-### 3.1 单一核心门面 + 多壳映射原则
+### 3.1 单一核心门面 + 双轨分发 + 多壳映射原则（ADR-001）
 
-- 所有业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
-  - `doc_open(uri)` → 返回 `doc_id`、`uri`、`viewer_kind`、`capabilities`、`metadata`、`last_anchor`
-  - `doc_close(doc_id)`
-  - `text_get_info(doc_id)` / `text_read_viewport(doc_id, start_line, line_count)` / `text_set_encoding(doc_id, encoding_name)` / `text_search(doc_id, query, request_id)` → 仅返回可视区行切片，搜索命中通过 `EventSink::SearchHitBatch` 流式推送
-  - `pdf_get_page_metrics(doc_id, page_index)` / `pdf_render_page(doc_id, page_index, scale)` / `pdf_search(doc_id, query, request_id)`
-  - `image_get_info(doc_id)` / `image_render_tile(doc_id, z, x, y)` / `image_list_siblings(doc_id)`
-  - `epub_get_spine(doc_id)` / `epub_resolve_cfi(doc_id, cfi)`
-  - `office_list_sheets(doc_id)` / `office_read_sheet_viewport(doc_id, sheet_idx, row_start, row_count, col_start, col_count)` / `office_get_slide_count(doc_id)`
-  - `vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()`（面向后续系统磁盘管理预留）
-  - `web_fetch_preview(uri)`（面向后续网页查询预留）
-  - `sync_status()` / `sync_pair_device(pairing_payload)` / `sync_trigger()` / `sync_pull_blob(file_id)`（面向后续跨设备接力同步预留）
-  - `request_cancel(request_id)`（触发对应 `CancelToken`，异步进度、命中批次与接力通知通过 `EventSink` 单向推送）
-  - `plugin_status(plugin_id)` / `plugin_install(plugin_id)`
-  - `entitlement_status()` / `ad_slot_config()`
+- 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
+  - **轨道 A（跨格式稳定核心命令）**：
+    - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`
+    - 统一编辑与导出（Phase 2/3）：`doc_apply_patch(doc_id, patch)` / `doc_undo(doc_id)` / `doc_redo(doc_id)` / `doc_save(doc_id, target_uri)` / `doc_export(doc_id, target_ext, out_uri)`
+    - 通用任务取消：`request_cancel(request_id)`（RAII `TaskGuard` 自动回收）
+    - VFS 与网页：`vfs_list_dir(uri)` / `vfs_stat(uri)` / `vfs_list_volumes()` / `web_fetch_preview(uri)`
+    - 跨设备同步与 AI（Phase 3/4）：`sync_status()` / `sync_pair_device(...)` / `sync_trigger()` / `sync_pull_blob(file_id)`
+    - 系统级能力：`plugin_status(plugin_id)` / `plugin_install(plugin_id)` / `entitlement_status()` / `ad_slot_config()` / `prefs_get` / `prefs_set`
+  - **轨道 B（高易变格式与扩展动作统一分发）**：
+    - `doc_invoke(doc_id, action, payload, request_id)`：透传至 `DocumentSession::invoke`（及挂载在会话上的独立扩展如 `omniview-ext-text-insights`），覆盖 `text.*`、`insights.*`、`pdf.*`、`image.*`、`epub.*`、`office.*` 以及未来动态/隔离进程插件动作，**外壳层与 `omniview-ffi` 零样板扩张**。
+    - `read_doc_asset(doc_id, sub_path, query, request_id)`：透传至 `AssetProvider::read_asset`，返回零拷贝 `AssetPayload { bytes: Arc<[u8]>, mime }`。
 - **各端零复制映射方式**：
-  - **桌面端 Tauri 壳 (`apps/desktop`)**：将上述方法 1:1 透传为 Tauri Commands；大位图、瓦片与内嵌资源严禁走 JSON Base64，强制通过 Tauri Custom Protocol（`omniview-asset://pdf/<doc_id>/page/<index>?scale=1.5`、`omniview-asset://image/<doc_id>/tile/<z>/<x>/<y>`、`omniview-asset://office/<doc_id>/media/<rel_id>`、`omniview-epub://<doc_id>/<internal_spine_path>`）或 `tauri::ipc::Response::new(bytes)` 传输。
-  - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `omniview-ffi`（C ABI / UniFFI）直接调用同一套 `OmniViewEngine` 方法，直接接收 `RenderPixelBuffer` / 原始字节切片上屏，不经过 WebView 与 JSON 编解码。
+  - **桌面端 Tauri 壳 (`apps/desktop`)**：将核心命令 + `doc_invoke` 透传为 Tauri Commands；大位图、瓦片与内嵌资源严禁走 JSON Base64，强制通过 Tauri Custom Protocol（`omniview-asset://<viewer_kind>/<doc_id>/<sub_path>?...`、`omniview-epub://<doc_id>/<internal_spine_path>`）或原始字节流传输。
+  - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。
 
 ---
 
@@ -352,6 +447,9 @@ pub struct AppError {
 ### 4.1 连接初始化与迁移铁律
 
 - 存储位置：由各端外壳通过 `PlatformHost::app_data_dir_uri()` 注入（Windows 桌面壳映射至 `%LOCALAPPDATA%\OmniView\`，Apple/Android 壳映射至各自沙箱目录），内部存放 `omniview.db`。
+- 存储端口解耦与 WAL 读写分离连接池（Wave C）：
+  - `omniview-core::StoragePort` 定义六边形存储端口，`omniview-engine` 仅依赖 `Arc<dyn StoragePort>`（支持内存测试替身注入）。
+  - `omniview-storage::StorageRepo` 采用 **1 写连接 + N 只读连接池（默认 2 条，`SQLITE_OPEN_READ_ONLY` + 强制断言 `PRAGMA query_only = ON`）**，确保并发只读查询（最近文件、书签、阅读状态、未来 FTS5/向量查询）不与写事务互锁。
 - **每次建连**必须执行并断言以下 Pragma：
   ```sql
   PRAGMA journal_mode = WAL;
@@ -470,9 +568,10 @@ CREATE TABLE IF NOT EXISTS preferences (
    - **PDFium（桌面端默认内置）**：为保障高频核心 PDF 格式开箱即用、`0 下载 / 0 弹窗`，桌面端随安装包附带轻量 `pdfium.dll`（压缩增量 ~2-3 MB，整包依然 `< 15 MB`）。`PluginManager` 按「用户目录已验证版本 -> 应用内置资源目录 (`bundled_resource_dir_uri`)」优先发现；仅在内置组件被意外删除或损坏时触发异常恢复提示与按需修复下载/本地导入。
    - **重型可选扩展（`PluginPolicy::DynamicDownload`）**：高保真 Office、OFD、音视频 (`mpv`/FFmpeg)、本地 AI 模型等按需下载，下载后强制校验 `sha256` 与 `abi_version` 才允许挂载。
 2. **App Store / 移动端合规模式**：在 iOS / iPadOS 等禁止运行时下载可执行机器码的平台，通过 `PlatformHost::plugin_policy()` 自动切换为 `StaticBundled` 或 `HostNativeBridge`（例如复用系统原生 PDFKit / 媒体框架），核心查看接口保持不变。
-3. **隔离模式分级**：
+3. **通用描述符与隔离模式分级（Wave C）**：
+   - `omniview-core::PluginHostPort` 与 `omniview-plugin-host::PluginDescriptor` 采用数据驱动插件注册表（PDFium 仅为默认注册描述符之一，内核零插件 ID 硬编码），支持通用 `status / list / install / uninstall`。
    - `in_process_ffi`（如桌面端 PDFium）：所有 FFI 调用包裹在 `catch_unwind` + 空指针检查中，严禁跨 FFI panic。
-   - `worker_process`（未来桌面端复杂 Office 高保真、OFD、音视频 mpv/FFmpeg）：运行于独立受限子进程，通过管道/共享内存通信；插件崩溃仅关闭对应标签页并提示重启，**绝不拖垮主进程**。
+   - `worker_process`（桌面端复杂 Office 高保真、OFD、音视频 mpv/FFmpeg 等）：运行于独立受限子进程，通过 `WorkerProcessSupervisor` 定长二进制帧协议（`OVWK + u32_le len + u8 kind [JsonRpc=1 | BinaryAsset=2] + payload`，上限 64 MiB，MIME 白名单归一化）通信，并经 `WorkerDocumentProvider` / `WorkerDocumentSession` 无缝接入微内核；子进程崩溃仅返回可恢复 `AppError` 并自动回收重启，**绝不拖垮主进程**。
 
 ---
 

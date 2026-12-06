@@ -1957,15 +1957,19 @@ impl PdfiumDoc {
                 {
                     let batch_val = serde_json::to_value(std::mem::take(&mut pending_batch))
                         .unwrap_or(serde_json::Value::Array(Vec::new()));
-                    sink.emit(EngineEvent::PdfSearchProgress {
-                        request_id,
+                    sink.emit(EngineEvent::viewer_event(
                         doc_id,
-                        scanned_pages,
-                        total_pages: page_count,
-                        matches: batch_val,
-                        truncated,
-                        done: false,
-                    });
+                        "pdf",
+                        "search_progress",
+                        Some(request_id),
+                        serde_json::json!({
+                            "scanned_pages": scanned_pages,
+                            "total_pages": page_count,
+                            "matches": batch_val,
+                            "truncated": truncated,
+                            "done": false,
+                        }),
+                    ));
                 }
             }
         }
@@ -1974,15 +1978,19 @@ impl PdfiumDoc {
             if !cancel.is_cancelled() {
                 let batch_val = serde_json::to_value(std::mem::take(&mut pending_batch))
                     .unwrap_or(serde_json::Value::Array(Vec::new()));
-                sink.emit(EngineEvent::PdfSearchProgress {
-                    request_id,
+                sink.emit(EngineEvent::viewer_event(
                     doc_id,
-                    scanned_pages,
-                    total_pages: page_count,
-                    matches: batch_val,
-                    truncated,
-                    done: true,
-                });
+                    "pdf",
+                    "search_progress",
+                    Some(request_id),
+                    serde_json::json!({
+                        "scanned_pages": scanned_pages,
+                        "total_pages": page_count,
+                        "matches": batch_val,
+                        "truncated": truncated,
+                        "done": true,
+                    }),
+                ));
             }
         }
 

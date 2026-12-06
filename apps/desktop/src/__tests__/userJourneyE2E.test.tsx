@@ -97,7 +97,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     window.localStorage.clear();
-    useAppStore.setState({ tabs: [], activeDocId: null, tabViewStates: {}, pdfViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   it('1) Large log !indexing_complete: Filter ERROR + Stack Fold + GoTo past 2000 does not clamp and exits Filter', async () => {

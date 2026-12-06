@@ -1,5 +1,5 @@
 use omniview_core::AppError;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,7 +7,7 @@ const V001_INIT_SQL: &str = include_str!("../migrations/V001__init.sql");
 const V002_READING_VIEW_STATE_SQL: &str =
     include_str!("../migrations/V002__reading_view_state.sql");
 
-/// Opens a SQLite database, enforces mandatory PRAGMAs, and applies forward-only migrations.
+/// Opens the primary read-write SQLite connection, enforces mandatory PRAGMAs, and applies forward-only migrations.
 pub fn open_and_migrate(db_path: &Path) -> Result<Connection, AppError> {
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)
@@ -19,6 +19,43 @@ pub fn open_and_migrate(db_path: &Path) -> Result<Connection, AppError> {
     apply_and_verify_pragmas(&conn)?;
     run_migrations(&conn)?;
     Ok(conn)
+}
+
+/// Opens a dedicated read-only SQLite connection for the WAL reader pool and verifies `query_only = ON`.
+pub fn open_readonly(db_path: &Path) -> Result<Connection, AppError> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| AppError::internal(format!("sqlite open readonly: {e}")))?;
+    apply_and_verify_readonly_pragmas(&conn)?;
+    Ok(conn)
+}
+
+fn apply_and_verify_readonly_pragmas(conn: &Connection) -> Result<(), AppError> {
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(|e| AppError::internal(format!("set readonly pragmas: {e}")))?;
+
+    let query_only: i64 = conn
+        .query_row("PRAGMA query_only;", [], |row| row.get(0))
+        .map_err(|e| AppError::internal(format!("verify query_only: {e}")))?;
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys;", [], |row| row.get(0))
+        .map_err(|e| AppError::internal(format!("verify readonly foreign_keys: {e}")))?;
+    let timeout: i64 = conn
+        .query_row("PRAGMA busy_timeout;", [], |row| row.get(0))
+        .map_err(|e| AppError::internal(format!("verify readonly busy_timeout: {e}")))?;
+
+    if query_only != 1 || fk != 1 || timeout != 5000 {
+        return Err(AppError::internal(format!(
+            "readonly pragma verification failed: query_only={query_only}, fk={fk}, busy_timeout={timeout}"
+        )));
+    }
+    Ok(())
 }
 
 fn apply_and_verify_pragmas(conn: &Connection) -> Result<(), AppError> {

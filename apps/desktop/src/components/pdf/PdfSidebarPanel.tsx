@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl } from '../../services/engineClient';
-import type { PdfSidebarMode } from '../../store/appStore';
+import type { PdfSidebarMode } from '../../types/pdf';
 import type {
   DocBookmarkItem,
   PdfAttachmentItem,

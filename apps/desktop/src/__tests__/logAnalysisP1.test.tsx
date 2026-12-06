@@ -30,7 +30,7 @@ const p1LogTab: DocOpenResponse = {
 describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack folding, and minimap', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useAppStore.setState({ tabs: [], activeDocId: null, tabViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   it('adds multi-keyword color highlight slots and triggers selection context-menu quick filter', async () => {

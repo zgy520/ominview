@@ -76,11 +76,10 @@ impl WindowsDesktopHost {
             }
         };
 
-        let secure_store_path = data_dir.join("secure_store.json");
-        let initial_store: HashMap<String, String> = fs::read_to_string(&secure_store_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
+        let secure_store_path = data_dir.join("secure_store.dpapi");
+        let legacy_plaintext_path = data_dir.join("secure_store.json");
+        let initial_store =
+            crate::dpapi::load_or_migrate_secure_store(&secure_store_path, &legacy_plaintext_path);
 
         Ok(Self {
             data_dir,
@@ -155,10 +154,7 @@ impl PlatformHost for WindowsDesktopHost {
         } else {
             guard.insert(key.to_string(), value.to_string());
         }
-        let encoded = serde_json::to_string_pretty(&*guard)
-            .map_err(|e| AppError::internal(format!("encode secure store: {e}")))?;
-        fs::write(&self.secure_store_path, encoded)
-            .map_err(|e| AppError::internal(format!("write secure store: {e}")))?;
+        crate::dpapi::save_secure_store(&self.secure_store_path, &guard)?;
         Ok(())
     }
 

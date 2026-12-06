@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
-import { computeVirtualScrollMetrics } from '../utils/textViewerHelpers';
+import { computeVirtualScrollMetrics } from '../components/text/utils/textViewerHelpers';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -31,7 +31,7 @@ const baseTab: DocOpenResponse = {
 describe('TextViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useAppStore.setState({ tabs: [], activeDocId: null, tabViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   it('renders decoded viewport lines, switches encoding, and toggles markdown reader view', async () => {
@@ -289,9 +289,14 @@ describe('TextViewer component', () => {
 
     act(() => {
       emitEvent?.({
-        event: 'text_index_completed',
+        event: 'viewer_event',
+        viewer_kind: 'text',
+        topic: 'index_completed',
+        request_id: null,
         doc_id: 99,
-        total_lines: 6097048,
+        payload: {
+          total_lines: 6097048,
+        },
       });
     });
 

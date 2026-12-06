@@ -6,7 +6,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload, TextLineSlice } from '../types/engine';
 import { TextViewer } from '../components/TextViewer';
-import { resolveTextAdaptiveCapabilities } from '../utils/textDocumentProfile';
+import { resolveTextAdaptiveCapabilities } from '../components/text/utils/textDocumentProfile';
 
 afterEach(() => {
   cleanup();
@@ -14,7 +14,7 @@ afterEach(() => {
   useAppStore.setState({
     tabs: [],
     activeDocId: null,
-    tabViewStates: {},
+    viewerStates: {},
   });
 });
 

@@ -1,4 +1,4 @@
-use omniview_core::{AppError, ResourceHandle, ResourceUri, VfsEntry, VfsProvider};
+use omniview_core::{AppError, ResourceHandle, ResourceUri, VfsAccessor, VfsEntry, VfsProvider};
 use std::collections::HashMap;
 
 /// Scheme-whitelisted VFS router dispatching `ResourceUri` to registered providers.
@@ -42,6 +42,20 @@ impl VfsRouter {
 impl Default for VfsRouter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl VfsAccessor for VfsRouter {
+    fn stat(&self, uri: &ResourceUri) -> Result<VfsEntry, AppError> {
+        VfsRouter::stat(self, uri)
+    }
+
+    fn list_dir(&self, dir_uri: &ResourceUri) -> Result<Vec<VfsEntry>, AppError> {
+        VfsRouter::list_dir(self, dir_uri)
+    }
+
+    fn open_read(&self, uri: &ResourceUri) -> Result<Box<dyn ResourceHandle>, AppError> {
+        VfsRouter::open_read(self, uri)
     }
 }
 

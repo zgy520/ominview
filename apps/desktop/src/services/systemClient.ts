@@ -1,0 +1,130 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  AdSlotConfig,
+  EngineEventPayload,
+  EntitlementStatus,
+  PluginStatus,
+} from '../types/core';
+import { isTauriRuntime } from './transport';
+
+export const systemClient = {
+  async takeLaunchFileUri(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>('take_launch_file_uri');
+  },
+
+  async pickFileUri(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>('pick_file_uri');
+  },
+
+  async pickFileUris(): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<string[]>('pick_file_uris');
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('open_external_url', { url });
+  },
+
+  async revealInFileManager(uri: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('reveal_in_file_manager', { uri });
+  },
+
+  async windowMinimize(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('window_minimize');
+  },
+
+  async windowToggleMaximize(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('window_toggle_maximize');
+  },
+
+  async windowClose(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('window_close');
+  },
+
+  async pluginStatus(pluginId: string): Promise<PluginStatus> {
+    return invoke<PluginStatus>('plugin_status', { pluginId });
+  },
+
+  async pluginInstall(
+    pluginId: string,
+    localSourceUri: string | null = null,
+  ): Promise<PluginStatus> {
+    return invoke<PluginStatus>('plugin_install', { pluginId, localSourceUri });
+  },
+
+  async entitlementStatus(): Promise<EntitlementStatus> {
+    if (!isTauriRuntime()) {
+      return { tier: 'free', offline_grace_active: false };
+    }
+    return invoke<EntitlementStatus>('entitlement_status');
+  },
+
+  async entitlementApplyToken(tokenJson: string): Promise<EntitlementStatus> {
+    return invoke<EntitlementStatus>('entitlement_apply_token', { tokenJson });
+  },
+
+  async entitlementClearToken(): Promise<EntitlementStatus> {
+    return invoke<EntitlementStatus>('entitlement_clear_token');
+  },
+
+  async prefsGet<T = unknown>(key: string): Promise<T | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<T | null>('prefs_get', { key });
+  },
+
+  async prefsSet(key: string, value: unknown): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('prefs_set', { key, value });
+  },
+
+  async adSlotConfig(): Promise<AdSlotConfig> {
+    if (!isTauriRuntime()) {
+      return { enabled: true, delay_ms: 1500, consent_required: false, payload_ready: true };
+    }
+    return invoke<AdSlotConfig>('ad_slot_config');
+  },
+
+  async onOpenExternalUri(handler: (uri: string) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<string>('omniview://open-external-uri', (e) => {
+      handler(e.payload);
+    });
+  },
+
+  async onDragState(handler: (dragging: boolean) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<boolean>('omniview://drag-state', (e) => {
+      handler(Boolean(e.payload));
+    });
+  },
+
+  async onEngineEvent(handler: (event: EngineEventPayload) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<EngineEventPayload>('omniview://engine-event', (e) => {
+      handler(e.payload);
+    });
+  },
+
+  async onCloseRequested(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen('omniview://close-requested', () => {
+      handler();
+    });
+  },
+};

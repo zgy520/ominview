@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 omniview-core.workspace = true
 omniview-vfs.workspace = true
 omniview-engine.workspace = true
+omniview-wiring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = [] }

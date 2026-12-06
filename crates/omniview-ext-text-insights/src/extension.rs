@@ -1,0 +1,1359 @@
+use crate::analysis::{
+    binary_search_timestamp, compute_minimap_large, compute_minimap_small,
+    compute_time_histogram_large_with_options, compute_time_histogram_small_with_options,
+    sanitize_log_text, ExcerptBookmarkMeta, TextExcerptFormat, TextExcerptOptions,
+    TextExcerptSource, TextExportExcerptResponse, TextMinimapResponse, TextTimeHistogramResponse,
+    TextTimestampJumpResponse, TimeHistogramOptions,
+};
+use crate::filter::{
+    scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small, CompiledFilter,
+    FilterScanBudget, FilterScanOutput, FilterScanRequest, LogLevel, LogLevelCounts,
+    StackFollowState, TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse,
+    BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES, FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
+};
+use crate::json_tree::{
+    inspect_json_children_large, inspect_json_children_small, read_json_node_large,
+    read_json_node_small, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+};
+use omniview_core::{AppError, CancelToken, InvokeContext, WorkPriority, WorkScheduler};
+use omniview_viewer_text::index::is_utf16_encoding;
+use omniview_viewer_text::{TextInsightsFactory, TextInsightsPort, TextSessionBridge};
+use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+const MAX_VIEWPORT_LINES: usize = 500;
+
+struct ActiveFilterState {
+    generation: u64,
+    query: TextFilterQuery,
+    compiled: CompiledFilter,
+    matched_lines: Vec<u64>,
+    matched_offsets: Vec<u64>,
+    scanned_lines: u64,
+    level_counts: LogLevelCounts,
+    truncated: bool,
+    attached_stack_lines: u64,
+    tail_stack_state: StackFollowState,
+    pre_last_stack_state: StackFollowState,
+    last_line_attached_stack: bool,
+    scanning: bool,
+    cancel: CancelToken,
+}
+
+pub struct ProgressiveFilterJob {
+    generation: u64,
+    compiled: CompiledFilter,
+    encoding: String,
+    next_byte: u64,
+    next_line: u64,
+    stack_state: StackFollowState,
+}
+
+/// Pluggable per-session state for log filtering, histograms, minimap, JSON lazy tree, and excerpts.
+pub struct TextInsightsSession {
+    active_filter: Mutex<Option<ActiveFilterState>>,
+    filter_generation: AtomicU64,
+    scheduler: Option<Arc<WorkScheduler>>,
+}
+
+impl Default for TextInsightsSession {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl TextInsightsSession {
+    pub fn new(scheduler: Option<Arc<WorkScheduler>>) -> Self {
+        Self {
+            active_filter: Mutex::new(None),
+            filter_generation: AtomicU64::new(0),
+            scheduler,
+        }
+    }
+
+    pub fn apply_filter(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        query: TextFilterQuery,
+        cancel: &CancelToken,
+    ) -> Result<TextFilterSummary, AppError> {
+        let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        {
+            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(prev) = guard.as_ref() {
+                prev.cancel.cancel();
+            }
+            if query.is_empty() {
+                *guard = None;
+                drop(guard);
+                let info = bridge.info();
+                return Ok(TextFilterSummary {
+                    active: false,
+                    matched_lines: info.total_lines,
+                    scanned_lines: info.total_lines,
+                    level_counts: LogLevelCounts::default(),
+                    truncated: false,
+                    attached_stack_lines: 0,
+                    scanning: false,
+                });
+            }
+        }
+
+        let compiled = CompiledFilter::compile(&query)?;
+        let mut small_out: Option<FilterScanOutput> = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, _| {
+            small_out = Some(scan_filter_small(bytes, enc, &compiled, cancel));
+        });
+        let scan_out = if is_small {
+            small_out.expect("small filter scan")
+        } else {
+            let info = bridge.info();
+            scan_filter_large_with_state(
+                bridge.handle().as_ref(),
+                &info.encoding,
+                &compiled,
+                0,
+                0,
+                StackFollowState::default(),
+                cancel,
+            )?
+        };
+
+        if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
+            let info = bridge.info();
+            return Ok(TextFilterSummary {
+                active: false,
+                matched_lines: info.total_lines,
+                scanned_lines: scan_out.scanned_lines,
+                level_counts: scan_out.level_counts,
+                truncated: scan_out.truncated,
+                attached_stack_lines: 0,
+                scanning: false,
+            });
+        }
+
+        let summary = TextFilterSummary {
+            active: true,
+            matched_lines: scan_out.matched_lines.len() as u64,
+            scanned_lines: scan_out.scanned_lines,
+            level_counts: scan_out.level_counts.clone(),
+            truncated: scan_out.truncated,
+            attached_stack_lines: scan_out.attached_stack_lines,
+            scanning: false,
+        };
+
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(ActiveFilterState {
+            generation: gen,
+            query,
+            compiled,
+            matched_lines: scan_out.matched_lines,
+            matched_offsets: scan_out.matched_offsets,
+            scanned_lines: scan_out.scanned_lines,
+            level_counts: scan_out.level_counts,
+            truncated: scan_out.truncated,
+            attached_stack_lines: scan_out.attached_stack_lines,
+            tail_stack_state: scan_out.end_stack_state,
+            pre_last_stack_state: scan_out.pre_last_stack_state,
+            last_line_attached_stack: scan_out.last_line_attached_stack,
+            scanning: false,
+            cancel: cancel.clone(),
+        });
+
+        Ok(summary)
+    }
+
+    pub fn start_filter_progressive(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        query: TextFilterQuery,
+        cancel: &CancelToken,
+    ) -> Result<(TextFilterSummary, Option<ProgressiveFilterJob>), AppError> {
+        let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        {
+            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(prev) = guard.as_ref() {
+                prev.cancel.cancel();
+            }
+            if query.is_empty() {
+                *guard = None;
+                drop(guard);
+                let info = bridge.info();
+                return Ok((
+                    TextFilterSummary {
+                        active: false,
+                        matched_lines: info.total_lines,
+                        scanned_lines: info.total_lines,
+                        level_counts: LogLevelCounts::default(),
+                        truncated: false,
+                        attached_stack_lines: 0,
+                        scanning: false,
+                    },
+                    None,
+                ));
+            }
+        }
+
+        let compiled = CompiledFilter::compile(&query)?;
+        let mut small_out: Option<FilterScanOutput> = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, _| {
+            small_out = Some(scan_filter_small(bytes, enc, &compiled, cancel));
+        });
+        if is_small {
+            let scan_out = small_out.expect("small filter scan");
+            if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
+                let info = bridge.info();
+                return Ok((
+                    TextFilterSummary {
+                        active: false,
+                        matched_lines: info.total_lines,
+                        scanned_lines: scan_out.scanned_lines,
+                        level_counts: scan_out.level_counts,
+                        truncated: scan_out.truncated,
+                        attached_stack_lines: 0,
+                        scanning: false,
+                    },
+                    None,
+                ));
+            }
+            let summary = TextFilterSummary {
+                active: true,
+                matched_lines: scan_out.matched_lines.len() as u64,
+                scanned_lines: scan_out.scanned_lines,
+                level_counts: scan_out.level_counts.clone(),
+                truncated: scan_out.truncated,
+                attached_stack_lines: scan_out.attached_stack_lines,
+                scanning: false,
+            };
+            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = Some(ActiveFilterState {
+                generation: gen,
+                query,
+                compiled,
+                matched_lines: scan_out.matched_lines,
+                matched_offsets: scan_out.matched_offsets,
+                scanned_lines: scan_out.scanned_lines,
+                level_counts: scan_out.level_counts,
+                truncated: scan_out.truncated,
+                attached_stack_lines: scan_out.attached_stack_lines,
+                tail_stack_state: scan_out.end_stack_state,
+                pre_last_stack_state: scan_out.pre_last_stack_state,
+                last_line_attached_stack: scan_out.last_line_attached_stack,
+                scanning: false,
+                cancel: cancel.clone(),
+            });
+            return Ok((summary, None));
+        }
+
+        let encoding = bridge.info().encoding;
+        let budget = if is_utf16_encoding(&encoding) {
+            FilterScanBudget::UNBOUNDED
+        } else {
+            FilterScanBudget {
+                max_matches: Some(FIRST_STAGE_TARGET_MATCHES),
+                max_bytes: Some(FIRST_STAGE_MAX_BYTES),
+            }
+        };
+
+        let scan_out = scan_filter_large_chunked(
+            bridge.handle().as_ref(),
+            &encoding,
+            &compiled,
+            FilterScanRequest {
+                start_byte: 0,
+                start_line_number: 0,
+                initial_stack_state: StackFollowState::default(),
+                budget,
+            },
+            cancel,
+        )?;
+
+        if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
+            let info = bridge.info();
+            return Ok((
+                TextFilterSummary {
+                    active: false,
+                    matched_lines: info.total_lines,
+                    scanned_lines: scan_out.scanned_lines,
+                    level_counts: scan_out.level_counts,
+                    truncated: scan_out.truncated,
+                    attached_stack_lines: 0,
+                    scanning: false,
+                },
+                None,
+            ));
+        }
+
+        let scanning = !scan_out.reached_eof && !scan_out.truncated;
+        let summary = TextFilterSummary {
+            active: true,
+            matched_lines: scan_out.matched_lines.len() as u64,
+            scanned_lines: scan_out.scanned_lines,
+            level_counts: scan_out.level_counts.clone(),
+            truncated: scan_out.truncated,
+            attached_stack_lines: scan_out.attached_stack_lines,
+            scanning,
+        };
+
+        let job = if scanning {
+            Some(ProgressiveFilterJob {
+                generation: gen,
+                compiled: compiled.clone(),
+                encoding,
+                next_byte: scan_out.next_byte_offset,
+                next_line: scan_out.next_line_number,
+                stack_state: scan_out.end_stack_state,
+            })
+        } else {
+            None
+        };
+
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(ActiveFilterState {
+            generation: gen,
+            query,
+            compiled,
+            matched_lines: scan_out.matched_lines,
+            matched_offsets: scan_out.matched_offsets,
+            scanned_lines: scan_out.scanned_lines,
+            level_counts: scan_out.level_counts,
+            truncated: scan_out.truncated,
+            attached_stack_lines: scan_out.attached_stack_lines,
+            tail_stack_state: scan_out.end_stack_state,
+            pre_last_stack_state: scan_out.pre_last_stack_state,
+            last_line_attached_stack: scan_out.last_line_attached_stack,
+            scanning,
+            cancel: cancel.clone(),
+        });
+
+        Ok((summary, job))
+    }
+
+    pub fn run_progressive_filter_job(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        mut job: ProgressiveFilterJob,
+        cancel: &CancelToken,
+    ) -> Result<(), AppError> {
+        let handle = bridge.handle();
+        loop {
+            if cancel.is_cancelled()
+                || self.filter_generation.load(Ordering::Acquire) != job.generation
+            {
+                break;
+            }
+
+            let out = match scan_filter_large_chunked(
+                handle.as_ref(),
+                &job.encoding,
+                &job.compiled,
+                FilterScanRequest {
+                    start_byte: job.next_byte,
+                    start_line_number: job.next_line,
+                    initial_stack_state: job.stack_state,
+                    budget: FilterScanBudget {
+                        max_matches: None,
+                        max_bytes: Some(BG_STAGE_BATCH_BYTES),
+                    },
+                },
+                cancel,
+            ) {
+                Ok(out) => out,
+                Err(err) => {
+                    let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(state) = guard.as_mut() {
+                        if state.generation == job.generation {
+                            state.scanning = false;
+                        }
+                    }
+                    return Err(err);
+                }
+            };
+
+            if cancel.is_cancelled()
+                || self.filter_generation.load(Ordering::Acquire) != job.generation
+            {
+                break;
+            }
+
+            let mut done = false;
+            {
+                let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(state) = guard.as_mut() else {
+                    break;
+                };
+                if state.generation != job.generation {
+                    break;
+                }
+
+                let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
+                    && out.matched_offsets.len() == out.matched_lines.len();
+                for (i, ln) in out.matched_lines.into_iter().enumerate() {
+                    if state.matched_lines.len() < MAX_FILTER_MATCHES {
+                        state.matched_lines.push(ln);
+                        if track_offsets {
+                            state.matched_offsets.push(out.matched_offsets[i]);
+                        }
+                        if out.matched_is_attached.get(i).copied().unwrap_or(false) {
+                            state.attached_stack_lines += 1;
+                        }
+                    } else {
+                        state.truncated = true;
+                        break;
+                    }
+                }
+                state.scanned_lines += out.scanned_lines;
+                state.level_counts.error += out.level_counts.error;
+                state.level_counts.warn += out.level_counts.warn;
+                state.level_counts.info += out.level_counts.info;
+                state.level_counts.debug += out.level_counts.debug;
+                state.level_counts.other += out.level_counts.other;
+                state.truncated = state.truncated || out.truncated;
+                state.tail_stack_state = out.end_stack_state;
+                state.pre_last_stack_state = out.pre_last_stack_state;
+                state.last_line_attached_stack = out.last_line_attached_stack;
+
+                if out.reached_eof || state.truncated {
+                    state.scanning = false;
+                    done = true;
+                }
+            }
+
+            if done {
+                return Ok(());
+            }
+
+            job.next_byte = out.next_byte_offset;
+            job.next_line = out.next_line_number;
+            job.stack_state = out.end_stack_state;
+        }
+
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(state) = guard.as_mut() {
+            if state.generation == job.generation {
+                state.scanning = false;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn filter_status(&self, bridge: &dyn TextSessionBridge) -> TextFilterSummary {
+        let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(state) = guard.as_ref() {
+            return TextFilterSummary {
+                active: true,
+                matched_lines: state.matched_lines.len() as u64,
+                scanned_lines: state.scanned_lines,
+                level_counts: state.level_counts.clone(),
+                truncated: state.truncated,
+                attached_stack_lines: state.attached_stack_lines,
+                scanning: state.scanning,
+            };
+        }
+        drop(guard);
+        let info = bridge.info();
+        TextFilterSummary {
+            active: false,
+            matched_lines: info.total_lines,
+            scanned_lines: info.total_lines,
+            level_counts: LogLevelCounts::default(),
+            truncated: false,
+            attached_stack_lines: 0,
+            scanning: false,
+        }
+    }
+
+    pub fn read_filtered_viewport(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        start_index: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<TextFilteredViewportResponse, AppError> {
+        let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
+        let (slice_nums, slice_pairs, total_matched) = {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(state) = guard.as_ref() else {
+                drop(guard);
+                let vp = bridge.read_viewport(start_index, clamped_count, col_start, max_cols)?;
+                return Ok(TextFilteredViewportResponse {
+                    start_index,
+                    total_matched: vp.total_lines,
+                    total_lines: vp.total_lines,
+                    lines: vp.lines,
+                });
+            };
+            let total = state.matched_lines.len();
+            let s = (start_index as usize).min(total);
+            let e = (s.saturating_add(clamped_count)).min(total);
+            let nums = state.matched_lines[s..e].to_vec();
+            let pairs = if state.matched_offsets.len() == state.matched_lines.len() {
+                Some(
+                    nums.iter()
+                        .copied()
+                        .zip(state.matched_offsets[s..e].iter().copied())
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            (nums, pairs, total as u64)
+        };
+
+        let lines = if let Some(pairs) = slice_pairs {
+            bridge.read_lines_at_offsets(&pairs, col_start, max_cols)?
+        } else {
+            let max_needed = slice_nums.iter().copied().max();
+            let _ = bridge.ensure_total_lines(max_needed)?;
+            bridge.read_lines_by_numbers(&slice_nums, col_start, max_cols)?
+        };
+        let total_lines = bridge.info().total_lines;
+
+        Ok(TextFilteredViewportResponse {
+            start_index,
+            total_matched,
+            total_lines,
+            lines,
+        })
+    }
+
+    pub fn inspect_json_children(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        start_byte: u64,
+        end_byte: u64,
+        offset: u64,
+        limit: usize,
+    ) -> Result<TextJsonChildrenResponse, AppError> {
+        let mut small_res: Option<Result<TextJsonChildrenResponse, AppError>> = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, _, _| {
+            small_res = Some(inspect_json_children_small(
+                bytes, start_byte, end_byte, offset, limit,
+            ));
+        });
+        if is_small {
+            return small_res.expect("small json inspect");
+        }
+        let info = bridge.info();
+        inspect_json_children_large(
+            bridge.handle().as_ref(),
+            info.file_size,
+            start_byte,
+            end_byte,
+            offset,
+            limit,
+        )
+    }
+
+    pub fn read_json_node(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        start_byte: u64,
+        end_byte: u64,
+        max_bytes: usize,
+    ) -> Result<TextJsonNodeSliceResponse, AppError> {
+        let mut small_res: Option<TextJsonNodeSliceResponse> = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, _, _| {
+            small_res = Some(read_json_node_small(bytes, start_byte, end_byte, max_bytes));
+        });
+        if is_small {
+            return Ok(small_res.expect("small json node"));
+        }
+        let info = bridge.info();
+        read_json_node_large(
+            bridge.handle().as_ref(),
+            info.file_size,
+            start_byte,
+            end_byte,
+            max_bytes,
+        )
+    }
+
+    pub fn jump_to_timestamp(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        query: &str,
+    ) -> Result<TextTimestampJumpResponse, AppError> {
+        let total_lines = bridge.ensure_total_lines(None)?;
+        binary_search_timestamp(total_lines, query, |line_no| {
+            let slices = bridge.read_lines_by_numbers(&[line_no], 0, 256)?;
+            Ok(slices.into_iter().next().map(|s| s.text))
+        })
+    }
+
+    pub fn compute_minimap(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        bucket_count: usize,
+        cancel: &CancelToken,
+    ) -> Result<TextMinimapResponse, AppError> {
+        let matched_snapshot = {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_ref().map(|f| f.matched_lines.clone())
+        };
+        let mut small_res: Option<TextMinimapResponse> = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
+            small_res = Some(compute_minimap_small(
+                bytes,
+                enc,
+                total_lines,
+                bucket_count,
+                matched_snapshot.as_deref(),
+                cancel,
+            ));
+        });
+        if is_small {
+            return Ok(small_res.expect("small minimap"));
+        }
+        let info = bridge.info();
+        let total_lines = if !info.indexing_complete && info.file_size <= 16 * 1024 * 1024 {
+            bridge.ensure_total_lines(None)?
+        } else {
+            info.total_lines
+        };
+        compute_minimap_large(
+            bridge.handle().as_ref(),
+            &info.encoding,
+            info.file_size,
+            total_lines,
+            bucket_count,
+            matched_snapshot.as_deref(),
+            cancel,
+        )
+    }
+
+    pub fn compute_time_histogram_with_options(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        bucket_count: usize,
+        start_ts_ms: Option<i64>,
+        end_ts_ms: Option<i64>,
+        use_active_filter: bool,
+        cancel: &CancelToken,
+    ) -> Result<TextTimeHistogramResponse, AppError> {
+        let compiled_filter: Option<CompiledFilter> = if use_active_filter {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_ref().and_then(|state| {
+                if state.query.has_non_time_criteria() {
+                    Some(state.compiled.clone())
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let opts = TimeHistogramOptions {
+            bucket_count,
+            zoom_start_ms: start_ts_ms,
+            zoom_end_ms: end_ts_ms,
+            filter: compiled_filter.as_ref(),
+        };
+        let mut small_res: Option<TextTimeHistogramResponse> = None;
+        let is_small = bridge.with_small_bytes(&mut |bytes, enc, total_lines| {
+            small_res = Some(compute_time_histogram_small_with_options(
+                bytes,
+                enc,
+                total_lines,
+                &opts,
+                cancel,
+            ));
+        });
+        if is_small {
+            return Ok(small_res.expect("small histogram"));
+        }
+        let info = bridge.info();
+        compute_time_histogram_large_with_options(
+            bridge.handle().as_ref(),
+            &info.encoding,
+            info.file_size,
+            info.total_lines,
+            &opts,
+            cancel,
+        )
+    }
+
+    pub fn build_excerpt_with_options(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        source: TextExcerptSource,
+        bookmark_lines: &[u64],
+        sanitize: bool,
+        max_lines: usize,
+        opts: &TextExcerptOptions,
+    ) -> Result<TextExportExcerptResponse, AppError> {
+        let cap = max_lines.clamp(1, 50_000);
+        let mut sorted_bookmarks = bookmark_lines.to_vec();
+        sorted_bookmarks.sort_unstable();
+        sorted_bookmarks.dedup();
+
+        let (target_lines, truncated) = match source {
+            TextExcerptSource::Bookmarks => {
+                if sorted_bookmarks.is_empty() {
+                    (Vec::new(), false)
+                } else if opts.context_radius == 0 {
+                    let trunc = sorted_bookmarks.len() > cap;
+                    sorted_bookmarks.truncate(cap);
+                    (sorted_bookmarks.clone(), trunc)
+                } else {
+                    let max_bm = *sorted_bookmarks.last().unwrap_or(&0);
+                    let r = opts.context_radius as u64;
+                    let total = bridge.ensure_total_lines(Some(max_bm.saturating_add(r)))?;
+                    if total == 0 {
+                        (Vec::new(), false)
+                    } else {
+                        let max_line = total - 1;
+                        let mut intervals: Vec<(u64, u64)> = Vec::new();
+                        for &ln in &sorted_bookmarks {
+                            let lo = ln.saturating_sub(r).min(max_line);
+                            let hi = ln.saturating_add(r).min(max_line);
+                            if let Some(last) = intervals.last_mut() {
+                                if lo <= last.1.saturating_add(1) {
+                                    last.1 = last.1.max(hi);
+                                    continue;
+                                }
+                            }
+                            intervals.push((lo, hi));
+                        }
+                        let mut out = Vec::new();
+                        let mut trunc = false;
+                        for (lo, hi) in intervals {
+                            for ln in lo..=hi {
+                                if out.len() >= cap {
+                                    trunc = true;
+                                    break;
+                                }
+                                out.push(ln);
+                            }
+                            if trunc {
+                                break;
+                            }
+                        }
+                        (out, trunc)
+                    }
+                }
+            }
+            TextExcerptSource::BookmarkSpan => {
+                if sorted_bookmarks.is_empty() {
+                    (Vec::new(), false)
+                } else {
+                    let first = sorted_bookmarks[0];
+                    let last = *sorted_bookmarks.last().unwrap_or(&first);
+                    let total = bridge.ensure_total_lines(Some(last))?;
+                    if total == 0 {
+                        (Vec::new(), false)
+                    } else {
+                        let end = last.min(total - 1);
+                        let start = first.min(end);
+                        let span_len = end - start + 1;
+                        let take = (span_len as usize).min(cap) as u64;
+                        ((start..start + take).collect(), span_len > cap as u64)
+                    }
+                }
+            }
+            TextExcerptSource::Filtered => {
+                let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(state) = guard.as_ref() {
+                    let trunc = state.matched_lines.len() > cap;
+                    (
+                        state.matched_lines.iter().copied().take(cap).collect(),
+                        trunc,
+                    )
+                } else {
+                    drop(guard);
+                    let total = bridge.ensure_total_lines(None)?;
+                    let take = total.min(cap as u64);
+                    ((0..take).collect(), total > cap as u64)
+                }
+            }
+        };
+
+        if target_lines.is_empty() {
+            return Ok(TextExportExcerptResponse {
+                content: String::new(),
+                line_count: 0,
+                redacted_count: 0,
+                truncated: false,
+            });
+        }
+
+        let max_needed = target_lines.iter().copied().max();
+        let _ = bridge.ensure_total_lines(max_needed)?;
+        let slices = bridge.read_lines_by_numbers(&target_lines, 0, 16_384)?;
+
+        let line_count = slices.len();
+        let bookmark_set: std::collections::HashSet<u64> = sorted_bookmarks
+            .iter()
+            .copied()
+            .chain(opts.bookmark_meta.iter().map(|m| m.line_number))
+            .collect();
+        let width = slices
+            .last()
+            .map(|s| (s.line_number + 1).to_string().len())
+            .unwrap_or(1);
+
+        let insert_gap_markers = matches!(source, TextExcerptSource::Bookmarks)
+            && (opts.context_radius > 0
+                || opts.include_line_numbers
+                || matches!(opts.format, TextExcerptFormat::Markdown));
+
+        let mut body_lines = Vec::with_capacity(slices.len() + 8);
+        let mut prev_ln: Option<u64> = None;
+        for slice in &slices {
+            if insert_gap_markers {
+                if let Some(prev) = prev_ln {
+                    if slice.line_number > prev + 1 {
+                        let gap = slice.line_number - prev - 1;
+                        body_lines.push(format!("--- ... omitted {gap} lines ... ---"));
+                    }
+                }
+            }
+            if opts.include_line_numbers {
+                let star = if bookmark_set.contains(&slice.line_number) {
+                    '★'
+                } else {
+                    ' '
+                };
+                body_lines.push(format!(
+                    "L{:>width$} {star} | {}",
+                    slice.line_number + 1,
+                    slice.text
+                ));
+            } else {
+                body_lines.push(slice.text.clone());
+            }
+            prev_ln = Some(slice.line_number);
+        }
+
+        let joined = body_lines.join("\n");
+        let (sanitized_body, mut redacted_count) = if sanitize {
+            sanitize_log_text(&joined)
+        } else {
+            (joined, 0)
+        };
+
+        let final_content = match opts.format {
+            TextExcerptFormat::Plain => sanitized_body,
+            TextExcerptFormat::Markdown => {
+                let title_str = opts
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("OmniView Log");
+                let mut md = String::new();
+                md.push_str(&format!("# Log Excerpt: {title_str}\n\n"));
+                let trunc_note = if truncated { " (truncated)" } else { "" };
+                md.push_str(&format!("- Exported lines: {line_count}{trunc_note}\n"));
+
+                let mut metas: Vec<ExcerptBookmarkMeta> = if !opts.bookmark_meta.is_empty() {
+                    opts.bookmark_meta.clone()
+                } else {
+                    sorted_bookmarks
+                        .iter()
+                        .map(|&ln| ExcerptBookmarkMeta {
+                            line_number: ln,
+                            note: None,
+                            delta_label: None,
+                        })
+                        .collect()
+                };
+                metas.sort_by_key(|m| m.line_number);
+
+                if !metas.is_empty() {
+                    let preview_map: std::collections::HashMap<u64, &str> = slices
+                        .iter()
+                        .map(|s| (s.line_number, s.text.as_str()))
+                        .collect();
+                    md.push_str("\n## Bookmarks Timeline\n");
+                    md.push_str("| Line | Delta | Note | Preview |\n");
+                    md.push_str("| :--- | :--- | :--- | :--- |\n");
+                    for meta in metas {
+                        let delta = meta
+                            .delta_label
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("-");
+                        let note = meta
+                            .note
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("-");
+                        let raw_prev: String = preview_map
+                            .get(&meta.line_number)
+                            .copied()
+                            .unwrap_or("")
+                            .chars()
+                            .take(96)
+                            .collect();
+                        let clean_prev = if sanitize && !raw_prev.is_empty() {
+                            let (clean, r_cnt) = sanitize_log_text(&raw_prev);
+                            redacted_count += r_cnt;
+                            clean
+                        } else {
+                            raw_prev
+                        };
+                        let esc = |s: &str| s.replace('\n', " ").replace('|', "\\|");
+                        md.push_str(&format!(
+                            "| #{} | {} | {} | `{}` |\n",
+                            meta.line_number + 1,
+                            esc(delta),
+                            esc(note),
+                            esc(&clean_prev).replace('`', "'")
+                        ));
+                    }
+                }
+
+                md.push_str("\n## Log Excerpt\n```log\n");
+                md.push_str(&sanitized_body);
+                if !sanitized_body.ends_with('\n') {
+                    md.push('\n');
+                }
+                md.push_str("```\n");
+                md
+            }
+        };
+
+        Ok(TextExportExcerptResponse {
+            content: final_content,
+            line_count,
+            redacted_count,
+            truncated,
+        })
+    }
+
+    fn reapply_active_filter(&self, bridge: &dyn TextSessionBridge) -> Result<(), AppError> {
+        let existing_query = {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_ref().map(|f| f.query.clone())
+        };
+        if let Some(q) = existing_query {
+            let _ = self.apply_filter(bridge, q, &CancelToken::new())?;
+        }
+        Ok(())
+    }
+
+    fn refresh_filter_after_append(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        old_total_lines: u64,
+    ) -> Result<(), AppError> {
+        let filter_snapshot = {
+            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_ref().map(|f| {
+                (
+                    f.compiled.clone(),
+                    if old_total_lines > 0 {
+                        f.pre_last_stack_state
+                    } else {
+                        f.tail_stack_state
+                    },
+                )
+            })
+        };
+        let Some((compiled, initial_stack_state)) = filter_snapshot else {
+            return Ok(());
+        };
+
+        let start_line = old_total_lines.saturating_sub(1);
+        let tail_start_byte = bridge.line_start_offset(start_line)?;
+        let info = bridge.info();
+
+        let mut is_small = false;
+        bridge.with_small_bytes(&mut |_, _, _| {
+            is_small = true;
+        });
+
+        let tail_out = if is_small {
+            let total = info.total_lines;
+            let nums: Vec<u64> = (start_line..total).collect();
+            let slices = bridge.read_lines_by_numbers(&nums, 0, 1024)?;
+            let mut matched = Vec::new();
+            let mut matched_offsets = Vec::new();
+            let mut matched_is_attached = Vec::new();
+            let mut counts = LogLevelCounts::default();
+            let mut stack_state = initial_stack_state;
+            let mut pre_last_stack_state = stack_state;
+            let mut last_line_attached_stack = false;
+            let mut attached_stack_lines = 0u64;
+            for slice in slices {
+                pre_last_stack_state = stack_state;
+                let (ok, is_attached, counts_for_facet, lvl) =
+                    stack_state.eval_line(&slice.text, &compiled);
+                if counts_for_facet {
+                    counts.record(lvl);
+                }
+                last_line_attached_stack = false;
+                if ok {
+                    matched.push(slice.line_number);
+                    matched_offsets.push(slice.byte_offset);
+                    matched_is_attached.push(is_attached);
+                    if is_attached {
+                        attached_stack_lines += 1;
+                        last_line_attached_stack = true;
+                    }
+                }
+            }
+            FilterScanOutput {
+                matched_lines: matched,
+                matched_offsets,
+                matched_is_attached,
+                scanned_lines: nums.len() as u64,
+                level_counts: counts,
+                truncated: false,
+                attached_stack_lines,
+                end_stack_state: stack_state,
+                pre_last_stack_state,
+                last_line_attached_stack,
+                next_byte_offset: info.file_size,
+                next_line_number: total,
+                reached_eof: true,
+            }
+        } else {
+            scan_filter_large_with_state(
+                bridge.handle().as_ref(),
+                &info.encoding,
+                &compiled,
+                tail_start_byte,
+                start_line,
+                initial_stack_state,
+                &CancelToken::new(),
+            )?
+        };
+
+        let prev_first_line = if old_total_lines > 0 {
+            bridge
+                .read_lines_by_numbers(&[start_line], 0, 512)?
+                .into_iter()
+                .next()
+        } else {
+            None
+        };
+
+        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(state) = guard.as_mut() {
+            let mut removed_attached = false;
+            let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
+                && tail_out.matched_offsets.len() == tail_out.matched_lines.len();
+            while state.matched_lines.last().copied() >= Some(start_line) {
+                let popped = state.matched_lines.pop();
+                if state.matched_offsets.len() > state.matched_lines.len() {
+                    let _ = state.matched_offsets.pop();
+                }
+                if popped == Some(start_line) && state.last_line_attached_stack {
+                    removed_attached = true;
+                }
+            }
+            if removed_attached {
+                state.attached_stack_lines = state.attached_stack_lines.saturating_sub(1);
+            }
+            for (i, ln) in tail_out.matched_lines.into_iter().enumerate() {
+                if state.matched_lines.len() < MAX_FILTER_MATCHES {
+                    state.matched_lines.push(ln);
+                    if track_offsets {
+                        state.matched_offsets.push(tail_out.matched_offsets[i]);
+                    }
+                    if tail_out
+                        .matched_is_attached
+                        .get(i)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        state.attached_stack_lines += 1;
+                    }
+                } else {
+                    state.truncated = true;
+                    break;
+                }
+            }
+            state.tail_stack_state = tail_out.end_stack_state;
+            state.pre_last_stack_state = tail_out.pre_last_stack_state;
+            state.last_line_attached_stack = tail_out.last_line_attached_stack;
+
+            if old_total_lines > 0 && state.scanned_lines >= 1 {
+                if let Some(first_re) = prev_first_line {
+                    let (was_counted, lvl) = compiled.matches_non_level_criteria(&first_re.text);
+                    if was_counted {
+                        match lvl {
+                            LogLevel::Error if state.level_counts.error > 0 => {
+                                state.level_counts.error -= 1;
+                            }
+                            LogLevel::Warn if state.level_counts.warn > 0 => {
+                                state.level_counts.warn -= 1;
+                            }
+                            LogLevel::Info if state.level_counts.info > 0 => {
+                                state.level_counts.info -= 1;
+                            }
+                            LogLevel::Debug if state.level_counts.debug > 0 => {
+                                state.level_counts.debug -= 1;
+                            }
+                            LogLevel::Other if state.level_counts.other > 0 => {
+                                state.level_counts.other -= 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                state.scanned_lines = state.scanned_lines.saturating_sub(1);
+            }
+            state.level_counts.error += tail_out.level_counts.error;
+            state.level_counts.warn += tail_out.level_counts.warn;
+            state.level_counts.info += tail_out.level_counts.info;
+            state.level_counts.debug += tail_out.level_counts.debug;
+            state.level_counts.other += tail_out.level_counts.other;
+            state.scanned_lines += tail_out.scanned_lines;
+            state.truncated = state.truncated || tail_out.truncated;
+        }
+        Ok(())
+    }
+}
+
+fn default_max_cols() -> usize {
+    4096
+}
+
+fn default_max_bytes() -> usize {
+    512 * 1024
+}
+
+fn default_json_limit() -> usize {
+    200
+}
+
+#[derive(Deserialize)]
+struct FilterApplyArgs {
+    query: TextFilterQuery,
+}
+
+#[derive(Deserialize)]
+struct ReadFilteredViewportArgs {
+    start_index: u64,
+    line_count: usize,
+    #[serde(default)]
+    col_start: usize,
+    #[serde(default = "default_max_cols")]
+    max_cols: usize,
+}
+
+#[derive(Deserialize)]
+struct JsonInspectChildrenArgs {
+    start_byte: u64,
+    end_byte: u64,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default = "default_json_limit")]
+    limit: usize,
+}
+
+#[derive(Deserialize)]
+struct JsonReadNodeArgs {
+    start_byte: u64,
+    end_byte: u64,
+    #[serde(default = "default_max_bytes")]
+    max_bytes: usize,
+}
+
+#[derive(Deserialize)]
+struct JumpTimestampArgs {
+    query: String,
+}
+
+#[derive(Deserialize)]
+struct MinimapArgs {
+    bucket_count: usize,
+}
+
+#[derive(Deserialize)]
+struct TimeHistogramArgs {
+    bucket_count: usize,
+    #[serde(default)]
+    start_ts_ms: Option<i64>,
+    #[serde(default)]
+    end_ts_ms: Option<i64>,
+    #[serde(default)]
+    use_active_filter: bool,
+}
+
+#[derive(Deserialize)]
+struct BuildExcerptArgs {
+    source: TextExcerptSource,
+    #[serde(default)]
+    bookmark_lines: Vec<u64>,
+    #[serde(default)]
+    sanitize: bool,
+    max_lines: usize,
+    #[serde(default)]
+    options: TextExcerptOptions,
+}
+
+impl TextInsightsPort for TextInsightsSession {
+    fn on_encoding_changed(&self, bridge: &dyn TextSessionBridge) -> Result<(), AppError> {
+        self.reapply_active_filter(bridge)
+    }
+
+    fn on_tail_reset(&self, bridge: &dyn TextSessionBridge) -> Result<(), AppError> {
+        self.reapply_active_filter(bridge)
+    }
+
+    fn on_tail_appended(
+        &self,
+        bridge: &dyn TextSessionBridge,
+        old_total_lines: u64,
+    ) -> Result<(), AppError> {
+        self.refresh_filter_after_append(bridge, old_total_lines)
+    }
+
+    fn current_filtered_total(&self) -> Option<u64> {
+        let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
+        guard.as_ref().map(|f| f.matched_lines.len() as u64)
+    }
+
+    fn invoke(
+        self: Arc<Self>,
+        bridge: Arc<dyn TextSessionBridge>,
+        action: &str,
+        payload: serde_json::Value,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
+            val.map_err(|e| AppError::internal(format!("serialize insights response: {e}")))
+        };
+        match action {
+            "text.filter_apply" => {
+                let args: FilterApplyArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.filter_apply: {e}")))?;
+                let cancel = ctx.cancel.clone();
+                let (summary, job_opt) =
+                    self.start_filter_progressive(bridge.as_ref(), args.query, &cancel)?;
+                if let Some(job) = job_opt {
+                    let ext_bg = Arc::clone(&self);
+                    let bridge_bg = Arc::clone(&bridge);
+                    if let Some(sched) = &self.scheduler {
+                        sched.submit(WorkPriority::Normal, move || {
+                            let _ =
+                                ext_bg.run_progressive_filter_job(bridge_bg.as_ref(), job, &cancel);
+                        });
+                    } else {
+                        std::thread::spawn(move || {
+                            let _ =
+                                ext_bg.run_progressive_filter_job(bridge_bg.as_ref(), job, &cancel);
+                        });
+                    }
+                }
+                to_json(serde_json::to_value(summary))
+            }
+            "text.filter_status" => {
+                to_json(serde_json::to_value(self.filter_status(bridge.as_ref())))
+            }
+            "text.read_filtered_viewport" => {
+                let args: ReadFilteredViewportArgs =
+                    serde_json::from_value(payload).map_err(|e| {
+                        AppError::internal(format!("invalid text.read_filtered_viewport: {e}"))
+                    })?;
+                to_json(serde_json::to_value(self.read_filtered_viewport(
+                    bridge.as_ref(),
+                    args.start_index,
+                    args.line_count,
+                    args.col_start,
+                    args.max_cols,
+                )?))
+            }
+            "text.json_inspect_children" => {
+                let args: JsonInspectChildrenArgs =
+                    serde_json::from_value(payload).map_err(|e| {
+                        AppError::internal(format!("invalid text.json_inspect_children: {e}"))
+                    })?;
+                to_json(serde_json::to_value(self.inspect_json_children(
+                    bridge.as_ref(),
+                    args.start_byte,
+                    args.end_byte,
+                    args.offset,
+                    args.limit,
+                )?))
+            }
+            "text.json_read_node" => {
+                let args: JsonReadNodeArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.json_read_node: {e}")))?;
+                to_json(serde_json::to_value(self.read_json_node(
+                    bridge.as_ref(),
+                    args.start_byte,
+                    args.end_byte,
+                    args.max_bytes,
+                )?))
+            }
+            "text.jump_timestamp" => {
+                let args: JumpTimestampArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.jump_timestamp: {e}")))?;
+                to_json(serde_json::to_value(
+                    self.jump_to_timestamp(bridge.as_ref(), &args.query)?,
+                ))
+            }
+            "text.get_minimap" => {
+                let args: MinimapArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.get_minimap: {e}")))?;
+                to_json(serde_json::to_value(self.compute_minimap(
+                    bridge.as_ref(),
+                    args.bucket_count,
+                    &ctx.cancel,
+                )?))
+            }
+            "text.get_time_histogram" => {
+                let args: TimeHistogramArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid text.get_time_histogram: {e}"))
+                })?;
+                to_json(serde_json::to_value(
+                    self.compute_time_histogram_with_options(
+                        bridge.as_ref(),
+                        args.bucket_count,
+                        args.start_ts_ms,
+                        args.end_ts_ms,
+                        args.use_active_filter,
+                        &ctx.cancel,
+                    )?,
+                ))
+            }
+            "text.build_excerpt" => {
+                let args: BuildExcerptArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.build_excerpt: {e}")))?;
+                to_json(serde_json::to_value(self.build_excerpt_with_options(
+                    bridge.as_ref(),
+                    args.source,
+                    &args.bookmark_lines,
+                    args.sanitize,
+                    args.max_lines,
+                    &args.options,
+                )?))
+            }
+            _ => Err(AppError::unsupported_action("text", action)),
+        }
+    }
+}
+
+/// Factory injected into `TextViewerProvider` by composition roots (e.g. `omniview-wiring`).
+pub struct TextInsightsExtensionFactory {
+    scheduler: Option<Arc<WorkScheduler>>,
+}
+
+impl Default for TextInsightsExtensionFactory {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl TextInsightsExtensionFactory {
+    pub fn new(scheduler: Option<Arc<WorkScheduler>>) -> Self {
+        Self { scheduler }
+    }
+}
+
+impl TextInsightsFactory for TextInsightsExtensionFactory {
+    fn create(&self) -> Arc<dyn TextInsightsPort> {
+        Arc::new(TextInsightsSession::new(
+            self.scheduler.as_ref().map(Arc::clone),
+        ))
+    }
+}

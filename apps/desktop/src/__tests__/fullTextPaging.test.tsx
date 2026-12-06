@@ -6,13 +6,13 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, TextLineSlice } from '../types/engine';
 import { TextViewer } from '../components/TextViewer';
-import { MarkdownViewerPane } from '../components/MarkdownViewerPane';
+import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
 import {
   ENGINE_VIEWPORT_MAX_LINES,
   FullTextStaleError,
   loadFullDocumentText,
-} from '../utils/fullTextLoader';
-import { MAX_OUTLINE_ITEMS } from '../utils/codeOutline';
+} from '../components/text/utils/fullTextLoader';
+import { MAX_OUTLINE_ITEMS } from '../components/text/utils/codeOutline';
 
 afterEach(() => {
   cleanup();
@@ -20,7 +20,7 @@ afterEach(() => {
   useAppStore.setState({
     tabs: [],
     activeDocId: null,
-    tabViewStates: {},
+    viewerStates: {},
   });
 });
 

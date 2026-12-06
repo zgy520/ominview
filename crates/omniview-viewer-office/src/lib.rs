@@ -4,9 +4,11 @@ use std::io::{Read, Seek, SeekFrom};
 
 pub mod docx;
 pub mod pptx;
+pub mod provider;
 pub mod session;
 pub mod spreadsheet;
 
+pub use provider::OfficeViewerProvider;
 pub use session::OfficeViewerSession;
 
 pub(crate) struct BoxedReadSeek(pub(crate) Box<dyn ReadSeek + Send>);

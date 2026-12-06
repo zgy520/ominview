@@ -1,0 +1,130 @@
+use crate::{AnchorCoordinate, AppError, ResourceUri};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferenceScope {
+    DeviceLocal,
+    GlobalSync,
+}
+
+impl PreferenceScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::DeviceLocal => "device_local",
+            Self::GlobalSync => "global_sync",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenedFileRecord {
+    pub file_id: String,
+    pub canonical_key: Option<String>,
+    pub last_anchor: Option<AnchorCoordinate>,
+    pub zoom_scale: f64,
+    pub view_state: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentFileSummary {
+    pub file_id: String,
+    pub display_name: String,
+    pub local_uri: String,
+    pub mime_or_ext: String,
+    pub file_size: Option<u64>,
+    pub last_opened_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BookmarkRecord {
+    pub id: String,
+    pub file_id: String,
+    pub device_id: String,
+    pub title: String,
+    pub anchor: AnchorCoordinate,
+    pub hlc_ts: String,
+    pub created_at: i64,
+}
+
+/// Hexagonal storage port decoupling `omniview-engine` from concrete SQLite/storage adapters.
+pub trait StoragePort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_opened_file(
+        &self,
+        device_id: &str,
+        uri: &ResourceUri,
+        fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        hlc_ts: &str,
+    ) -> Result<OpenedFileRecord, AppError>;
+
+    fn update_full_hash(
+        &self,
+        file_id: &str,
+        blake3_hex: &str,
+        hlc_ts: &str,
+    ) -> Result<(String, String), AppError>;
+
+    fn save_reading_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        anchor: Option<&AnchorCoordinate>,
+        zoom_scale: f64,
+        view_state: Option<&serde_json::Value>,
+        hlc_ts: &str,
+    ) -> Result<(), AppError>;
+
+    fn get_reading_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+    ) -> Result<Option<(AnchorCoordinate, f64)>, AppError>;
+
+    fn get_reading_view_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+    ) -> Result<Option<serde_json::Value>, AppError>;
+
+    fn list_recent_files(
+        &self,
+        device_id: &str,
+        limit: usize,
+    ) -> Result<Vec<RecentFileSummary>, AppError>;
+
+    fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError>;
+
+    fn upsert_bookmark(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        bookmark_id: Option<&str>,
+        title: &str,
+        anchor: &AnchorCoordinate,
+        hlc_ts: &str,
+    ) -> Result<BookmarkRecord, AppError>;
+
+    fn soft_delete_bookmark(
+        &self,
+        file_id: &str,
+        bookmark_id: &str,
+        hlc_ts: &str,
+    ) -> Result<bool, AppError>;
+
+    fn soft_delete_all_bookmarks(&self, file_id: &str, hlc_ts: &str) -> Result<usize, AppError>;
+
+    fn set_preference(
+        &self,
+        key: &str,
+        scope: PreferenceScope,
+        device_id: &str,
+        value: &serde_json::Value,
+        hlc_ts: &str,
+    ) -> Result<(), AppError>;
+
+    fn get_preference(&self, key: &str) -> Result<Option<(String, serde_json::Value)>, AppError>;
+}

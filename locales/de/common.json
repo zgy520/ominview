@@ -28,7 +28,8 @@
     "reveal_in_folder": "Enthaltenden Ordner öffnen",
     "window_minimize": "Minimieren",
     "window_maximize": "Maximieren / Wiederherstellen",
-    "window_close": "Schließen"
+    "window_close": "Schließen",
+    "zen_exit": "Zen beenden (F11 / Esc)"
   },
   "toolbar": {
     "open_file": "Datei öffnen",

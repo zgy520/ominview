@@ -3,15 +3,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
-import { JsonTreeView } from '../components/JsonTreeView';
+import { JsonTreeView } from '../components/text/JsonTreeView';
 import { TextViewer } from '../components/TextViewer';
-import { findMatchingBracketInLines } from '../utils/bracketMatch';
+import { findMatchingBracketInLines } from '../components/text/utils/bracketMatch';
 import {
   formatJsonPointer,
   parseJsonLosslessTolerant,
   stringifyAst,
-} from '../utils/jsonAst';
-import { evaluateJsonPath } from '../utils/jsonPath';
+} from '../components/text/utils/jsonAst';
+import { evaluateJsonPath } from '../components/text/utils/jsonPath';
 
 afterEach(() => {
   cleanup();

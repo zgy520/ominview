@@ -1,0 +1,319 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
+import { engineClient } from '../../services/engineClient';
+import type {
+  FilterCombineMode,
+  TextDocumentInfo,
+  TextFilterSummary,
+  TextLineSlice,
+  TextMinimapResponse,
+  TextTimeHistogramResponse,
+  TextViewMode,
+  TimeHistogramBucket,
+} from '../../types/text';
+import { extractJsTimestampMs } from './utils/logTime';
+import type { FilterChipItem } from './utils/textViewerHelpers';
+
+export interface TextTimeRange {
+  startMs: number;
+  endMs: number;
+}
+
+export interface TextTimelineActions {
+  clearFilterViewState: () => void;
+  cancelPendingSearchTimers: () => void;
+  jumpToLine: (lineNum: number) => void;
+  applyTimeRangeFilter: (range: TextTimeRange | null) => void;
+  openFilterWithTimeRange: (range: TextTimeRange) => void;
+}
+
+export interface UseTextTimelineParams {
+  docId: number;
+  info: TextDocumentInfo | null;
+  totalLines: number;
+  viewMode: TextViewMode;
+  setViewMode: Dispatch<SetStateAction<TextViewMode>>;
+  setSearchMode: Dispatch<SetStateAction<'find' | 'filter'>>;
+  needsScrollSyncRef: MutableRefObject<boolean>;
+  isFilterActive: boolean;
+  filterSummary: TextFilterSummary | null;
+  searchQuery: string;
+  excludeQuery: string;
+  includeChips: FilterChipItem[];
+  excludeChips: FilterChipItem[];
+  includeMode: FilterCombineMode;
+  selectedLevels: string[];
+  caseSensitive: boolean;
+  useRegex: boolean;
+  actionsRef: MutableRefObject<TextTimelineActions>;
+}
+
+export function useTextTimeline({
+  docId,
+  info,
+  totalLines,
+  viewMode,
+  setViewMode,
+  setSearchMode,
+  needsScrollSyncRef,
+  isFilterActive,
+  filterSummary,
+  searchQuery,
+  excludeQuery,
+  includeChips,
+  excludeChips,
+  includeMode,
+  selectedLevels,
+  caseSensitive,
+  useRegex,
+  actionsRef,
+}: UseTextTimelineParams) {
+  const [minimap, setMinimap] = useState<TextMinimapResponse | null>(null);
+  const minimapSeqRef = useRef<number>(900_000);
+
+  const [histogramOpen, setHistogramOpen] = useState<boolean>(false);
+  const [histogram, setHistogram] = useState<TextTimeHistogramResponse | null>(null);
+  const [histogramLoading, setHistogramLoading] = useState<boolean>(false);
+  const [histogramZoomStack, setHistogramZoomStack] = useState<TextTimeRange[]>([]);
+  const [selectedTimeRange, setSelectedTimeRange] = useState<TextTimeRange | null>(null);
+  const histogramSeqRef = useRef<number>(950_000);
+
+  // Fetch minimap density ticks on document index/mode updates (skip during active filter to avoid redundant disk scan)
+  useEffect(() => {
+    if (!info || info.total_lines === 0 || isFilterActive) return;
+    let cancelled = false;
+    const reqId = ++minimapSeqRef.current;
+    void engineClient
+      .textGetMinimap(docId, 96, reqId)
+      .then((res) => {
+        if (!cancelled && res.buckets.length > 0) {
+          setMinimap(res);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [docId, info?.total_lines, info?.file_size, info?.indexing_complete, isFilterActive]);
+
+  const activeHistogramZoom =
+    histogramZoomStack.length > 0 ? histogramZoomStack[histogramZoomStack.length - 1] : null;
+  const hasNonTimeFilterCriteria =
+    isFilterActive &&
+    Boolean(
+      searchQuery.trim() ||
+        excludeQuery.trim() ||
+        includeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
+        excludeChips.some((c) => c.enabled && c.term.trim().length > 0) ||
+        selectedLevels.length > 0,
+    );
+  const filterHistogramKey = !hasNonTimeFilterCriteria
+    ? 'unfiltered'
+    : filterSummary?.scanning
+      ? 'pending'
+      : JSON.stringify({
+          q: searchQuery,
+          ex: excludeQuery,
+          ic: includeChips.filter((c) => c.enabled).map((c) => c.term),
+          ec: excludeChips.filter((c) => c.enabled).map((c) => c.term),
+          m: includeMode,
+          lv: selectedLevels,
+          cs: caseSensitive,
+          re: useRegex,
+        });
+
+  // Lazy-fetch exact & filter-linked time distribution histogram when panel is opened
+  useEffect(() => {
+    if (!histogramOpen || !info || info.total_lines === 0) return;
+    if (filterHistogramKey === 'pending') return;
+    let cancelled = false;
+    const reqId = ++histogramSeqRef.current;
+    setHistogramLoading(true);
+    const hasCustomOpts = Boolean(activeHistogramZoom) || hasNonTimeFilterCriteria;
+    const fetchPromise = hasCustomOpts
+      ? engineClient.textGetTimeHistogram(docId, 48, reqId, {
+          ...(activeHistogramZoom
+            ? {
+                startTsMs: activeHistogramZoom.startMs,
+                endTsMs: activeHistogramZoom.endMs,
+              }
+            : {}),
+          ...(hasNonTimeFilterCriteria ? { useActiveFilter: true } : {}),
+        })
+      : engineClient.textGetTimeHistogram(docId, 48, reqId);
+    void fetchPromise
+      .then((res) => {
+        if (!cancelled) {
+          setHistogram(res);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setHistogramLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    histogramOpen,
+    docId,
+    info?.total_lines,
+    info?.file_size,
+    filterHistogramKey,
+    activeHistogramZoom?.startMs,
+    activeHistogramZoom?.endMs,
+    hasNonTimeFilterCriteria,
+  ]);
+
+  const resetTimelineForDocSwitch = useCallback(
+    (
+      restoredHistogramOpen: boolean,
+      restoredZoomStack: TextTimeRange[],
+      restoredTimeRange: TextTimeRange | null,
+    ) => {
+      setMinimap(null);
+      setHistogramOpen(restoredHistogramOpen);
+      setHistogram(null);
+      setHistogramLoading(false);
+      setHistogramZoomStack(restoredZoomStack);
+      setSelectedTimeRange(restoredTimeRange);
+    },
+    [],
+  );
+
+  const clearTimelineSelection = useCallback(() => {
+    setSelectedTimeRange(null);
+    setHistogramZoomStack([]);
+  }, []);
+
+  const handleMinimapJumpRatio = useCallback(
+    (ratio: number) => {
+      if (totalLines <= 0) return;
+      const targetLine = Math.round(ratio * Math.max(0, totalLines - 1));
+      actionsRef.current.clearFilterViewState();
+      setSearchMode('find');
+      if (viewMode !== 'source') {
+        needsScrollSyncRef.current = true;
+      }
+      setViewMode('source');
+      actionsRef.current.jumpToLine(targetLine);
+    },
+    [actionsRef, needsScrollSyncRef, setSearchMode, setViewMode, totalLines, viewMode],
+  );
+
+  const applyHistogramTimeRange = useCallback(
+    (nextRange: TextTimeRange) => {
+      setSelectedTimeRange(nextRange);
+      actionsRef.current.openFilterWithTimeRange(nextRange);
+    },
+    [actionsRef],
+  );
+
+  const handleSelectHistogramBucket = useCallback(
+    (bucket: TimeHistogramBucket, extendRange: boolean) => {
+      const nextRange =
+        extendRange && selectedTimeRange
+          ? {
+              startMs: Math.min(selectedTimeRange.startMs, bucket.start_ms),
+              endMs: Math.max(selectedTimeRange.endMs, bucket.end_ms),
+            }
+          : { startMs: bucket.start_ms, endMs: bucket.end_ms };
+      applyHistogramTimeRange(nextRange);
+    },
+    [applyHistogramTimeRange, selectedTimeRange],
+  );
+
+  const handleSelectHistogramRange = useCallback(
+    (range: TextTimeRange) => {
+      applyHistogramTimeRange(range);
+    },
+    [applyHistogramTimeRange],
+  );
+
+  const handleJumpToHistogramBucket = useCallback(
+    (bucket: TimeHistogramBucket) => {
+      setViewMode('source');
+      if (isFilterActive) {
+        applyHistogramTimeRange({ startMs: bucket.start_ms, endMs: bucket.end_ms });
+        return;
+      }
+      actionsRef.current.jumpToLine(bucket.start_line);
+    },
+    [actionsRef, applyHistogramTimeRange, isFilterActive, setViewMode],
+  );
+
+  const handleZoomInHistogram = useCallback((range: TextTimeRange) => {
+    if (range.endMs <= range.startMs) return;
+    setHistogramZoomStack((prev) => [...prev, range]);
+  }, []);
+
+  const handleZoomOutHistogram = useCallback(() => {
+    setHistogramZoomStack((prev) => prev.slice(0, -1));
+  }, []);
+
+  const handleResetHistogramZoom = useCallback(() => {
+    setHistogramZoomStack([]);
+  }, []);
+
+  const handleClearHistogramRange = useCallback(() => {
+    actionsRef.current.cancelPendingSearchTimers();
+    setSelectedTimeRange(null);
+    actionsRef.current.applyTimeRangeFilter(null);
+  }, [actionsRef]);
+
+  const computeCurrentViewportRatio = useCallback(
+    (
+      displayLines: TextLineSlice[],
+      focusedLine: TextLineSlice | null,
+      startLine: number,
+    ): number | null => {
+      if (!histogram?.has_timestamps || histogram.min_ms == null || histogram.max_ms == null) {
+        return null;
+      }
+      const span = histogram.max_ms - histogram.min_ms;
+      if (span > 0) {
+        const firstVisible = displayLines[0]?.text ?? focusedLine?.text ?? '';
+        const ts = firstVisible ? extractJsTimestampMs(firstVisible) : null;
+        if (ts != null) {
+          const ratio = (ts - histogram.min_ms) / span;
+          if (ratio >= 0 && ratio <= 1) return ratio;
+        }
+      }
+      if (!isFilterActive && histogramZoomStack.length === 0 && totalLines > 1) {
+        return Math.min(1, Math.max(0, startLine / (totalLines - 1)));
+      }
+      return null;
+    },
+    [histogram, histogramZoomStack.length, isFilterActive, totalLines],
+  );
+
+  return {
+    minimap,
+    histogramOpen,
+    setHistogramOpen,
+    histogram,
+    histogramLoading,
+    histogramZoomStack,
+    selectedTimeRange,
+    resetTimelineForDocSwitch,
+    clearTimelineSelection,
+    handleMinimapJumpRatio,
+    handleSelectHistogramBucket,
+    handleSelectHistogramRange,
+    handleJumpToHistogramBucket,
+    handleZoomInHistogram,
+    handleZoomOutHistogram,
+    handleResetHistogramZoom,
+    handleClearHistogramRange,
+    computeCurrentViewportRatio,
+  };
+}

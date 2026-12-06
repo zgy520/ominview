@@ -50,26 +50,12 @@ import {
   subscribeViewportFitRegistry,
   type ViewportFitAction,
 } from './utils/viewportFitRegistry';
+import { getViewerComponent } from './viewers/registry';
 
-const TextViewer = lazy(() =>
-  import('./components/TextViewer').then((m) => ({ default: m.TextViewer })),
-);
-const ImageViewer = lazy(() =>
-  import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })),
-);
-const EpubViewer = lazy(() =>
-  import('./components/EpubViewer').then((m) => ({ default: m.EpubViewer })),
-);
-const PdfViewer = lazy(() =>
-  import('./components/PdfViewer').then((m) => ({ default: m.PdfViewer })),
-);
 const SnapshotStudioOverlay = lazy(() =>
   import('./components/SnapshotStudioOverlay').then((m) => ({
     default: m.SnapshotStudioOverlay,
   })),
-);
-const OfficeViewer = lazy(() =>
-  import('./components/OfficeViewer').then((m) => ({ default: m.OfficeViewer })),
 );
 
 const THEME_SWATCHES: { id: ThemeId; bg: string; fg: string }[] = [
@@ -658,7 +644,7 @@ export function App() {
     };
   }, []);
 
-  async function handleNavigateImageSibling(
+  async function handleReplaceTabUri(
     oldDocId: number,
     primaryUri: string,
     fallbackUris: string[] = [],
@@ -1166,33 +1152,28 @@ export function App() {
               </div>
             }
           >
-            {activeTab.viewer_kind === 'text' ? (
-              <TextViewer key={activeTab.doc_id} tab={activeTab} />
-            ) : activeTab.viewer_kind === 'image' ? (
-              <ImageViewer
-                key={activeTab.doc_id}
-                tab={activeTab}
-                onNavigateUri={(uri, fallbackUris) =>
-                  void handleNavigateImageSibling(activeTab.doc_id, uri, fallbackUris)
-                }
-              />
-            ) : activeTab.viewer_kind === 'epub' ? (
-              <EpubViewer key={activeTab.doc_id} tab={activeTab} />
-            ) : activeTab.viewer_kind === 'pdf' ? (
-              <PdfViewer
-                key={activeTab.doc_id}
-                tab={activeTab}
-                onOpenUri={(uri) => void handleOpenUri(uri)}
-              />
-            ) : activeTab.viewer_kind === 'office' ? (
-              <OfficeViewer key={activeTab.doc_id} tab={activeTab} />
-            ) : (
-              <div className="flex flex-1 items-center justify-center p-6">
-                <div className="rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)]">
-                  {activeTab.metadata.title}
-                </div>
-              </div>
-            )}
+            {(() => {
+              const ActiveViewer = getViewerComponent(activeTab.viewer_kind);
+              if (!ActiveViewer) {
+                return (
+                  <div className="flex flex-1 items-center justify-center p-6">
+                    <div className="rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)]">
+                      {activeTab.metadata.title}
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <ActiveViewer
+                  key={activeTab.doc_id}
+                  tab={activeTab}
+                  onOpenUri={(uri) => void handleOpenUri(uri)}
+                  onReplaceTabUri={(oldDocId, uri, fallbackUris) =>
+                    void handleReplaceTabUri(oldDocId, uri, fallbackUris)
+                  }
+                />
+              );
+            })()}
           </Suspense>
         ) : (
           <div className="flex flex-1 flex-col overflow-auto px-6 py-10">
@@ -1353,7 +1334,7 @@ export function App() {
           onClick={() => setZenMode(false)}
           className="fixed end-3 top-3 z-50 rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg)]/90 px-3 py-1 text-[11px] font-medium text-[var(--ov-fg)] opacity-40 shadow-md backdrop-blur-xs transition-opacity hover:opacity-100"
         >
-          {t('pdf_viewer.zen_exit')}
+          {t('app_shell.zen_exit')}
         </button>
       )}
 

@@ -1,15 +1,21 @@
+use crate::descriptor::{
+    builtin_pdfium_descriptor, current_platform_tag, pdfium_entry_filename, PluginDescriptor,
+};
 use crate::manifest::{PluginManifest, PluginStatus, CURRENT_ABI_VERSION, PDFIUM_PLUGIN_ID};
 use crate::verify::{extract_entry_from_tgz, sha256_file, verify_plugin_dir};
-use omniview_core::{AppError, EngineEvent, EventSink, PlatformHost, PluginPolicy};
+use omniview_core::{
+    AppError, EngineEvent, EventSink, PlatformHost, PluginHostPort, PluginPolicy, PluginResolver,
+};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-const DEFAULT_PDFIUM_VERSION: &str = "1.0.0";
+use std::sync::RwLock;
 
 pub struct PluginManager {
     plugin_root: PathBuf,
     bundled_dirs: Vec<PathBuf>,
     policy: PluginPolicy,
+    descriptors: RwLock<HashMap<String, PluginDescriptor>>,
 }
 
 impl PluginManager {
@@ -23,124 +29,60 @@ impl PluginManager {
         policy: PluginPolicy,
     ) -> Self {
         let _ = fs::create_dir_all(&plugin_root);
+        let mut descriptors = HashMap::new();
+        let pdfium = builtin_pdfium_descriptor();
+        descriptors.insert(pdfium.id.clone(), pdfium);
         Self {
             plugin_root,
             bundled_dirs,
             policy,
+            descriptors: RwLock::new(descriptors),
         }
+    }
+
+    /// Registers or overrides a data-driven plugin descriptor without changing host or engine code.
+    pub fn register_descriptor(&self, descriptor: PluginDescriptor) {
+        let mut guard = self
+            .descriptors
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(descriptor.id.clone(), descriptor);
+    }
+
+    pub fn descriptor(&self, plugin_id: &str) -> Option<PluginDescriptor> {
+        let guard = self
+            .descriptors
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.get(plugin_id).cloned()
     }
 
     pub fn platform_tag() -> &'static str {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            "windows-x86_64"
-        }
-        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-        {
-            "windows-aarch64"
-        }
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            "macos-aarch64"
-        }
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        {
-            "macos-x86_64"
-        }
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        {
-            "linux-x86_64"
-        }
-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        {
-            "linux-aarch64"
-        }
-        #[cfg(not(any(
-            all(
-                target_os = "windows",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            all(
-                target_os = "macos",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ),
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-        )))]
-        {
-            "unknown"
-        }
+        current_platform_tag()
     }
 
     pub fn pdfium_entry_filename() -> &'static str {
-        #[cfg(target_os = "windows")]
-        {
-            "pdfium.dll"
-        }
-        #[cfg(target_os = "macos")]
-        {
-            "libpdfium.dylib"
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            "libpdfium.so"
-        }
+        pdfium_entry_filename()
     }
 
-    fn pdfium_download_url() -> &'static str {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        {
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz"
+    fn find_bundled_plugin(&self, desc: &PluginDescriptor) -> Option<(PluginManifest, PathBuf)> {
+        if !desc.allow_bundled_discovery {
+            return None;
         }
-        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-        {
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-arm64.tgz"
-        }
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-arm64.tgz"
-        }
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        {
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-x64.tgz"
-        }
-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        {
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-arm64.tgz"
-        }
-        #[cfg(not(any(
-            all(
-                target_os = "windows",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            all(
-                target_os = "macos",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ),
-            all(target_os = "linux", target_arch = "aarch64"),
-        )))]
-        {
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-x64.tgz"
-        }
-    }
-
-    fn find_bundled_pdfium(&self) -> Option<(PluginManifest, PathBuf)> {
-        let entry_name = Self::pdfium_entry_filename();
+        let entry_name = &desc.entry_filename;
         for dir in &self.bundled_dirs {
             for candidate in [dir.join(entry_name), dir.join("resources").join(entry_name)] {
                 if candidate.is_file() {
                     if let Ok(sha256) = sha256_file(&candidate) {
                         let manifest = PluginManifest {
-                            id: PDFIUM_PLUGIN_ID.to_string(),
+                            id: desc.id.clone(),
                             version: "bundled".to_string(),
                             abi_version: CURRENT_ABI_VERSION,
                             platform: Self::platform_tag().to_string(),
-                            entry: entry_name.to_string(),
+                            entry: entry_name.clone(),
                             sha256,
-                            min_app_version: "0.1.0".to_string(),
-                            isolation_mode: "in_process_ffi".to_string(),
+                            min_app_version: desc.min_app_version.clone(),
+                            isolation_mode: desc.isolation_mode,
                         };
                         return Some((manifest, candidate));
                     }
@@ -171,8 +113,8 @@ impl PluginManager {
             }
         }
 
-        if plugin_id == PDFIUM_PLUGIN_ID {
-            if let Some(bundled) = self.find_bundled_pdfium() {
+        if let Some(desc) = self.descriptor(plugin_id) {
+            if let Some(bundled) = self.find_bundled_plugin(&desc) {
                 return Ok(bundled);
             }
         }
@@ -207,25 +149,40 @@ impl PluginManager {
         }
     }
 
-    pub fn install_pdfium(
+    pub fn list_plugins(&self) -> Vec<PluginStatus> {
+        let mut ids: Vec<String> = {
+            let guard = self
+                .descriptors
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.keys().cloned().collect()
+        };
+        ids.sort();
+        ids.into_iter().map(|id| self.status(&id)).collect()
+    }
+
+    /// Installs any registered plugin from a local archive/binary or its configured download URL.
+    pub fn install_plugin(
         &self,
+        plugin_id: &str,
         host: &dyn PlatformHost,
         sink: &dyn EventSink,
         local_source: Option<&Path>,
         expected_sha256: Option<&str>,
     ) -> Result<PluginStatus, AppError> {
+        let desc = self
+            .descriptor(plugin_id)
+            .ok_or_else(|| AppError::plugin_not_installed(plugin_id))?;
+
         if self.policy != PluginPolicy::DynamicDownload && local_source.is_none() {
-            return Err(AppError::plugin_not_installed(PDFIUM_PLUGIN_ID));
+            return Err(AppError::plugin_not_installed(plugin_id));
         }
 
-        let target_dir = self
-            .plugin_root
-            .join(PDFIUM_PLUGIN_ID)
-            .join(DEFAULT_PDFIUM_VERSION);
+        let target_dir = self.plugin_root.join(&desc.id).join(&desc.default_version);
         fs::create_dir_all(&target_dir)
             .map_err(|e| AppError::internal(format!("mkdir plugin ver: {e}")))?;
 
-        let entry_name = Self::pdfium_entry_filename();
+        let entry_name = &desc.entry_filename;
         let dest_entry = target_dir.join(entry_name);
 
         match local_source {
@@ -235,17 +192,21 @@ impl PluginManager {
                     extract_entry_from_tgz(src, entry_name, &dest_entry)?;
                 } else if src.is_file() {
                     fs::copy(src, &dest_entry)
-                        .map_err(|e| AppError::internal(format!("copy pdfium binary: {e}")))?;
+                        .map_err(|e| AppError::internal(format!("copy plugin binary: {e}")))?;
                 } else {
                     return Err(AppError::file_not_found(&src.to_string_lossy()));
                 }
             }
             None => {
-                let tmp_tgz = target_dir.join("pdfium-download.tgz");
-                let sink_ref = sink;
-                host.download_file(Self::pdfium_download_url(), &tmp_tgz, &|recv, total| {
-                    sink_ref.emit(EngineEvent::PluginDownloadProgress {
-                        plugin_id: PDFIUM_PLUGIN_ID.to_string(),
+                let url = desc
+                    .download_url
+                    .as_deref()
+                    .ok_or_else(|| AppError::plugin_not_installed(plugin_id))?;
+                let tmp_tgz = target_dir.join("plugin-download.tgz");
+                let plugin_id_owned = desc.id.clone();
+                host.download_file(url, &tmp_tgz, &|recv, total| {
+                    sink.emit(EngineEvent::PluginDownloadProgress {
+                        plugin_id: plugin_id_owned.clone(),
                         received_bytes: recv,
                         total_bytes: total,
                     });
@@ -260,33 +221,86 @@ impl PluginManager {
         if let Some(expected) = expected_sha256 {
             if !actual_sha.eq_ignore_ascii_case(expected.trim()) {
                 let _ = fs::remove_file(&dest_entry);
-                return Err(AppError::plugin_verification_failed(PDFIUM_PLUGIN_ID));
+                return Err(AppError::plugin_verification_failed(&desc.id));
             }
         }
 
         let manifest = PluginManifest {
-            id: PDFIUM_PLUGIN_ID.to_string(),
-            version: DEFAULT_PDFIUM_VERSION.to_string(),
+            id: desc.id.clone(),
+            version: desc.default_version.clone(),
             abi_version: CURRENT_ABI_VERSION,
             platform: Self::platform_tag().to_string(),
-            entry: entry_name.to_string(),
+            entry: entry_name.clone(),
             sha256: actual_sha,
-            min_app_version: "0.1.0".to_string(),
-            isolation_mode: "in_process_ffi".to_string(),
+            min_app_version: desc.min_app_version.clone(),
+            isolation_mode: desc.isolation_mode,
         };
         let manifest_json = serde_json::to_string_pretty(&manifest)
             .map_err(|e| AppError::internal(format!("serialize manifest: {e}")))?;
         fs::write(target_dir.join("manifest.json"), manifest_json)
             .map_err(|e| AppError::internal(format!("write manifest: {e}")))?;
 
-        let _ = verify_plugin_dir(&target_dir, PDFIUM_PLUGIN_ID)?;
-        Ok(self.status(PDFIUM_PLUGIN_ID))
+        let _ = verify_plugin_dir(&target_dir, &desc.id)?;
+        Ok(self.status(&desc.id))
+    }
+
+    pub fn uninstall_plugin(&self, plugin_id: &str) -> Result<bool, AppError> {
+        let base_dir = self.plugin_root.join(plugin_id);
+        if !base_dir.exists() {
+            return Ok(false);
+        }
+        fs::remove_dir_all(&base_dir)
+            .map_err(|e| AppError::internal(format!("remove plugin dir: {e}")))?;
+        Ok(true)
+    }
+
+    /// Backwards-compatible helper delegating to the generic [`PluginManager::install_plugin`] path.
+    pub fn install_pdfium(
+        &self,
+        host: &dyn PlatformHost,
+        sink: &dyn EventSink,
+        local_source: Option<&Path>,
+        expected_sha256: Option<&str>,
+    ) -> Result<PluginStatus, AppError> {
+        self.install_plugin(PDFIUM_PLUGIN_ID, host, sink, local_source, expected_sha256)
+    }
+}
+
+impl PluginResolver for PluginManager {
+    fn resolve_verified_entry(&self, plugin_id: &str) -> Result<PathBuf, AppError> {
+        PluginManager::resolve_verified_entry(self, plugin_id)
+    }
+}
+
+impl PluginHostPort for PluginManager {
+    fn status(&self, plugin_id: &str) -> PluginStatus {
+        PluginManager::status(self, plugin_id)
+    }
+
+    fn list_plugins(&self) -> Vec<PluginStatus> {
+        PluginManager::list_plugins(self)
+    }
+
+    fn install_plugin(
+        &self,
+        plugin_id: &str,
+        host: &dyn PlatformHost,
+        sink: &dyn EventSink,
+        local_source: Option<&Path>,
+        expected_sha256: Option<&str>,
+    ) -> Result<PluginStatus, AppError> {
+        PluginManager::install_plugin(self, plugin_id, host, sink, local_source, expected_sha256)
+    }
+
+    fn uninstall_plugin(&self, plugin_id: &str) -> Result<bool, AppError> {
+        PluginManager::uninstall_plugin(self, plugin_id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::IsolationMode;
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use omniview_core::{ErrorCode, FormFactor, PlatformKind, ResourceUri, VfsProvider};
@@ -370,7 +384,6 @@ mod tests {
         let mgr = PluginManager::new(root.clone(), PluginPolicy::DynamicDownload);
         assert!(!mgr.status(PDFIUM_PLUGIN_ID).installed);
 
-        // Build synthetic .tgz containing bin/pdfium.dll (or platform entry name)
         let tgz_path = root.join("sample_pdfium.tgz");
         let payload = b"MZ-synthetic-pdfium-binary-for-sha256-test";
         {
@@ -436,6 +449,48 @@ mod tests {
                 .expect("resolve bundled"),
             dll_path
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn registers_installs_lists_and_uninstalls_custom_worker_plugin() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("omniview_custom_plugin_{nanos}"));
+        fs::create_dir_all(&root).expect("mkdir");
+        let mgr = PluginManager::new(root.join("plugins"), PluginPolicy::DynamicDownload);
+
+        let custom_id = "omniview.worker.ofd";
+        mgr.register_descriptor(PluginDescriptor {
+            id: custom_id.to_string(),
+            default_version: "0.2.0".to_string(),
+            entry_filename: "ofd-worker.bin".to_string(),
+            download_url: None,
+            min_app_version: "0.1.0".to_string(),
+            isolation_mode: IsolationMode::WorkerProcess,
+            allow_bundled_discovery: false,
+        });
+
+        let src_bin = root.join("ofd-worker.bin");
+        fs::write(&src_bin, b"synthetic-ofd-worker-binary").expect("write bin");
+
+        let installed = mgr
+            .install_plugin(custom_id, &DummyHost, &NoopSink, Some(&src_bin), None)
+            .expect("install custom worker plugin");
+        assert!(installed.installed);
+        assert_eq!(installed.version.as_deref(), Some("0.2.0"));
+
+        let listed = mgr.list_plugins();
+        assert!(listed
+            .iter()
+            .any(|p| p.plugin_id == custom_id && p.installed));
+        assert!(listed.iter().any(|p| p.plugin_id == PDFIUM_PLUGIN_ID));
+
+        assert!(mgr.uninstall_plugin(custom_id).expect("uninstall"));
+        assert!(!mgr.status(custom_id).installed);
 
         let _ = fs::remove_dir_all(&root);
     }

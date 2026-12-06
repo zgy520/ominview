@@ -1,0 +1,139 @@
+use super::OmniViewEngine;
+use omniview_core::{AppError, AssetPayload};
+
+/// Parses an `omniview-asset://` path into `(expected_viewer_kind, doc_id, sub_path)`.
+/// Format-agnostic: the kernel never parses format-specific sub-paths or query parameters.
+pub fn parse_asset_uri_path(path: &str) -> Option<(String, u64, String)> {
+    let parts: Vec<&str> = path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let kind_seg = parts[0];
+    let doc_id = parts[1].parse::<u64>().ok()?;
+    let rest = parts[2..].join("/");
+    if rest.trim().is_empty() {
+        return None;
+    }
+    if kind_seg == "md-img" {
+        return Some(("text".to_string(), doc_id, format!("md-img/{rest}")));
+    }
+    Some((kind_seg.to_string(), doc_id, rest))
+}
+
+/// Parses an `omniview-epub://` resource path into `(doc_id, internal_path)`.
+pub fn parse_epub_resource_route(path: &str) -> Option<(u64, String)> {
+    let trimmed = path.trim_start_matches('/');
+    let (id_part, internal_path) = trimmed.split_once('/')?;
+    let doc_id = id_part.parse::<u64>().ok()?;
+    if internal_path.trim().is_empty() {
+        return None;
+    }
+    Some((doc_id, internal_path.to_string()))
+}
+
+fn extract_request_id(query: Option<&str>) -> u64 {
+    let Some(q) = query else {
+        return 0;
+    };
+    for pair in q.split('&') {
+        if let Some(("req", v)) = pair.split_once('=') {
+            if let Ok(parsed) = v.parse::<u64>() {
+                return parsed;
+            }
+        }
+    }
+    0
+}
+
+impl OmniViewEngine {
+    pub fn read_doc_asset(
+        &self,
+        doc_id: u64,
+        sub_path: &str,
+        query: Option<&str>,
+        request_id: u64,
+    ) -> Result<AssetPayload, AppError> {
+        let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
+        let provider = session
+            .as_asset_provider()
+            .ok_or_else(AppError::unsupported_format)?;
+        let ctx = self.make_invoke_context(doc_id, &doc_uri, request_id);
+        provider.read_asset(sub_path, query, &ctx)
+    }
+
+    pub fn read_asset_uri(
+        &self,
+        path: &str,
+        query: Option<&str>,
+    ) -> Option<Result<AssetPayload, AppError>> {
+        let (expected_kind, doc_id, sub_path) = parse_asset_uri_path(path)?;
+        let request_id = extract_request_id(query);
+        let res = (|| {
+            let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
+            if session.viewer_kind() != expected_kind {
+                return Err(AppError::unsupported_format());
+            }
+            let provider = session
+                .as_asset_provider()
+                .ok_or_else(AppError::unsupported_format)?;
+            let ctx = self.make_invoke_context(doc_id, &doc_uri, request_id);
+            provider.read_asset(&sub_path, query, &ctx)
+        })();
+        Some(res)
+    }
+
+    pub fn read_epub_asset_path(&self, path: &str) -> Option<Result<AssetPayload, AppError>> {
+        let (doc_id, internal_path) = parse_epub_resource_route(path)?;
+        let res = (|| {
+            let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
+            if session.viewer_kind() != "epub" {
+                return Err(AppError::unsupported_format());
+            }
+            let provider = session
+                .as_asset_provider()
+                .ok_or_else(AppError::unsupported_format)?;
+            let ctx = self.make_invoke_context(doc_id, &doc_uri, 0);
+            provider.read_asset(&internal_path, None, &ctx)
+        })();
+        Some(res)
+    }
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    #[test]
+    fn parses_generic_asset_and_epub_routes() {
+        assert_eq!(
+            parse_asset_uri_path("/image/7/raw"),
+            Some(("image".into(), 7, "raw".into()))
+        );
+        assert_eq!(
+            parse_asset_uri_path("/image/7/tile/2/3/4"),
+            Some(("image".into(), 7, "tile/2/3/4".into()))
+        );
+        assert_eq!(
+            parse_asset_uri_path("/office/5/media/img1.png"),
+            Some(("office".into(), 5, "media/img1.png".into()))
+        );
+        assert_eq!(
+            parse_asset_uri_path("/md-img/9/assets/pic.png"),
+            Some(("text".into(), 9, "md-img/assets/pic.png".into()))
+        );
+        assert_eq!(
+            parse_asset_uri_path("/pdf/12/page/3"),
+            Some(("pdf".into(), 12, "page/3".into()))
+        );
+        assert_eq!(
+            parse_epub_resource_route("/4/OEBPS/images/cover.jpg"),
+            Some((4, "OEBPS/images/cover.jpg".into()))
+        );
+        assert_eq!(parse_epub_resource_route("/4/"), None);
+        assert_eq!(parse_asset_uri_path("/onlyone"), None);
+    }
+}

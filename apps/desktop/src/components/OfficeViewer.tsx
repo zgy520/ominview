@@ -3,17 +3,15 @@ import { useTranslation } from 'react-i18next';
 import { IconSidebar } from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
 import { buildOfficeMediaAssetUrl, engineClient } from '../services/engineClient';
-import {
-  useAppStore,
-  type MarkdownWidthMode,
-  type OfficeTabViewState,
-} from '../store/appStore';
+import { getViewerState, useAppStore } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type {
   AnchorCoordinate,
+  ContentWidthMode,
   DocOpenResponse,
   OfficeDocumentInfo,
+  OfficeTabViewState,
   PptxSlideContent,
   SheetRangeResponse,
 } from '../types/engine';
@@ -579,7 +577,7 @@ function parsePersistedOfficeState(
 export function OfficeViewer({ tab }: OfficeViewerProps) {
   const { t, i18n } = useTranslation('common');
   const saved =
-    useAppStore.getState().officeViewStates[tab.doc_id] ??
+    getViewerState<OfficeTabViewState>(tab.doc_id) ??
     parsePersistedOfficeState(tab.view_state);
 
   const initialAnchorSheetName =
@@ -600,7 +598,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   const [selectedRow, setSelectedRow] = useState<number>(saved?.selectedRow ?? initialAnchorRow);
   const [selectedCol, setSelectedCol] = useState<number>(saved?.selectedCol ?? initialAnchorCol);
   const [freezeHeader, setFreezeHeader] = useState<boolean>(saved?.freezeHeader ?? true);
-  const [docxWidthMode, setDocxWidthMode] = useState<MarkdownWidthMode>(() => {
+  const [docxWidthMode, setDocxWidthMode] = useState<ContentWidthMode>(() => {
     if (saved?.docxWidthMode) return saved.docxWidthMode;
     return useAppStore.getState().defaultFitMode === 'fit_width' ? 'full' : 'standard';
   });
@@ -667,7 +665,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       paragraphIndex: s.paragraphIndex,
       docxWidthMode: s.docxWidthMode,
     };
-    store.setOfficeViewState(docId, viewSnapshot);
+    store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
 
     let anchor: AnchorCoordinate | null = null;
     if (s.info.kind === 'spreadsheet') {

@@ -1,0 +1,528 @@
+use super::*;
+use omniview_core::{
+    AssetPayload, AssetProvider, FormFactor, PlatformKind, PluginPolicy, TextChunk, VfsProvider,
+};
+use omniview_vfs::uri_from_local_path;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+use uuid::Uuid;
+
+struct MockHost {
+    root: PathBuf,
+}
+
+impl PlatformHost for MockHost {
+    fn platform_kind(&self) -> PlatformKind {
+        PlatformKind::Windows
+    }
+    fn form_factor(&self) -> FormFactor {
+        FormFactor::Desktop
+    }
+    fn plugin_policy(&self) -> PluginPolicy {
+        PluginPolicy::DynamicDownload
+    }
+    fn device_id(&self) -> &str {
+        "kernel-test-device"
+    }
+    fn app_data_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("data"))
+    }
+    fn cache_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("cache"))
+    }
+    fn plugin_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("plugins"))
+    }
+    fn log_dir_uri(&self) -> Result<ResourceUri, AppError> {
+        uri_from_local_path(&self.root.join("logs"))
+    }
+    fn system_locale(&self) -> Option<String> {
+        Some("en".into())
+    }
+    fn secure_store_get(&self, _key: &str) -> Result<Option<String>, AppError> {
+        Ok(None)
+    }
+    fn secure_store_set(&self, _key: &str, _value: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
+        Vec::new()
+    }
+}
+
+struct CaptureSink {
+    events: Mutex<Vec<EngineEvent>>,
+}
+
+impl EventSink for CaptureSink {
+    fn emit(&self, event: EngineEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+struct MockSession {
+    title: String,
+}
+
+impl AssetProvider for MockSession {
+    fn read_asset(
+        &self,
+        sub_path: &str,
+        _query: Option<&str>,
+        _ctx: &InvokeContext<'_>,
+    ) -> Result<AssetPayload, AppError> {
+        Ok(AssetPayload::from_vec(
+            format!("asset:{sub_path}").into_bytes(),
+            "text/plain",
+        ))
+    }
+}
+
+impl DocumentSession for MockSession {
+    fn viewer_kind(&self) -> &'static str {
+        "mock"
+    }
+    fn capabilities(&self) -> DocumentCapabilities {
+        DocumentCapabilities {
+            read: true,
+            ..Default::default()
+        }
+    }
+    fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+        Ok(DocumentMetadata {
+            title: self.title.clone(),
+            mime_or_ext: "mock".into(),
+            size_bytes: None,
+        })
+    }
+    fn outline(&self) -> Result<Vec<omniview_core::OutlineNode>, AppError> {
+        Ok(Vec::new())
+    }
+    fn extract_text_stream(
+        &self,
+        _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn invoke(
+        self: Arc<Self>,
+        action: &str,
+        payload: serde_json::Value,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        match action {
+            "mock.echo" => Ok(serde_json::json!({
+                "title": self.title,
+                "doc_id": ctx.doc_id,
+                "echo": payload,
+            })),
+            "mock.async_wait" => {
+                let cancel = ctx.cancel.clone();
+                let sink = Arc::clone(&ctx.sink);
+                let doc_id = ctx.doc_id;
+                let req_id = ctx.request_id;
+                std::thread::spawn(move || {
+                    for _ in 0..40 {
+                        if cancel.is_cancelled() {
+                            sink.emit(EngineEvent::viewer_event(
+                                doc_id,
+                                "mock",
+                                "cancelled",
+                                Some(req_id),
+                                serde_json::json!({}),
+                            ));
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
+                Ok(serde_json::Value::Null)
+            }
+            _ => Err(AppError::unsupported_action("mock", action)),
+        }
+    }
+    fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
+        Some(self)
+    }
+}
+
+struct MockProvider;
+
+impl DocumentProvider for MockProvider {
+    fn id(&self) -> &'static str {
+        "omniview.viewer.mock"
+    }
+    fn viewer_kind(&self) -> &'static str {
+        "mock"
+    }
+    fn match_extension(&self, ext: &str) -> Option<String> {
+        (ext == "mock").then(|| "mock".into())
+    }
+    fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+        Ok(Arc::new(MockSession {
+            title: req.display_name.to_string(),
+        }))
+    }
+    fn invoke_provider(
+        &self,
+        action: &str,
+        payload: serde_json::Value,
+        _ctx: &ProviderInvokeContext,
+    ) -> Result<serde_json::Value, AppError> {
+        if action == "mock.ping" {
+            Ok(serde_json::json!({ "pong": payload }))
+        } else {
+            Err(AppError::unsupported_action("mock", action))
+        }
+    }
+}
+
+#[test]
+fn pure_microkernel_runs_with_mock_provider_and_auto_cleans_tasks() {
+    let root = std::env::temp_dir().join(format!("omniview_kernel_pure_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let sample = root.join("hello.mock");
+    fs::write(&sample, b"mock content").unwrap();
+    let uri = uri_from_local_path(&sample).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = OmniViewEngine::builder(host, Arc::clone(&sink) as Arc<dyn EventSink>)
+        .unwrap()
+        .register_provider(Arc::new(MockProvider))
+        .build();
+
+    let opened = engine.doc_open(uri.as_str()).expect("open mock doc");
+    assert_eq!(opened.viewer_kind, "mock");
+    assert_eq!(engine.active_cancellable_task_count(), 0);
+
+    // Sync doc_invoke registers and immediately RAII-cleans request_id on return (0 leak)
+    let echoed = engine
+        .doc_invoke(opened.doc_id, "mock.echo", serde_json::json!({"k": 1}), 501)
+        .expect("echo");
+    assert_eq!(echoed["title"], "hello.mock");
+    assert_eq!(echoed["echo"]["k"], 1);
+    assert_eq!(
+        engine.active_cancellable_task_count(),
+        0,
+        "sync task must be automatically cleaned up from TaskCancelRegistry"
+    );
+
+    // Provider-level invoke
+    let pong = engine
+        .provider_invoke("mock", "mock.ping", serde_json::json!("ok"), 502)
+        .expect("provider ping");
+    assert_eq!(pong["pong"], "ok");
+    assert_eq!(engine.active_cancellable_task_count(), 0);
+
+    // Unified asset routing
+    let asset = engine
+        .read_asset_uri(
+            &format!("/mock/{}/hello/world", opened.doc_id),
+            Some("req=503"),
+        )
+        .expect("route matched")
+        .expect("asset ok");
+    assert_eq!(&*asset.bytes, b"asset:hello/world");
+    assert_eq!(asset.mime, "text/plain");
+    assert_eq!(engine.active_cancellable_task_count(), 0);
+
+    // Async background task stays registered while running, cancels cleanly, and auto-cleans
+    engine
+        .doc_invoke(
+            opened.doc_id,
+            "mock.async_wait",
+            serde_json::Value::Null,
+            504,
+        )
+        .expect("spawn async");
+    assert_eq!(engine.active_cancellable_task_count(), 1);
+    engine.request_cancel(504);
+    assert_eq!(engine.active_cancellable_task_count(), 0);
+
+    let mut saw_cancel = false;
+    for _ in 0..40 {
+        if sink.events.lock().unwrap().iter().any(|e| {
+            matches!(
+                e,
+                EngineEvent::ViewerEvent {
+                    viewer_kind,
+                    topic,
+                    request_id: Some(504),
+                    ..
+                } if viewer_kind == "mock" && topic == "cancelled"
+            )
+        }) {
+            saw_cancel = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        saw_cancel,
+        "async task must observe cancel token and emit ViewerEvent"
+    );
+
+    engine.doc_close(opened.doc_id).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+struct CaptureDomainSub {
+    events: Mutex<Vec<DomainEvent>>,
+}
+
+impl DomainEventSubscriber for CaptureDomainSub {
+    fn on_event(&self, event: &DomainEvent) {
+        self.events.lock().unwrap().push(event.clone());
+    }
+}
+
+#[test]
+fn domain_event_bus_emits_lifecycle_and_bookmark_events() {
+    let root = std::env::temp_dir().join(format!("omniview_domain_bus_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let sample = root.join("bus.mock");
+    fs::write(&sample, b"domain bus payload").unwrap();
+    let uri = uri_from_local_path(&sample).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let sub = Arc::new(CaptureDomainSub {
+        events: Mutex::new(Vec::new()),
+    });
+
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .subscribe_domain_events(Arc::clone(&sub) as Arc<dyn DomainEventSubscriber>)
+        .register_provider(Arc::new(MockProvider))
+        .build();
+
+    let opened = engine.doc_open(uri.as_str()).unwrap();
+    engine
+        .doc_upsert_bookmark(
+            opened.doc_id,
+            None,
+            "Pin".into(),
+            AnchorCoordinate::Custom {
+                format: "mock".into(),
+                payload: serde_json::json!({ "pos": 1 }),
+            },
+        )
+        .unwrap();
+    engine.doc_close(opened.doc_id).unwrap();
+
+    let events = sub.events.lock().unwrap();
+    assert!(events.iter().any(
+        |e| matches!(e, DomainEvent::DocumentOpened { viewer_kind, .. } if viewer_kind == "mock")
+    ));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, DomainEvent::BookmarkMutated { action, .. } if action == "upsert")));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, DomainEvent::DocumentClosed { .. })));
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[derive(Default)]
+struct InMemoryStorage {
+    prefs: Mutex<HashMap<String, (String, serde_json::Value)>>,
+    bookmarks: Mutex<Vec<omniview_core::BookmarkRecord>>,
+    files: Mutex<Vec<RecentFileSummary>>,
+}
+
+impl StoragePort for InMemoryStorage {
+    fn upsert_opened_file(
+        &self,
+        _device_id: &str,
+        uri: &ResourceUri,
+        _fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        _hlc_ts: &str,
+    ) -> Result<omniview_core::OpenedFileRecord, AppError> {
+        let file_id = "mem-file-1".to_string();
+        self.files.lock().unwrap().push(RecentFileSummary {
+            file_id: file_id.clone(),
+            display_name: display_name.to_string(),
+            local_uri: uri.as_str().to_string(),
+            mime_or_ext: mime_or_ext.to_string(),
+            file_size,
+            last_opened_at: 1,
+        });
+        Ok(omniview_core::OpenedFileRecord {
+            file_id,
+            canonical_key: Some("blake3:inmem".into()),
+            last_anchor: None,
+            zoom_scale: 1.0,
+            view_state: None,
+        })
+    }
+
+    fn update_full_hash(
+        &self,
+        file_id: &str,
+        blake3_hex: &str,
+        _hlc_ts: &str,
+    ) -> Result<(String, String), AppError> {
+        Ok((file_id.to_string(), format!("blake3:{blake3_hex}")))
+    }
+
+    fn save_reading_state(
+        &self,
+        _file_id: &str,
+        _device_id: &str,
+        _anchor: Option<&AnchorCoordinate>,
+        _zoom_scale: f64,
+        _view_state: Option<&serde_json::Value>,
+        _hlc_ts: &str,
+    ) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn get_reading_state(
+        &self,
+        _file_id: &str,
+        _device_id: &str,
+    ) -> Result<Option<(AnchorCoordinate, f64)>, AppError> {
+        Ok(None)
+    }
+
+    fn get_reading_view_state(
+        &self,
+        _file_id: &str,
+        _device_id: &str,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        Ok(None)
+    }
+
+    fn list_recent_files(
+        &self,
+        _device_id: &str,
+        limit: usize,
+    ) -> Result<Vec<RecentFileSummary>, AppError> {
+        Ok(self
+            .files
+            .lock()
+            .unwrap()
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    fn list_bookmarks(
+        &self,
+        file_id: &str,
+    ) -> Result<Vec<omniview_core::BookmarkRecord>, AppError> {
+        Ok(self
+            .bookmarks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|b| b.file_id == file_id)
+            .cloned()
+            .collect())
+    }
+
+    fn upsert_bookmark(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        bookmark_id: Option<&str>,
+        title: &str,
+        anchor: &AnchorCoordinate,
+        hlc_ts: &str,
+    ) -> Result<omniview_core::BookmarkRecord, AppError> {
+        let rec = omniview_core::BookmarkRecord {
+            id: bookmark_id.unwrap_or("mem-bm-1").to_string(),
+            file_id: file_id.to_string(),
+            device_id: device_id.to_string(),
+            title: title.to_string(),
+            anchor: anchor.clone(),
+            hlc_ts: hlc_ts.to_string(),
+            created_at: 1,
+        };
+        self.bookmarks.lock().unwrap().push(rec.clone());
+        Ok(rec)
+    }
+
+    fn soft_delete_bookmark(
+        &self,
+        _file_id: &str,
+        _bookmark_id: &str,
+        _hlc_ts: &str,
+    ) -> Result<bool, AppError> {
+        Ok(true)
+    }
+
+    fn soft_delete_all_bookmarks(&self, _file_id: &str, _hlc_ts: &str) -> Result<usize, AppError> {
+        Ok(0)
+    }
+
+    fn set_preference(
+        &self,
+        key: &str,
+        scope: PreferenceScope,
+        _device_id: &str,
+        value: &serde_json::Value,
+        _hlc_ts: &str,
+    ) -> Result<(), AppError> {
+        self.prefs
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), (scope.as_str().to_string(), value.clone()));
+        Ok(())
+    }
+
+    fn get_preference(&self, key: &str) -> Result<Option<(String, serde_json::Value)>, AppError> {
+        Ok(self.prefs.lock().unwrap().get(key).cloned())
+    }
+}
+
+#[test]
+fn microkernel_runs_with_in_memory_storage_port_without_sqlite() {
+    let root = std::env::temp_dir().join(format!("omniview_mem_storage_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let sample = root.join("inmem.mock");
+    fs::write(&sample, b"hexagonal storage test").unwrap();
+    let uri = uri_from_local_path(&sample).unwrap();
+
+    let host = Arc::new(MockHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let mem_storage = Arc::new(InMemoryStorage::default());
+
+    let engine = OmniViewEngine::builder(host, sink)
+        .unwrap()
+        .with_storage(mem_storage)
+        .register_provider(Arc::new(MockProvider))
+        .build();
+
+    engine
+        .prefs_set("locale", serde_json::json!("ja"))
+        .expect("set pref in memory");
+    assert_eq!(
+        engine.prefs_get("locale").expect("get pref"),
+        Some(serde_json::json!("ja"))
+    );
+
+    let opened = engine
+        .doc_open(uri.as_str())
+        .expect("open with mem storage");
+    assert_eq!(opened.file_id, "mem-file-1");
+    assert_eq!(engine.doc_list_recent(5).expect("recent").len(), 1);
+    engine.doc_close(opened.doc_id).unwrap();
+
+    drop(engine);
+    let _ = fs::remove_dir_all(&root);
+}

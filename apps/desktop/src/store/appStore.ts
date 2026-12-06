@@ -6,139 +6,15 @@ import type {
   DocOpenResponse,
   EntitlementStatus,
   RecentFileSummary,
-} from '../types/engine';
+} from '../types/core';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type DefaultViewportFitMode = 'auto' | 'fit_width' | 'fit_page' | 'actual_size';
-export type TextViewMode =
-  | 'source'
-  | 'markdown'
-  | 'csv_table'
-  | 'json_tree'
-  | 'ignore_rules'
-  | 'config_view'
-  | 'xml_tree'
-  | 'prose_reader';
-export type MarkdownWidthMode = 'standard' | 'wide' | 'full';
-export type ImageBgMode = 'checker' | 'light' | 'dark';
-export type EpubLayoutMode = 'scroll' | 'single' | 'spread';
-export type EpubWritingMode = 'horizontal' | 'vertical';
-export type EpubFontFamily = 'serif' | 'sans';
-export type PdfLayoutMode = 'continuous' | 'continuous_spread' | 'single' | 'spread';
-export type PdfSidebarMode =
-  | 'none'
-  | 'outline'
-  | 'thumbs'
-  | 'bookmarks'
-  | 'annotations'
-  | 'attachments'
-  | 'search';
-export type PdfFitMode = 'custom' | 'fit_width' | 'fit_page';
-export type PdfInteractionMode = 'select' | 'hand';
-export type PdfPaperToneMode = 'original' | 'theme' | 'dark_soft';
-
-export interface TabViewState {
-  startLine: number;
-  colStart: number;
-  wrap: boolean;
-  fontSize: number;
-  viewMode: TextViewMode;
-  encodingOverride?: string | null;
-  foldAllStacks?: boolean;
-  collapsedStackHeads?: number[];
-  expandedStackHeads?: number[];
-  highlightRules?: Array<{
-    id: string;
-    pattern: string;
-    slot: 0 | 1 | 2 | 3 | 4;
-    enabled: boolean;
-    caseSensitive: boolean;
-  }>;
-  searchOpen?: boolean;
-  searchMode?: 'find' | 'filter';
-  searchQuery?: string;
-  excludeQuery?: string;
-  includeChips?: Array<{ id: string; term: string; enabled: boolean }>;
-  excludeChips?: Array<{ id: string; term: string; enabled: boolean }>;
-  includeMode?: 'all' | 'any';
-  selectedLevels?: string[];
-  includeStackTraces?: boolean;
-  caseSensitive?: boolean;
-  useRegex?: boolean;
-  selectedTimeRange?: { startMs: number; endMs: number } | null;
-  histogramZoomStack?: Array<{ startMs: number; endMs: number }>;
-  histogramOpen?: boolean;
-  bookmarksOpen?: boolean;
-  resultsDrawerOpen?: boolean;
-  filterStartIndex?: number;
-  focusedLineNumber?: number | null;
-  tailEnabled?: boolean;
-  forceLogMode?: boolean;
-  mdTocOpen?: boolean;
-  mdWidthMode?: MarkdownWidthMode;
-}
-
-export type ImageFitKind = 'window' | 'width' | 'custom';
-
-export interface ImageTabViewState {
-  scale: number;
-  tx: number;
-  ty: number;
-  rotation: number;
-  bgMode: ImageBgMode;
-  showInfo: boolean;
-  fitMode: boolean;
-  fitKind?: ImageFitKind;
-}
-
-export interface EpubTabViewState {
-  spineIndex: number;
-  blockIndex: number;
-  layout: EpubLayoutMode;
-  writingMode: EpubWritingMode;
-  fontSize: number;
-  lineHeight: number;
-  marginLevel: number;
-  fontFamily: EpubFontFamily;
-  tocOpen: boolean;
-  pageIndex: number;
-}
-
-export interface PdfTabViewState {
-  currentPage: number;
-  scrollNormY?: number;
-  zoom: number;
-  layout: PdfLayoutMode;
-  sidebar: PdfSidebarMode;
-  rotation?: number;
-  fitMode?: PdfFitMode;
-  interactionMode?: PdfInteractionMode;
-  paperTone?: PdfPaperToneMode;
-  coverPage?: boolean;
-  trimMargins?: boolean;
-  searchOpen?: boolean;
-  searchQuery?: string;
-}
-
-export interface OfficeTabViewState {
-  sheetIndex: number;
-  selectedRow: number;
-  selectedCol: number;
-  freezeHeader: boolean;
-  slideIndex: number;
-  outlineOpen: boolean;
-  paragraphIndex: number;
-  docxWidthMode?: MarkdownWidthMode;
-}
 
 export interface AppState {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
-  tabViewStates: Record<number, TabViewState>;
-  imageViewStates: Record<number, ImageTabViewState>;
-  epubViewStates: Record<number, EpubTabViewState>;
-  pdfViewStates: Record<number, PdfTabViewState>;
-  officeViewStates: Record<number, OfficeTabViewState>;
+  viewerStates: Record<number, Record<string, unknown>>;
   recentFiles: RecentFileSummary[];
   theme: ThemeId;
   locale: string;
@@ -163,11 +39,7 @@ export interface AppState {
   replaceTab: (oldDocId: number, newDoc: DocOpenResponse) => void;
   selectTab: (docId: number | null) => void;
   closeTab: (docId: number) => void;
-  setTabViewState: (docId: number, viewState: TabViewState) => void;
-  setImageViewState: (docId: number, viewState: ImageTabViewState) => void;
-  setEpubViewState: (docId: number, viewState: EpubTabViewState) => void;
-  setPdfViewState: (docId: number, viewState: PdfTabViewState) => void;
-  setOfficeViewState: (docId: number, viewState: OfficeTabViewState) => void;
+  setViewerState: (docId: number, viewState: Record<string, unknown>) => void;
   updateTabAnchor: (docId: number, anchor: AnchorCoordinate) => void;
   updateTabViewState: (
     docId: number,
@@ -180,11 +52,7 @@ export interface AppState {
 export const useAppStore = create<AppState>((set) => ({
   tabs: [],
   activeDocId: null,
-  tabViewStates: {},
-  imageViewStates: {},
-  epubViewStates: {},
-  pdfViewStates: {},
-  officeViewStates: {},
+  viewerStates: {},
   recentFiles: [],
   theme: 'light',
   locale: 'en',
@@ -232,19 +100,11 @@ export const useAppStore = create<AppState>((set) => ({
       const idx = state.tabs.findIndex((t) => t.doc_id === oldDocId);
       const nextTabs =
         idx >= 0 ? state.tabs.map((t, i) => (i === idx ? newDoc : t)) : [...state.tabs, newDoc];
-      const { [oldDocId]: _oldText, ...restText } = state.tabViewStates;
-      const { [oldDocId]: _oldImg, ...restImg } = state.imageViewStates;
-      const { [oldDocId]: _oldEpub, ...restEpub } = state.epubViewStates;
-      const { [oldDocId]: _oldPdf, ...restPdf } = state.pdfViewStates;
-      const { [oldDocId]: _oldOffice, ...restOffice } = state.officeViewStates;
+      const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
       return {
         tabs: nextTabs,
         activeDocId: newDoc.doc_id,
-        tabViewStates: restText,
-        imageViewStates: restImg,
-        epubViewStates: restEpub,
-        pdfViewStates: restPdf,
-        officeViewStates: restOffice,
+        viewerStates: restViewerStates,
         lastError: null,
       };
     }),
@@ -253,46 +113,22 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => {
       const next = state.tabs.filter((t) => t.doc_id !== docId);
       const nextActive =
-        state.activeDocId === docId ? (next.length > 0 ? next[next.length - 1].doc_id : null) : state.activeDocId;
-      const { [docId]: _removed, ...restViewStates } = state.tabViewStates;
-      const { [docId]: _removedImg, ...restImg } = state.imageViewStates;
-      const { [docId]: _removedEpub, ...restEpub } = state.epubViewStates;
-      const { [docId]: _removedPdf, ...restPdf } = state.pdfViewStates;
-      const { [docId]: _removedOffice, ...restOffice } = state.officeViewStates;
+        state.activeDocId === docId
+          ? next.length > 0
+            ? next[next.length - 1].doc_id
+            : null
+          : state.activeDocId;
+      const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
       return {
         tabs: next,
         activeDocId: nextActive,
-        tabViewStates: restViewStates,
-        imageViewStates: restImg,
-        epubViewStates: restEpub,
-        pdfViewStates: restPdf,
-        officeViewStates: restOffice,
+        viewerStates: restViewerStates,
       };
     }),
 
-  setTabViewState: (docId, viewState) =>
+  setViewerState: (docId, viewState) =>
     set((state) => ({
-      tabViewStates: { ...state.tabViewStates, [docId]: viewState },
-    })),
-
-  setImageViewState: (docId, viewState) =>
-    set((state) => ({
-      imageViewStates: { ...state.imageViewStates, [docId]: viewState },
-    })),
-
-  setEpubViewState: (docId, viewState) =>
-    set((state) => ({
-      epubViewStates: { ...state.epubViewStates, [docId]: viewState },
-    })),
-
-  setPdfViewState: (docId, viewState) =>
-    set((state) => ({
-      pdfViewStates: { ...state.pdfViewStates, [docId]: viewState },
-    })),
-
-  setOfficeViewState: (docId, viewState) =>
-    set((state) => ({
-      officeViewStates: { ...state.officeViewStates, [docId]: viewState },
+      viewerStates: { ...state.viewerStates, [docId]: viewState },
     })),
 
   updateTabAnchor: (docId, anchor) =>
@@ -318,3 +154,7 @@ export const useAppStore = create<AppState>((set) => ({
       tabs: state.tabs.map((tab) => (tab.file_id === fileId ? { ...tab, canonical_key: canonicalKey } : tab)),
     })),
 }));
+
+export function getViewerState<T>(docId: number): T | undefined {
+  return useAppStore.getState().viewerStates[docId] as T | undefined;
+}

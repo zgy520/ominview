@@ -1,72 +1,56 @@
-use crate::db::open_and_migrate;
-use omniview_core::{AnchorCoordinate, AppError, ResourceUri};
+use crate::db::{open_and_migrate, open_readonly};
+pub use omniview_core::{
+    AnchorCoordinate, AppError, BookmarkRecord, OpenedFileRecord, PreferenceScope,
+    RecentFileSummary, ResourceUri, StoragePort,
+};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreferenceScope {
-    DeviceLocal,
-    GlobalSync,
-}
+pub const DEFAULT_READER_POOL_SIZE: usize = 2;
 
-impl PreferenceScope {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::DeviceLocal => "device_local",
-            Self::GlobalSync => "global_sync",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OpenedFileRecord {
-    pub file_id: String,
-    pub canonical_key: Option<String>,
-    pub last_anchor: Option<AnchorCoordinate>,
-    pub zoom_scale: f64,
-    pub view_state: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecentFileSummary {
-    pub file_id: String,
-    pub display_name: String,
-    pub local_uri: String,
-    pub mime_or_ext: String,
-    pub file_size: Option<u64>,
-    pub last_opened_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BookmarkRecord {
-    pub id: String,
-    pub file_id: String,
-    pub device_id: String,
-    pub title: String,
-    pub anchor: AnchorCoordinate,
-    pub hlc_ts: String,
-    pub created_at: i64,
-}
-
+/// SQLite storage adapter using WAL single-writer + bounded read-only reader pool.
 pub struct StorageRepo {
-    conn: Mutex<Connection>,
+    writer: Mutex<Connection>,
+    readers: Vec<Mutex<Connection>>,
+    next_reader: AtomicUsize,
 }
 
 impl StorageRepo {
     pub fn open(db_path: &Path) -> Result<Self, AppError> {
-        let conn = open_and_migrate(db_path)?;
+        Self::open_with_readers(db_path, DEFAULT_READER_POOL_SIZE)
+    }
+
+    pub fn open_with_readers(db_path: &Path, reader_count: usize) -> Result<Self, AppError> {
+        let writer = open_and_migrate(db_path)?;
+        let count = reader_count.max(1);
+        let mut readers = Vec::with_capacity(count);
+        for _ in 0..count {
+            readers.push(Mutex::new(open_readonly(db_path)?));
+        }
         Ok(Self {
-            conn: Mutex::new(conn),
+            writer: Mutex::new(writer),
+            readers,
+            next_reader: AtomicUsize::new(0),
         })
     }
 
-    fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn
+    pub fn reader_pool_size(&self) -> usize {
+        self.readers.len()
+    }
+
+    fn lock_writer(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+        let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+        self.readers[idx]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -84,7 +68,7 @@ impl StorageRepo {
         hlc_ts: &str,
     ) -> Result<OpenedFileRecord, AppError> {
         let now = now_epoch_secs();
-        let mut conn = self.lock_conn();
+        let mut conn = self.lock_writer();
         let tx = conn.transaction().map_err(db_err)?;
 
         // 1. Try matching existing file by local binding first, then fast_fingerprint.
@@ -214,23 +198,112 @@ impl StorageRepo {
         })
     }
 
+    /// Updates `canonical_key`/`blake3_hash` for `file_id`, safely merging duplicate file identities
+    /// inside a transaction when another active `files` row already owns the same `canonical_key`.
+    /// Returns `(effective_file_id, canonical_key)`.
     pub fn update_full_hash(
         &self,
         file_id: &str,
         blake3_hex: &str,
         hlc_ts: &str,
-    ) -> Result<String, AppError> {
+    ) -> Result<(String, String), AppError> {
         let canonical = format!("blake3:{blake3_hex}");
         let now = now_epoch_secs();
-        let conn = self.lock_conn();
-        conn.execute(
-            "UPDATE files
-             SET canonical_key = ?2, blake3_hash = ?3, hlc_ts = ?4, updated_at = ?5
-             WHERE id = ?1;",
-            params![file_id, canonical, blake3_hex, hlc_ts, now],
-        )
-        .map_err(db_err)?;
-        Ok(canonical)
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction().map_err(db_err)?;
+
+        let existing_owner: Option<String> = tx
+            .query_row(
+                "SELECT id FROM files WHERE canonical_key = ?1 LIMIT 1;",
+                params![canonical],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+
+        let effective_id = match existing_owner {
+            Some(owner_id) if owner_id != file_id => {
+                // Re-activate owner if it was previously tombstoned, and refresh timestamps.
+                tx.execute(
+                    "UPDATE files
+                     SET blake3_hash = ?2, deleted_at_hlc = NULL, hlc_ts = ?3, updated_at = ?4
+                     WHERE id = ?1;",
+                    params![owner_id, blake3_hex, hlc_ts, now],
+                )
+                .map_err(db_err)?;
+
+                // Migrate device bindings without violating (device_id, file_id) PK.
+                tx.execute(
+                    "INSERT INTO device_file_bindings (device_id, file_id, uri_scheme, local_uri, last_seen_at)
+                     SELECT device_id, ?1, uri_scheme, local_uri, last_seen_at
+                     FROM device_file_bindings
+                     WHERE file_id = ?2
+                     ON CONFLICT(device_id, file_id) DO UPDATE SET
+                         uri_scheme = CASE WHEN excluded.last_seen_at >= device_file_bindings.last_seen_at THEN excluded.uri_scheme ELSE device_file_bindings.uri_scheme END,
+                         local_uri = CASE WHEN excluded.last_seen_at >= device_file_bindings.last_seen_at THEN excluded.local_uri ELSE device_file_bindings.local_uri END,
+                         last_seen_at = MAX(device_file_bindings.last_seen_at, excluded.last_seen_at);",
+                    params![owner_id, file_id],
+                )
+                .map_err(db_err)?;
+                tx.execute(
+                    "DELETE FROM device_file_bindings WHERE file_id = ?1;",
+                    params![file_id],
+                )
+                .map_err(db_err)?;
+
+                // Migrate per-device reading states keeping the newest open state.
+                tx.execute(
+                    "INSERT INTO reading_states (file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at)
+                     SELECT ?1, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
+                     FROM reading_states
+                     WHERE file_id = ?2
+                     ON CONFLICT(file_id, device_id) DO UPDATE SET
+                         anchor_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at AND excluded.anchor_json != '' THEN excluded.anchor_json ELSE reading_states.anchor_json END,
+                         zoom_scale = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.zoom_scale ELSE reading_states.zoom_scale END,
+                         view_state_json = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN COALESCE(excluded.view_state_json, reading_states.view_state_json) ELSE reading_states.view_state_json END,
+                         hlc_ts = CASE WHEN excluded.last_opened_at >= reading_states.last_opened_at THEN excluded.hlc_ts ELSE reading_states.hlc_ts END,
+                         last_opened_at = MAX(reading_states.last_opened_at, excluded.last_opened_at);",
+                    params![owner_id, file_id],
+                )
+                .map_err(db_err)?;
+                tx.execute(
+                    "DELETE FROM reading_states WHERE file_id = ?1;",
+                    params![file_id],
+                )
+                .map_err(db_err)?;
+
+                // Re-parent all bookmarks to the canonical owner.
+                tx.execute(
+                    "UPDATE bookmarks SET file_id = ?1, hlc_ts = ?3 WHERE file_id = ?2;",
+                    params![owner_id, file_id, hlc_ts],
+                )
+                .map_err(db_err)?;
+
+                // Tombstone the redundant file row (no physical DELETE on synced entities).
+                tx.execute(
+                    "UPDATE files
+                     SET canonical_key = NULL, deleted_at_hlc = ?2, hlc_ts = ?2, updated_at = ?3
+                     WHERE id = ?1;",
+                    params![file_id, hlc_ts, now],
+                )
+                .map_err(db_err)?;
+
+                owner_id
+            }
+            _ => {
+                tx.execute(
+                    "UPDATE files
+                     SET canonical_key = ?2, blake3_hash = ?3, hlc_ts = ?4, updated_at = ?5
+                     WHERE id = ?1;",
+                    params![file_id, canonical, blake3_hex, hlc_ts, now],
+                )
+                .map_err(db_err)?;
+                file_id.to_string()
+            }
+        };
+
+        tx.commit().map_err(db_err)?;
+        Ok((effective_id, canonical))
     }
 
     pub fn save_reading_state(
@@ -256,7 +329,7 @@ impl StorageRepo {
             None => None,
         };
         let now = now_epoch_secs();
-        let conn = self.lock_conn();
+        let conn = self.lock_writer();
         conn.execute(
             "INSERT INTO reading_states (
                 file_id, device_id, anchor_json, zoom_scale, view_state_json, hlc_ts, last_opened_at
@@ -290,7 +363,7 @@ impl StorageRepo {
         file_id: &str,
         device_id: &str,
     ) -> Result<Option<(AnchorCoordinate, f64)>, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_reader();
         let row: Option<(String, f64)> = conn
             .query_row(
                 "SELECT anchor_json, zoom_scale FROM reading_states WHERE file_id = ?1 AND device_id = ?2;",
@@ -317,7 +390,7 @@ impl StorageRepo {
         file_id: &str,
         device_id: &str,
     ) -> Result<Option<serde_json::Value>, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_reader();
         let raw: Option<Option<String>> = conn
             .query_row(
                 "SELECT view_state_json FROM reading_states WHERE file_id = ?1 AND device_id = ?2;",
@@ -341,7 +414,7 @@ impl StorageRepo {
         device_id: &str,
         limit: usize,
     ) -> Result<Vec<RecentFileSummary>, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_reader();
         let mut stmt = conn
             .prepare(
                 "SELECT f.id, f.display_name, b.local_uri, f.mime_or_ext, f.file_size,
@@ -376,7 +449,7 @@ impl StorageRepo {
     }
 
     pub fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_reader();
         let mut stmt = conn
             .prepare(
                 "SELECT id, file_id, device_id, title, anchor_json, hlc_ts, created_at
@@ -429,7 +502,7 @@ impl StorageRepo {
     ) -> Result<BookmarkRecord, AppError> {
         let anchor_json =
             serde_json::to_string(anchor).map_err(|e| AppError::internal(format!("json: {e}")))?;
-        let mut conn = self.lock_conn();
+        let mut conn = self.lock_writer();
         let tx = conn.transaction().map_err(db_err)?;
 
         let existing_by_id: Option<(String, i64)> = if let Some(bid) = bookmark_id {
@@ -544,7 +617,7 @@ impl StorageRepo {
         bookmark_id: &str,
         hlc_ts: &str,
     ) -> Result<bool, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_writer();
         let affected = conn
             .execute(
                 "UPDATE bookmarks
@@ -561,7 +634,7 @@ impl StorageRepo {
         file_id: &str,
         hlc_ts: &str,
     ) -> Result<usize, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_writer();
         let affected = conn
             .execute(
                 "UPDATE bookmarks
@@ -584,7 +657,7 @@ impl StorageRepo {
         let value_json =
             serde_json::to_string(value).map_err(|e| AppError::internal(format!("json: {e}")))?;
         let now = now_epoch_secs();
-        let conn = self.lock_conn();
+        let conn = self.lock_writer();
         conn.execute(
             "INSERT INTO preferences (key, scope, device_id, value_json, hlc_ts, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -604,7 +677,7 @@ impl StorageRepo {
         &self,
         key: &str,
     ) -> Result<Option<(String, serde_json::Value)>, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_reader();
         let row: Option<(String, String)> = conn
             .query_row(
                 "SELECT scope, value_json FROM preferences WHERE key = ?1;",
@@ -625,7 +698,7 @@ impl StorageRepo {
 
     /// Exposes FTS5 compilation check for Phase 3 readiness without creating Phase 3 tables in V001.
     pub fn check_fts5_compiled(&self) -> Result<bool, AppError> {
-        let conn = self.lock_conn();
+        let conn = self.lock_reader();
         let ok: i64 = conn
             .query_row(
                 "SELECT sqlite_compileoption_used('ENABLE_FTS5');",
@@ -637,8 +710,123 @@ impl StorageRepo {
     }
 
     pub fn raw_connection_execute_for_test(&self, sql: &str) -> Result<usize, rusqlite::Error> {
-        let conn = self.lock_conn();
+        let conn = self.lock_writer();
         conn.execute(sql, [])
+    }
+}
+
+impl StoragePort for StorageRepo {
+    fn upsert_opened_file(
+        &self,
+        device_id: &str,
+        uri: &ResourceUri,
+        fast_fingerprint: &str,
+        file_size: Option<u64>,
+        mime_or_ext: &str,
+        display_name: &str,
+        hlc_ts: &str,
+    ) -> Result<OpenedFileRecord, AppError> {
+        StorageRepo::upsert_opened_file(
+            self,
+            device_id,
+            uri,
+            fast_fingerprint,
+            file_size,
+            mime_or_ext,
+            display_name,
+            hlc_ts,
+        )
+    }
+
+    fn update_full_hash(
+        &self,
+        file_id: &str,
+        blake3_hex: &str,
+        hlc_ts: &str,
+    ) -> Result<(String, String), AppError> {
+        StorageRepo::update_full_hash(self, file_id, blake3_hex, hlc_ts)
+    }
+
+    fn save_reading_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        anchor: Option<&AnchorCoordinate>,
+        zoom_scale: f64,
+        view_state: Option<&serde_json::Value>,
+        hlc_ts: &str,
+    ) -> Result<(), AppError> {
+        StorageRepo::save_reading_state(
+            self, file_id, device_id, anchor, zoom_scale, view_state, hlc_ts,
+        )
+    }
+
+    fn get_reading_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+    ) -> Result<Option<(AnchorCoordinate, f64)>, AppError> {
+        StorageRepo::get_reading_state(self, file_id, device_id)
+    }
+
+    fn get_reading_view_state(
+        &self,
+        file_id: &str,
+        device_id: &str,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        StorageRepo::get_reading_view_state(self, file_id, device_id)
+    }
+
+    fn list_recent_files(
+        &self,
+        device_id: &str,
+        limit: usize,
+    ) -> Result<Vec<RecentFileSummary>, AppError> {
+        StorageRepo::list_recent_files(self, device_id, limit)
+    }
+
+    fn list_bookmarks(&self, file_id: &str) -> Result<Vec<BookmarkRecord>, AppError> {
+        StorageRepo::list_bookmarks(self, file_id)
+    }
+
+    fn upsert_bookmark(
+        &self,
+        file_id: &str,
+        device_id: &str,
+        bookmark_id: Option<&str>,
+        title: &str,
+        anchor: &AnchorCoordinate,
+        hlc_ts: &str,
+    ) -> Result<BookmarkRecord, AppError> {
+        StorageRepo::upsert_bookmark(self, file_id, device_id, bookmark_id, title, anchor, hlc_ts)
+    }
+
+    fn soft_delete_bookmark(
+        &self,
+        file_id: &str,
+        bookmark_id: &str,
+        hlc_ts: &str,
+    ) -> Result<bool, AppError> {
+        StorageRepo::soft_delete_bookmark(self, file_id, bookmark_id, hlc_ts)
+    }
+
+    fn soft_delete_all_bookmarks(&self, file_id: &str, hlc_ts: &str) -> Result<usize, AppError> {
+        StorageRepo::soft_delete_all_bookmarks(self, file_id, hlc_ts)
+    }
+
+    fn set_preference(
+        &self,
+        key: &str,
+        scope: PreferenceScope,
+        device_id: &str,
+        value: &serde_json::Value,
+        hlc_ts: &str,
+    ) -> Result<(), AppError> {
+        StorageRepo::set_preference(self, key, scope, device_id, value, hlc_ts)
+    }
+
+    fn get_preference(&self, key: &str) -> Result<Option<(String, serde_json::Value)>, AppError> {
+        StorageRepo::get_preference(self, key)
     }
 }
 
@@ -891,7 +1079,7 @@ mod tests {
             .is_empty());
 
         let tombstone_count: i64 = {
-            let conn = repo.lock_conn();
+            let conn = repo.lock_reader();
             conn.query_row(
                 "SELECT COUNT(*) FROM bookmarks WHERE file_id = ?1 AND deleted_at_hlc IS NOT NULL;",
                 params![rec.file_id],
@@ -925,7 +1113,7 @@ mod tests {
 
         let repo = StorageRepo::open(&db_path).expect("upgrade to v2");
         let v2_applied: i64 = {
-            let conn = repo.lock_conn();
+            let conn = repo.lock_reader();
             conn.query_row(
                 "SELECT version FROM schema_migrations WHERE version = 2;",
                 [],
@@ -1021,6 +1209,205 @@ mod tests {
         assert_eq!(reopened.last_anchor, Some(anchor2));
         assert!((reopened.zoom_scale - 1.28).abs() < 1e-6);
         assert_eq!(reopened.view_state, Some(state_json_2));
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_full_hash_merges_duplicate_identities_with_tombstone() {
+        let dir = std::env::temp_dir().join(format!("omniview_merge_hash_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("omniview.db");
+        let repo = StorageRepo::open(&db_path).expect("open repo");
+
+        let uri_a = ResourceUri::parse("file:///D:/a/report.pdf").expect("uri a");
+        let rec_a = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri_a,
+                "fp_copy_a",
+                Some(4096),
+                "pdf",
+                "report.pdf",
+                "0000000000000100-00000-dev-win",
+            )
+            .expect("open a");
+        let (eff_a, key_a) = repo
+            .update_full_hash(
+                &rec_a.file_id,
+                "deadbeef1234",
+                "0000000000000150-00000-dev-win",
+            )
+            .expect("hash a");
+        assert_eq!(eff_a, rec_a.file_id);
+        assert_eq!(key_a, "blake3:deadbeef1234");
+
+        // Second file row with distinct fast fingerprint gets identical full BLAKE3 hash
+        let uri_b = ResourceUri::parse("file:///D:/b/report_copy.pdf").expect("uri b");
+        let rec_b = repo
+            .upsert_opened_file(
+                "dev-ipad",
+                &uri_b,
+                "fp_copy_b",
+                Some(4096),
+                "pdf",
+                "report_copy.pdf",
+                "0000000000000200-00000-dev-ipad",
+            )
+            .expect("open b");
+        assert_ne!(rec_a.file_id, rec_b.file_id);
+
+        let anchor_b = AnchorCoordinate::PdfPageRect {
+            page_index: 9,
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        repo.upsert_bookmark(
+            &rec_b.file_id,
+            "dev-ipad",
+            None,
+            "Chapter 3",
+            &anchor_b,
+            "0000000000000250-00000-dev-ipad",
+        )
+        .expect("bookmark on b");
+        repo.save_reading_state(
+            &rec_b.file_id,
+            "dev-ipad",
+            Some(&anchor_b),
+            1.5,
+            None,
+            "0000000000000260-00000-dev-ipad",
+        )
+        .expect("state on b");
+
+        // Merging b's hash must not fail UNIQUE(canonical_key) and must re-parent b's records to a
+        let (eff_b, key_b) = repo
+            .update_full_hash(
+                &rec_b.file_id,
+                "deadbeef1234",
+                "0000000000000300-00000-dev-ipad",
+            )
+            .expect("merge hash b into a");
+        assert_eq!(eff_b, rec_a.file_id);
+        assert_eq!(key_b, "blake3:deadbeef1234");
+
+        let bookmarks = repo.list_bookmarks(&rec_a.file_id).expect("list merged bm");
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].title, "Chapter 3");
+
+        let ipad_state = repo
+            .get_reading_state(&rec_a.file_id, "dev-ipad")
+            .expect("ipad reading state migrated");
+        assert_eq!(ipad_state.map(|(a, _)| a), Some(anchor_b));
+
+        // Duplicate row must be soft-deleted with deleted_at_hlc rather than physically deleted
+        let tombstoned: Option<String> = {
+            let conn = repo.lock_reader();
+            conn.query_row(
+                "SELECT deleted_at_hlc FROM files WHERE id = ?1;",
+                params![rec_b.file_id],
+                |r| r.get(0),
+            )
+            .expect("query tombstoned")
+        };
+        assert_eq!(
+            tombstoned.as_deref(),
+            Some("0000000000000300-00000-dev-ipad")
+        );
+
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wal_reader_pool_reads_concurrently_during_write_tx_and_rejects_reader_writes() {
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!("omniview_wal_pool_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("omniview.db");
+
+        let repo = Arc::new(StorageRepo::open_with_readers(&db_path, 3).expect("open pool"));
+        assert_eq!(repo.reader_pool_size(), 3);
+
+        let uri = ResourceUri::parse("file:///D:/wal_pool.txt").expect("uri");
+        let rec = repo
+            .upsert_opened_file(
+                "dev-win",
+                &uri,
+                "fp_wal_1",
+                Some(128),
+                "txt",
+                "wal_pool.txt",
+                "0000000000000010-00000-dev-win",
+            )
+            .expect("seed file");
+        repo.set_preference(
+            "theme",
+            PreferenceScope::DeviceLocal,
+            "dev-win",
+            &serde_json::json!("dark"),
+            "0000000000000011-00000-dev-win",
+        )
+        .expect("seed pref");
+
+        // Hold an active write transaction on the writer connection while another thread reads via the reader pool.
+        {
+            let mut writer_guard = repo.lock_writer();
+            let tx = writer_guard
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .expect("begin immediate write tx");
+            tx.execute(
+                "UPDATE preferences SET value_json = '\"paper\"' WHERE key = 'theme';",
+                [],
+            )
+            .expect("uncommitted update");
+
+            let repo_bg = Arc::clone(&repo);
+            let file_id_bg = rec.file_id.clone();
+            let handle = std::thread::spawn(move || {
+                let recent = repo_bg
+                    .list_recent_files("dev-win", 10)
+                    .expect("read recent");
+                assert_eq!(recent.len(), 1);
+                let pref = repo_bg
+                    .get_preference("theme")
+                    .expect("read pref")
+                    .expect("pref exists");
+                // Snapshot isolation: reader sees committed 'dark', not uncommitted 'paper'.
+                assert_eq!(pref.1, serde_json::json!("dark"));
+                let bookmarks = repo_bg.list_bookmarks(&file_id_bg).expect("read bookmarks");
+                assert!(bookmarks.is_empty());
+            });
+            handle
+                .join()
+                .expect("reader thread must not deadlock or fail");
+            tx.commit().expect("commit write tx");
+        }
+
+        // After commit, reader pool sees the updated value.
+        let updated_pref = repo
+            .get_preference("theme")
+            .expect("read updated pref")
+            .expect("pref exists");
+        assert_eq!(updated_pref.1, serde_json::json!("paper"));
+
+        // Verify reader connection enforces PRAGMA query_only = ON.
+        let reader_write_err = {
+            let reader_conn = repo.lock_reader();
+            reader_conn.execute(
+                "UPDATE preferences SET value_json = '\"bad\"' WHERE key = 'theme';",
+                [],
+            )
+        };
+        assert!(
+            reader_write_err.is_err(),
+            "read-only pool connection must reject write statements"
+        );
 
         drop(repo);
         let _ = fs::remove_dir_all(&dir);

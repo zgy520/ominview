@@ -47,10 +47,7 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
     vi.restoreAllMocks();
     useAppStore.setState({
       defaultFitMode: 'auto',
-      imageViewStates: {},
-      officeViewStates: {},
-      pdfViewStates: {},
-      tabViewStates: {},
+      viewerStates: {},
     });
   });
 

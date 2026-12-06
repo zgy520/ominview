@@ -30,7 +30,7 @@ const baseImageTab: DocOpenResponse = {
 describe('ImageViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    useAppStore.setState({ tabs: [], activeDocId: null, imageViewStates: {} });
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {} });
   });
 
   it('renders image info, EXIF drawer, zoom/rotate controls, and sibling ArrowRight navigation', async () => {

@@ -60,6 +60,14 @@ impl AppError {
         Self::new(ErrorCode::UnsupportedFormat, json!({}), true)
     }
 
+    pub fn unsupported_action(viewer_kind: &str, action: &str) -> Self {
+        Self::new(
+            ErrorCode::UnsupportedFormat,
+            json!({ "viewer_kind": viewer_kind, "action": action }),
+            true,
+        )
+    }
+
     pub fn corrupted_document(detail: impl Into<String>) -> Self {
         Self::new(
             ErrorCode::CorruptedDocument,
@@ -80,6 +88,18 @@ impl AppError {
         Self::new(
             ErrorCode::PluginVerificationFailed,
             json!({ "plugin_id": plugin_id }),
+            true,
+        )
+    }
+
+    pub fn plugin_crashed(plugin_id: &str, detail: impl Into<String>) -> Self {
+        Self::new(
+            ErrorCode::InternalError,
+            json!({
+                "plugin_id": plugin_id,
+                "reason": "plugin_worker_crashed",
+                "detail": detail.into(),
+            }),
             true,
         )
     }

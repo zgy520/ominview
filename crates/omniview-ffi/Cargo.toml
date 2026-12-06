@@ -1,0 +1,18 @@
+[package]
+name = "omniview-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+omniview-core.workspace = true
+omniview-engine.workspace = true
+omniview-wiring.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+omniview-vfs.workspace = true
+uuid.workspace = true

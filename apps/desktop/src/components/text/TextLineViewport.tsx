@@ -1,0 +1,709 @@
+import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { LogBookmarkItem } from './LogBookmarksPanel';
+import type { TextFilterSummary, TextLineSlice } from '../../types/engine';
+import {
+  findMatchingBracketInLines,
+  type BracketPairMatch,
+  type BracketPosition,
+} from './utils/bracketMatch';
+import {
+  detectUiLogLevel,
+  highlightTextSegmentsMulti,
+  type HighlightRule,
+} from './utils/logHighlight';
+import type { FoldableLineRow } from './utils/stackTraceFold';
+import {
+  syntaxTokenStyle,
+  tokenizeSyntaxLine,
+  type SyntaxLanguage,
+} from './utils/syntaxHighlight';
+import type { TextAdaptiveCapabilities } from './utils/textDocumentProfile';
+import type { FilterChipItem } from './utils/textViewerHelpers';
+
+export interface TextLineContextMenuPayload {
+  x: number;
+  y: number;
+  selectedText: string;
+  line: TextLineSlice;
+}
+
+export interface TextLineViewportProps {
+  displayRows: FoldableLineRow[];
+  isFilterActive: boolean;
+  filterSummary: TextFilterSummary | null;
+  activeHitLine: number | null | undefined;
+  focusedLineNumber: number | null;
+  adaptiveCaps: TextAdaptiveCapabilities;
+  syntaxLang: SyntaxLanguage | null;
+  selectedWord?: string;
+  isCsvSource?: boolean;
+  isTsvSource?: boolean;
+  searchOpen: boolean;
+  searchQuery: string;
+  includeChips: FilterChipItem[];
+  caseSensitive: boolean;
+  useRegex: boolean;
+  highlightRules: HighlightRule[];
+  expandedContexts: Record<number, { radius: number; lines: TextLineSlice[] }>;
+  bookmarks: LogBookmarkItem[];
+  wrap: boolean;
+  onFocusLine: (line: TextLineSlice) => void;
+  onInspectLine: (line: TextLineSlice) => void;
+  onOpenContextMenu: (payload: TextLineContextMenuPayload) => void;
+  onToggleBookmark: (line: TextLineSlice) => void;
+  onToggleStackHead: (headLine: number, currentlyCollapsed: boolean) => void;
+  onToggleContext: (lineNum: number, radius: number) => void;
+  onJumpFromFilteredToSource: (lineNum: number) => void;
+  onClearAllFilters: () => void;
+}
+
+const RAINBOW_CSV_COLORS = [
+  'var(--ov-fg)',
+  'var(--ov-syn-type)',
+  'var(--ov-syn-string)',
+  'var(--ov-syn-keyword)',
+  'var(--ov-syn-number)',
+  'var(--ov-syn-attr)',
+];
+
+function renderRainbowCsvLine(line: string, delimiter: string, keyPrefix: string) {
+  if (!line || line.length > 2048) return line;
+  const parts: Array<{ text: string; col: number; isDelim?: boolean }> = [];
+  let inQuotes = false;
+  let col = 0;
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === delimiter && !inQuotes) {
+      if (i > start) parts.push({ text: line.slice(start, i), col });
+      parts.push({ text: ch, col, isDelim: true });
+      col += 1;
+      start = i + 1;
+    }
+  }
+  if (start < line.length) {
+    parts.push({ text: line.slice(start), col });
+  }
+  if (parts.length <= 1) return line;
+  return parts.map((p, idx) =>
+    p.isDelim ? (
+      <span key={`${keyPrefix}-d-${idx}`} className="opacity-45">
+        {p.text}
+      </span>
+    ) : (
+      <span
+        key={`${keyPrefix}-c-${idx}`}
+        data-csv-col={p.col % RAINBOW_CSV_COLORS.length}
+        style={{ color: RAINBOW_CSV_COLORS[p.col % RAINBOW_CSV_COLORS.length] }}
+      >
+        {p.text}
+      </span>
+    ),
+  );
+}
+
+const BRACKET_LANGS = new Set<SyntaxLanguage>([
+  'json',
+  'js',
+  'rust',
+  'go',
+  'cfamily',
+  'python',
+  'css',
+]);
+
+interface BracketRenderContext {
+  lineNumber: number;
+  baseOffset: number;
+  matched: BracketPairMatch | null;
+  onHover: (pos: BracketPosition | null) => void;
+}
+
+function renderWithWordOccurrences(
+  text: string,
+  word: string | undefined,
+  lang: SyntaxLanguage | null,
+  keyPrefix: string,
+  bracketCtx?: BracketRenderContext,
+) {
+  if (!word || word.length < 2 || !text || text.length > 2048) {
+    return renderSyntaxTokens(text, lang, keyPrefix, bracketCtx);
+  }
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`, 'g');
+  const pieces: Array<{ text: string; hit: boolean; offset: number }> = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) pieces.push({ text: text.slice(last, m.index), hit: false, offset: last });
+    pieces.push({ text: m[0], hit: true, offset: m.index });
+    last = m.index + m[0].length;
+  }
+  if (pieces.length === 0) {
+    return renderSyntaxTokens(text, lang, keyPrefix, bracketCtx);
+  }
+  if (last < text.length) pieces.push({ text: text.slice(last), hit: false, offset: last });
+  return pieces.map((p, idx) => {
+    const subCtx = bracketCtx
+      ? { ...bracketCtx, baseOffset: bracketCtx.baseOffset + p.offset }
+      : undefined;
+    return p.hit ? (
+      <span
+        key={`${keyPrefix}-w-${idx}`}
+        data-testid="word-occurrence-hit"
+        className="ov-word-occ rounded-xs"
+      >
+        {renderSyntaxTokens(p.text, lang, `${keyPrefix}-wi-${idx}`, subCtx)}
+      </span>
+    ) : (
+      <span key={`${keyPrefix}-p-${idx}`}>
+        {renderSyntaxTokens(p.text, lang, `${keyPrefix}-pi-${idx}`, subCtx)}
+      </span>
+    );
+  });
+}
+
+function renderIndentGuidesPrefix(line: string, keyPrefix: string) {
+  let i = 0;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (i < 2) return null;
+  const lead = line.slice(0, i);
+  const rest = line.slice(i);
+  const chunks: string[] = [];
+  let pos = 0;
+  while (pos < lead.length) {
+    if (lead[pos] === '\t') {
+      chunks.push('\t');
+      pos += 1;
+    } else {
+      const next = Math.min(lead.length, pos + 2);
+      chunks.push(lead.slice(pos, next));
+      pos = next;
+    }
+  }
+  return {
+    leadNode: chunks.map((ch, idx) => (
+      <span
+        key={`${keyPrefix}-ig-${idx}`}
+        data-indent-guide={idx}
+        className={idx > 0 || ch === '\t' ? 'ov-indent-guide' : undefined}
+      >
+        {ch}
+      </span>
+    )),
+    leadLen: i,
+    rest,
+  };
+}
+
+function renderPlainWithBrackets(
+  tokText: string,
+  tokStartOffset: number,
+  keyPrefix: string,
+  bracketCtx: BracketRenderContext,
+) {
+  if (!/[{}[\]]/.test(tokText)) return tokText;
+  const parts: Array<string | { ch: string; absOffset: number }> = [];
+  let buf = '';
+  for (let c = 0; c < tokText.length; c += 1) {
+    const ch = tokText[c];
+    if (ch === '{' || ch === '}' || ch === '[' || ch === ']') {
+      if (buf) {
+        parts.push(buf);
+        buf = '';
+      }
+      parts.push({ ch, absOffset: tokStartOffset + c });
+    } else {
+      buf += ch;
+    }
+  }
+  if (buf) parts.push(buf);
+  return parts.map((p, idx) => {
+    if (typeof p === 'string') return <span key={`${keyPrefix}-t-${idx}`}>{p}</span>;
+    const m = bracketCtx.matched;
+    const isMatched =
+      m !== null &&
+      ((m.open.lineNumber === bracketCtx.lineNumber && m.open.charIndex === p.absOffset) ||
+        (m.close.lineNumber === bracketCtx.lineNumber && m.close.charIndex === p.absOffset));
+    return (
+      <span
+        key={`${keyPrefix}-b-${idx}`}
+        data-testid={isMatched ? 'source-bracket-match' : undefined}
+        data-bracket-pos={`${bracketCtx.lineNumber}:${p.absOffset}`}
+        onMouseEnter={() =>
+          bracketCtx.onHover({ lineNumber: bracketCtx.lineNumber, charIndex: p.absOffset })
+        }
+        onMouseLeave={() => bracketCtx.onHover(null)}
+        className={isMatched ? 'ov-bracket-match' : undefined}
+      >
+        {p.ch}
+      </span>
+    );
+  });
+}
+
+function renderSyntaxTokens(
+  text: string,
+  lang: SyntaxLanguage | null,
+  keyPrefix: string,
+  bracketCtx?: BracketRenderContext,
+) {
+  if (!lang || !text) return text;
+  const tokens = tokenizeSyntaxLine(text, lang);
+  const enableBrackets = Boolean(bracketCtx && BRACKET_LANGS.has(lang));
+  if (!enableBrackets && tokens.length === 1 && tokens[0].kind === 'plain') return text;
+  let offset = 0;
+  return tokens.map((tok, idx) => {
+    const tokStart = (bracketCtx?.baseOffset ?? 0) + offset;
+    offset += tok.text.length;
+    const st = syntaxTokenStyle(tok.kind);
+    if (enableBrackets && bracketCtx && tok.kind === 'plain' && /[{}[\]]/.test(tok.text)) {
+      return (
+        <span key={`${keyPrefix}-${idx}`}>
+          {renderPlainWithBrackets(tok.text, tokStart, `${keyPrefix}-${idx}`, bracketCtx)}
+        </span>
+      );
+    }
+    return st ? (
+      <span key={`${keyPrefix}-${idx}`} data-syn={tok.kind} style={st}>
+        {tok.text}
+      </span>
+    ) : (
+      <span key={`${keyPrefix}-${idx}`}>{tok.text}</span>
+    );
+  });
+}
+
+export function TextLineViewport({
+  displayRows,
+  isFilterActive,
+  filterSummary,
+  activeHitLine,
+  focusedLineNumber,
+  adaptiveCaps,
+  syntaxLang,
+  selectedWord,
+  isCsvSource,
+  isTsvSource,
+  searchOpen,
+  searchQuery,
+  includeChips,
+  caseSensitive,
+  useRegex,
+  highlightRules,
+  expandedContexts,
+  bookmarks,
+  wrap,
+  onFocusLine,
+  onInspectLine,
+  onOpenContextMenu,
+  onToggleBookmark,
+  onToggleStackHead,
+  onToggleContext,
+  onJumpFromFilteredToSource,
+  onClearAllFilters,
+}: TextLineViewportProps) {
+  const { t, i18n } = useTranslation('common');
+  const [hoveredBracket, setHoveredBracket] = useState<BracketPosition | null>(null);
+
+  const visibleLinesForBracket = useMemo(
+    () =>
+      syntaxLang && BRACKET_LANGS.has(syntaxLang)
+        ? displayRows.map((r) => ({ lineNumber: r.line.line_number, text: r.line.text }))
+        : [],
+    [displayRows, syntaxLang],
+  );
+
+  const matchedBrackets = useMemo(() => {
+    if (!hoveredBracket || visibleLinesForBracket.length === 0) return null;
+    return findMatchingBracketInLines(
+      visibleLinesForBracket,
+      hoveredBracket.lineNumber,
+      hoveredBracket.charIndex,
+    );
+  }, [hoveredBracket, visibleLinesForBracket]);
+
+  if (
+    isFilterActive &&
+    !filterSummary?.scanning &&
+    (filterSummary?.matched_lines ?? 0) === 0 &&
+    displayRows.length === 0
+  ) {
+    return (
+      <div
+        data-testid="filter-empty-state"
+        className="flex flex-col items-center justify-center gap-2 py-12 font-sans text-xs text-[var(--ov-muted)]"
+      >
+        <span>{t('text_viewer.filter_no_matches')}</span>
+        <button
+          type="button"
+          data-testid="filter-empty-clear-btn"
+          onClick={onClearAllFilters}
+          className="ov-btn-ghost border border-[var(--ov-border)] px-3 text-[var(--ov-fg)]"
+        >
+          {t('text_viewer.filter_clear_all')}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {displayRows.map((row) => {
+        const { line } = row;
+        const isHit = !isFilterActive && activeHitLine === line.line_number;
+        const isFocused = focusedLineNumber === line.line_number;
+        const level = adaptiveCaps.showLogRowTinting ? detectUiLogLevel(line.text) : null;
+        const diffKind =
+          syntaxLang === 'diff'
+            ? line.text.startsWith('@@') || line.text.startsWith('diff --git ')
+              ? 'header'
+              : line.text.startsWith('+') && !line.text.startsWith('+++ ')
+                ? 'add'
+                : line.text.startsWith('-') && !line.text.startsWith('--- ')
+                  ? 'del'
+                  : null
+            : null;
+        const rowBg = isHit
+          ? 'bg-[var(--ov-accent-soft)]'
+          : diffKind === 'add'
+            ? 'bg-emerald-500/10'
+            : diffKind === 'del'
+              ? 'bg-rose-500/10'
+              : diffKind === 'header'
+                ? 'bg-[var(--ov-surface)] font-medium'
+                : level === 'error'
+                  ? 'bg-[var(--ov-log-error-bg)]'
+                  : level === 'warn'
+                    ? 'bg-[var(--ov-log-warn-bg)]'
+                    : isFocused
+                      ? 'bg-[var(--ov-accent-soft)]'
+                      : 'hover:bg-[var(--ov-surface)]';
+        const focusRing = isFocused ? 'ring-1 ring-inset ring-[var(--ov-fg)]/35' : '';
+        const textTone =
+          level === 'error'
+            ? 'text-[var(--ov-log-error)]'
+            : level === 'warn'
+              ? 'text-[var(--ov-log-warn)]'
+              : level === 'info'
+                ? 'text-[var(--ov-fg)]'
+                : level === 'debug'
+                  ? 'text-[var(--ov-log-debug)]'
+                  : '';
+        const gutterAccent =
+          level === 'error'
+            ? 'border-s-2 border-s-[var(--ov-log-error)]'
+            : level === 'warn'
+              ? 'border-s-2 border-s-[var(--ov-log-warn)]'
+              : level === 'info'
+                ? 'border-s-2 border-s-[var(--ov-log-info)]'
+                : level === 'debug'
+                  ? 'border-s-2 border-s-[var(--ov-log-debug)]'
+                  : '';
+        const activeHighlightTerms = !searchOpen
+          ? ''
+          : [
+              ...includeChips
+                .filter((c) => c.enabled && c.term.trim().length > 0)
+                .map((c) => c.term),
+              ...(searchQuery.trim().length > 0 ? [searchQuery] : []),
+            ];
+        const segments = highlightTextSegmentsMulti(
+          line.text,
+          activeHighlightTerms,
+          caseSensitive,
+          useRegex,
+          highlightRules,
+        );
+        const expandedCtx = isFilterActive ? expandedContexts[line.line_number] : undefined;
+        const isBookmarked = bookmarks.some((b) => b.lineNumber === line.line_number);
+
+        return (
+          <div key={line.line_number} className="flex flex-col">
+            <div
+              data-testid={`log-line-${line.line_number}`}
+              onClick={() => onFocusLine(line)}
+              onDoubleClick={() => {
+                if (row.isStackHead && row.collapsed) {
+                  onToggleStackHead(line.line_number, true);
+                  return;
+                }
+                onInspectLine(line);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                onFocusLine(line);
+                const sel =
+                  typeof window !== 'undefined'
+                    ? (window.getSelection()?.toString().trim() ?? '')
+                    : '';
+                onOpenContextMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  selectedText: sel,
+                  line,
+                });
+              }}
+              className={`group flex items-stretch ${gutterAccent} ${rowBg} ${focusRing}`}
+            >
+              {isFilterActive ? (
+                <div className="flex w-24 shrink-0 items-center justify-end gap-1 border-e border-[var(--ov-border-subtle)] pe-1.5">
+                  <button
+                    type="button"
+                    data-testid={`bookmark-toggle-${line.line_number}`}
+                    title={t('text_viewer.bookmark_toggle_line')}
+                    aria-label={t('text_viewer.bookmark_toggle_line')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleBookmark(line);
+                    }}
+                    className={`rounded px-0.5 text-[10px] transition-opacity ${
+                      isBookmarked
+                        ? 'text-[var(--ov-log-warn)] opacity-100'
+                        : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 group-hover:opacity-75'
+                    }`}
+                  >
+                    {isBookmarked ? '★' : '☆'}
+                  </button>
+                  {row.isStackHead && (
+                    <button
+                      type="button"
+                      data-testid={`stack-fold-toggle-${line.line_number}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleStackHead(line.line_number, row.collapsed);
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      className="rounded px-1 font-mono text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+                    >
+                      {row.collapsed ? `+${row.hiddenStackLines}` : '▾'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`context-toggle-${line.line_number}`}
+                    title={
+                      expandedCtx
+                        ? t('text_viewer.collapse_context')
+                        : t('text_viewer.expand_context')
+                    }
+                    aria-label={
+                      expandedCtx
+                        ? t('text_viewer.collapse_context')
+                        : t('text_viewer.expand_context')
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleContext(line.line_number, 5);
+                    }}
+                    className="rounded px-1 text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+                  >
+                    {expandedCtx ? '−' : '±'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`jump-source-${line.line_number}`}
+                    title={t('text_viewer.jump_to_line', { line: line.line_number + 1 })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onJumpFromFilteredToSource(line.line_number);
+                    }}
+                    className="ov-num text-end text-xs text-[var(--ov-muted)] hover:text-[var(--ov-fg)] hover:underline"
+                  >
+                    {line.line_number + 1}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex w-20 shrink-0 select-none items-center justify-end gap-0.5 border-e border-[var(--ov-border-subtle)] bg-transparent pe-2">
+                  <button
+                    type="button"
+                    data-testid={`bookmark-toggle-${line.line_number}`}
+                    title={t('text_viewer.bookmark_toggle_line')}
+                    aria-label={t('text_viewer.bookmark_toggle_line')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleBookmark(line);
+                    }}
+                    className={`rounded px-0.5 text-[10px] transition-opacity ${
+                      isBookmarked
+                        ? 'text-[var(--ov-log-warn)] opacity-100'
+                        : 'text-[var(--ov-muted)] opacity-0 hover:opacity-100 group-hover:opacity-75'
+                    }`}
+                  >
+                    {isBookmarked ? '★' : '☆'}
+                  </button>
+                  {row.isStackHead && (
+                    <button
+                      type="button"
+                      data-testid={`stack-fold-toggle-${line.line_number}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleStackHead(line.line_number, row.collapsed);
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      className="rounded px-1 font-mono text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+                    >
+                      {row.collapsed ? `+${row.hiddenStackLines}` : '▾'}
+                    </button>
+                  )}
+                  <span className="ov-num text-end text-xs text-[var(--ov-muted)]/60">
+                    {line.line_number + 1}
+                  </span>
+                </div>
+              )}
+              <span
+                className={`pe-4 ps-3 ${textTone} ${
+                  wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : 'whitespace-pre'
+                }`}
+              >
+                {segments
+                  ? segments.map((seg, idx) =>
+                      seg.kind === 'search' ? (
+                        <mark
+                          key={idx}
+                          style={{ backgroundColor: 'var(--ov-hit-bg)' }}
+                          className="rounded-xs text-inherit"
+                        >
+                          {seg.text}
+                        </mark>
+                      ) : seg.kind === 'rule' && seg.slot !== undefined ? (
+                        <mark
+                          key={idx}
+                          data-highlight-slot={seg.slot}
+                          style={{
+                            backgroundColor: `var(--ov-hl-${seg.slot}-bg)`,
+                            color: `var(--ov-hl-${seg.slot}-fg)`,
+                          }}
+                          className="rounded-xs px-0.5"
+                        >
+                          {seg.text}
+                        </mark>
+                      ) : (
+                        <span key={idx}>
+                          {renderWithWordOccurrences(seg.text, selectedWord, syntaxLang, `s-${idx}`)}
+                        </span>
+                      ),
+                    )
+                  : isCsvSource
+                    ? renderRainbowCsvLine(line.text, isTsvSource ? '\t' : ',', `csv-${line.line_number}`)
+                    : (() => {
+                        const showGuides =
+                          syntaxLang !== null &&
+                          syntaxLang !== 'markdown' &&
+                          syntaxLang !== 'diff' &&
+                          syntaxLang !== 'ignore';
+                        const guided = showGuides
+                          ? renderIndentGuidesPrefix(line.text, `l-${line.line_number}`)
+                          : null;
+                        const bracketCtx: BracketRenderContext | undefined =
+                          syntaxLang && BRACKET_LANGS.has(syntaxLang)
+                            ? {
+                                lineNumber: line.line_number,
+                                baseOffset: 0,
+                                matched: matchedBrackets,
+                                onHover: setHoveredBracket,
+                              }
+                            : undefined;
+                        if (guided) {
+                          return (
+                            <>
+                              {guided.leadNode}
+                              {renderWithWordOccurrences(
+                                guided.rest,
+                                selectedWord,
+                                syntaxLang,
+                                `l-${line.line_number}`,
+                                bracketCtx
+                                  ? { ...bracketCtx, baseOffset: guided.leadLen }
+                                  : undefined,
+                              )}
+                            </>
+                          );
+                        }
+                        return renderWithWordOccurrences(
+                          line.text,
+                          selectedWord,
+                          syntaxLang,
+                          `l-${line.line_number}`,
+                          bracketCtx,
+                        );
+                      })()}
+                {line.truncated && (
+                  <button
+                    type="button"
+                    data-testid={`line-truncated-ellipsis-${line.line_number}`}
+                    title={t('text_viewer.line_truncated', {
+                      bytes: new Intl.NumberFormat(i18n.language).format(line.total_line_bytes),
+                      col: 1,
+                    })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onInspectLine(line);
+                    }}
+                    className="ms-1 inline-block cursor-pointer rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 font-mono text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-border)] hover:text-[var(--ov-fg)]"
+                  >
+                    … {t('text_viewer.line_truncated_badge')}
+                  </button>
+                )}
+                {row.collapsed && row.hiddenStackLines > 0 && (
+                  <button
+                    type="button"
+                    data-testid={`stack-folded-badge-${line.line_number}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleStackHead(line.line_number, true);
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      onToggleStackHead(line.line_number, true);
+                    }}
+                    className="ms-2 inline-block cursor-pointer rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] px-1.5 py-0 font-mono text-[10px] text-[var(--ov-muted)] hover:bg-[var(--ov-accent-soft)] hover:text-[var(--ov-fg)]"
+                  >
+                    {t('text_viewer.stack_folded_count', { count: row.hiddenStackLines })}
+                  </button>
+                )}
+              </span>
+            </div>
+
+            {expandedCtx && (
+              <div
+                data-testid={`context-drawer-${line.line_number}`}
+                className="border-y border-[var(--ov-border)] bg-[var(--ov-surface)] py-1 text-xs"
+              >
+                {expandedCtx.lines.map((ctxLine) => (
+                  <div
+                    key={ctxLine.line_number}
+                    className={`flex items-stretch ${
+                      ctxLine.line_number === line.line_number
+                        ? 'bg-[var(--ov-accent-soft)] font-medium'
+                        : ''
+                    }`}
+                  >
+                    <span className="ov-num inline-block w-20 shrink-0 select-none border-e border-[var(--ov-border-subtle)] pe-2 text-end text-[11px] text-[var(--ov-muted)]">
+                      {ctxLine.line_number + 1}
+                    </span>
+                    <span className="whitespace-pre pe-4 ps-3">{ctxLine.text}</span>
+                  </div>
+                ))}
+                {expandedCtx.radius < 20 && (
+                  <div className="flex justify-end gap-2 px-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onToggleContext(line.line_number, 20)}
+                      className="ov-btn-ghost text-[11px]"
+                    >
+                      {t('text_viewer.expand_more_context')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}

@@ -1,0 +1,352 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
+import type { PdfSurfaceHighlightRect } from './PdfPageSurface';
+import { transformRectForRotation, type PdfRotation } from './pdfGeometry';
+import { engineClient } from '../../services/engineClient';
+import type { PdfSearchMatch } from '../../types/pdf';
+
+export interface PdfSearchProgressPayload {
+  doc_id: number;
+  request_id: number;
+  scanned_pages: number;
+  total_pages: number;
+  matches: PdfSearchMatch[];
+  truncated: boolean;
+}
+
+export interface UsePdfSearchParams {
+  docId: number;
+  isDocReady: boolean;
+  initialSearchOpen: boolean;
+  initialSearchQuery: string;
+  rotationRef: MutableRefObject<PdfRotation>;
+  nextReqId: () => number;
+  navigateWithHistory: (
+    targetPage: number,
+    targetNormY?: number | null,
+    flashLanding?: boolean,
+    targetNormX?: number | null,
+    alreadyRotated?: boolean,
+  ) => void;
+}
+
+export function usePdfSearch({
+  docId,
+  isDocReady,
+  initialSearchOpen,
+  initialSearchQuery,
+  rotationRef,
+  nextReqId,
+  navigateWithHistory,
+}: UsePdfSearchParams) {
+  const [searchOpen, setSearchOpen] = useState<boolean>(initialSearchOpen);
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery);
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState<boolean>(false);
+  const [searchWholeWord, setSearchWholeWord] = useState<boolean>(false);
+  const [searching, setSearching] = useState<boolean>(false);
+  const [searchProgress, setSearchProgress] = useState<{ scanned: number; total: number } | null>(
+    null,
+  );
+  const [highlightsMuted, setHighlightsMuted] = useState<boolean>(false);
+  const [searchMatches, setSearchMatches] = useState<PdfSearchMatch[]>([]);
+  const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
+  const [searchScannedNoText, setSearchScannedNoText] = useState<boolean>(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const activeSearchIdRef = useRef<number>(0);
+  const searchDebounceRef = useRef<number | null>(null);
+  const lastExecutedSearchRef = useRef<{
+    query: string;
+    caseSensitive: boolean;
+    wholeWord: boolean;
+  } | null>(null);
+  const restoredSearchTriggeredRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current !== null) {
+        window.clearTimeout(searchDebounceRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setSearchProgress(null);
+    setHighlightsMuted(false);
+    lastExecutedSearchRef.current = null;
+    restoredSearchTriggeredRef.current = false;
+  }, [docId]);
+
+  const handleSearchProgressEvent = useCallback(
+    (evt: PdfSearchProgressPayload) => {
+      if (evt.doc_id !== docId || evt.request_id !== activeSearchIdRef.current) return;
+      setSearchProgress({ scanned: evt.scanned_pages, total: evt.total_pages });
+      if (Array.isArray(evt.matches) && evt.matches.length > 0) {
+        setSearchMatches((prev) => [...prev, ...evt.matches]);
+      }
+      if (evt.truncated) {
+        setSearchTruncated(true);
+      }
+    },
+    [docId],
+  );
+
+  const focusSearchMatch = useCallback(
+    (matches: PdfSearchMatch[], idx: number) => {
+      const target = matches[idx];
+      if (!target) return;
+      setHighlightsMuted(false);
+      setActiveMatchIdx(idx);
+      const firstRect = target.rects[0];
+      const transformed = firstRect
+        ? transformRectForRotation(firstRect, rotationRef.current)
+        : null;
+      navigateWithHistory(target.page_index, transformed?.y, false, transformed?.x, true);
+    },
+    [rotationRef, navigateWithHistory],
+  );
+
+  const closeSearchAndReset = useCallback(() => {
+    const prevId = activeSearchIdRef.current;
+    activeSearchIdRef.current = nextReqId();
+    if (prevId > 0) {
+      void engineClient.requestCancel(prevId);
+    }
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchMatches([]);
+    setSearchTruncated(false);
+    setSearchScannedNoText(false);
+    setSearchProgress(null);
+    setHighlightsMuted(false);
+    setSearching(false);
+    setActiveMatchIdx(0);
+    lastExecutedSearchRef.current = null;
+  }, [nextReqId]);
+
+  const executeDetailedSearch = useCallback(
+    async (q: string, caseSensitive: boolean, wholeWord: boolean, autoJump = true) => {
+      if (activeSearchIdRef.current > 0) {
+        await engineClient.requestCancel(activeSearchIdRef.current);
+      }
+      const nextId = nextReqId();
+      activeSearchIdRef.current = nextId;
+      const trimmed = q.trim();
+      setSearchMatches([]);
+      setSearchTruncated(false);
+      setSearchScannedNoText(false);
+      setSearchProgress(null);
+      setHighlightsMuted(false);
+      setActiveMatchIdx(0);
+      if (!trimmed) {
+        lastExecutedSearchRef.current = null;
+        setSearching(false);
+        return;
+      }
+      setSearching(true);
+      try {
+        const res = await engineClient.pdfSearchDetailed(
+          docId,
+          trimmed,
+          caseSensitive,
+          wholeWord,
+          nextId,
+        );
+        if (activeSearchIdRef.current !== nextId) return;
+        lastExecutedSearchRef.current = { query: trimmed, caseSensitive, wholeWord };
+        setSearchMatches(res.matches);
+        setSearchTruncated(res.truncated);
+        setSearchScannedNoText(Boolean(res.scanned_no_text));
+        setActiveMatchIdx(0);
+        if (autoJump && res.matches.length > 0) {
+          focusSearchMatch(res.matches, 0);
+        }
+      } catch {
+        // Cancelled or failed search ignored cleanly
+      } finally {
+        if (activeSearchIdRef.current === nextId) {
+          setSearching(false);
+          setSearchProgress(null);
+        }
+      }
+    },
+    [docId, nextReqId, focusSearchMatch],
+  );
+
+  // Re-run persisted search query once when restoring a tab with an active query
+  useEffect(() => {
+    if (!isDocReady || restoredSearchTriggeredRef.current) return;
+    restoredSearchTriggeredRef.current = true;
+    if (searchOpen && searchQuery.trim()) {
+      void executeDetailedSearch(searchQuery, searchCaseSensitive, searchWholeWord, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDocReady]);
+
+  const scheduleSearch = useCallback(
+    (q: string, caseSensitive: boolean, wholeWord: boolean, immediate = false) => {
+      if (searchDebounceRef.current !== null) {
+        window.clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+      if (immediate || !q.trim()) {
+        void executeDetailedSearch(q, caseSensitive, wholeWord);
+        return;
+      }
+      searchDebounceRef.current = window.setTimeout(() => {
+        searchDebounceRef.current = null;
+        void executeDetailedSearch(q, caseSensitive, wholeWord);
+      }, 180);
+    },
+    [executeDetailedSearch],
+  );
+
+  const stopSearch = useCallback(() => {
+    const prevId = activeSearchIdRef.current;
+    activeSearchIdRef.current = nextReqId();
+    if (prevId > 0) {
+      void engineClient.requestCancel(prevId);
+    }
+    setSearching(false);
+    setSearchProgress(null);
+  }, [nextReqId]);
+
+  const stepSearchHit = useCallback(
+    (delta: number) => {
+      if (searchMatches.length === 0) return;
+      const nextIdx = (activeMatchIdx + delta + searchMatches.length) % searchMatches.length;
+      focusSearchMatch(searchMatches, nextIdx);
+    },
+    [searchMatches, activeMatchIdx, focusSearchMatch],
+  );
+
+  const handleSearchEnter = useCallback(
+    (shiftKey = false) => {
+      const trimmed = searchQuery.trim();
+      if (!trimmed) return;
+      const last = lastExecutedSearchRef.current;
+      const matchesUpToDate =
+        last !== null &&
+        last.query === trimmed &&
+        last.caseSensitive === searchCaseSensitive &&
+        last.wholeWord === searchWholeWord;
+      if (matchesUpToDate && searchMatches.length > 0) {
+        stepSearchHit(shiftKey ? -1 : 1);
+      } else {
+        scheduleSearch(searchQuery, searchCaseSensitive, searchWholeWord, true);
+      }
+    },
+    [
+      searchQuery,
+      searchCaseSensitive,
+      searchWholeWord,
+      searchMatches.length,
+      stepSearchHit,
+      scheduleSearch,
+    ],
+  );
+
+  const handleQueryChange = useCallback(
+    (q: string) => {
+      setSearchQuery(q);
+      scheduleSearch(q, searchCaseSensitive, searchWholeWord);
+    },
+    [scheduleSearch, searchCaseSensitive, searchWholeWord],
+  );
+
+  const toggleCaseSensitive = useCallback(() => {
+    const next = !searchCaseSensitive;
+    setSearchCaseSensitive(next);
+    if (searchQuery.trim()) {
+      scheduleSearch(searchQuery, next, searchWholeWord, true);
+    }
+  }, [searchCaseSensitive, searchQuery, searchWholeWord, scheduleSearch]);
+
+  const toggleWholeWord = useCallback(() => {
+    const next = !searchWholeWord;
+    setSearchWholeWord(next);
+    if (searchQuery.trim()) {
+      scheduleSearch(searchQuery, searchCaseSensitive, next, true);
+    }
+  }, [searchWholeWord, searchQuery, searchCaseSensitive, scheduleSearch]);
+
+  const openSearchAndFocus = useCallback(() => {
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  }, []);
+
+  const toggleSearch = useCallback(() => {
+    if (searchOpen) {
+      closeSearchAndReset();
+    } else {
+      openSearchAndFocus();
+    }
+  }, [searchOpen, closeSearchAndReset, openSearchAndFocus]);
+
+  const searchFromSelection = useCallback(
+    (cleanText: string) => {
+      setSearchOpen(true);
+      setSearchQuery(cleanText);
+      scheduleSearch(cleanText, searchCaseSensitive, searchWholeWord, true);
+      window.setTimeout(() => searchInputRef.current?.focus(), 0);
+    },
+    [scheduleSearch, searchCaseSensitive, searchWholeWord],
+  );
+
+  const toggleMuteHighlights = useCallback(() => {
+    setHighlightsMuted((m) => !m);
+  }, []);
+
+  const highlightsByPage = useMemo(() => {
+    const map = new Map<number, PdfSurfaceHighlightRect[]>();
+    for (let i = 0; i < searchMatches.length; i += 1) {
+      const m = searchMatches[i];
+      const active = i === activeMatchIdx;
+      let list = map.get(m.page_index);
+      if (!list) {
+        list = [];
+        map.set(m.page_index, list);
+      }
+      for (const rect of m.rects) {
+        list.push({ rect, active });
+      }
+    }
+    return map;
+  }, [searchMatches, activeMatchIdx]);
+
+  return {
+    searchInputRef,
+    searchOpen,
+    searchQuery,
+    searchCaseSensitive,
+    searchWholeWord,
+    searching,
+    searchProgress,
+    highlightsMuted,
+    searchMatches,
+    searchTruncated,
+    searchScannedNoText,
+    activeMatchIdx,
+    highlightsByPage,
+    focusSearchMatch,
+    closeSearchAndReset,
+    stopSearch,
+    stepSearchHit,
+    handleSearchEnter,
+    handleQueryChange,
+    toggleCaseSensitive,
+    toggleWholeWord,
+    openSearchAndFocus,
+    toggleSearch,
+    searchFromSelection,
+    toggleMuteHighlights,
+    handleSearchProgressEvent,
+  };
+}

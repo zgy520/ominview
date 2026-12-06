@@ -1,37 +1,22 @@
-use crate::analysis::{
-    binary_search_timestamp, compute_minimap_large, compute_minimap_small,
-    compute_time_histogram_large_with_options, compute_time_histogram_small_with_options,
-    sanitize_log_text, ExcerptBookmarkMeta, TextExcerptFormat, TextExcerptOptions,
-    TextExcerptSource, TextExportExcerptResponse, TextMinimapResponse, TextTimeHistogramResponse,
-    TextTimestampJumpResponse, TimeHistogramOptions,
-};
 use crate::encoding::{
     canonical_selected_name, detect_encoding, normalize_encoding_name, SUPPORTED_ENCODINGS,
 };
-use crate::filter::{
-    scan_filter_large_chunked, scan_filter_large_with_state, scan_filter_small, CompiledFilter,
-    FilterScanBudget, FilterScanRequest, LogLevelCounts, StackFollowState, TextFilterQuery,
-    TextFilterSummary, TextFilteredViewportResponse, BG_STAGE_BATCH_BYTES, FIRST_STAGE_MAX_BYTES,
-    FIRST_STAGE_TARGET_MATCHES, MAX_FILTER_MATCHES,
-};
-use crate::index::{
-    is_utf16_encoding, LargeTextStorage, SmallTextStorage, TextLineSlice, SMALL_FILE_THRESHOLD,
-};
-use crate::json_tree::{
-    inspect_json_children_large, inspect_json_children_small, read_json_node_large,
-    read_json_node_small, TextJsonChildrenResponse, TextJsonNodeSliceResponse,
-};
+use crate::index::{LargeTextStorage, SmallTextStorage, TextLineSlice, SMALL_FILE_THRESHOLD};
+use crate::insights_port::{TextInsightsPort, TextSessionBridge};
 use crate::markdown::render_markdown_safe;
+use crate::matcher::{FilterCombineMode, SearchMatcher};
 use crate::search::{
     find_next_large_indexed, find_next_small, search_large_handle, search_small_buffer,
     SearchParams,
 };
 use omniview_core::{
-    AppError, CancelToken, ErrorCode, EventSink, LiveResourceStat, ResourceHandle,
+    AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
+    DocumentCapabilities, DocumentMetadata, DocumentSession, EngineEvent, ErrorCode, EventSink,
+    InvokeContext, LiveResourceStat, OutlineNode, ResourceHandle, TextChunk, VfsAccessor,
+    WorkPriority, WorkScheduler,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{Read, SeekFrom};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,44 +75,31 @@ struct MarkdownPreview {
     has_more: bool,
 }
 
-struct ActiveFilterState {
-    generation: u64,
-    query: TextFilterQuery,
-    compiled: CompiledFilter,
-    matched_lines: Vec<u64>,
-    matched_offsets: Vec<u64>,
-    scanned_lines: u64,
-    level_counts: LogLevelCounts,
-    truncated: bool,
-    attached_stack_lines: u64,
-    tail_stack_state: StackFollowState,
-    pre_last_stack_state: StackFollowState,
-    last_line_attached_stack: bool,
-    scanning: bool,
-    cancel: CancelToken,
-}
-
-pub struct ProgressiveFilterJob {
-    generation: u64,
-    compiled: CompiledFilter,
-    encoding: String,
-    next_byte: u64,
-    next_line: u64,
-    stack_state: StackFollowState,
-}
-
 pub struct TextViewerSession {
     handle: Arc<dyn ResourceHandle>,
+    mime_or_ext: String,
     storage: RwLock<TextStorage>,
     detected_encoding: String,
     is_markdown: bool,
     is_csv: bool,
     last_stat: Mutex<Option<LiveResourceStat>>,
-    active_filter: Mutex<Option<ActiveFilterState>>,
-    filter_generation: AtomicU64,
+    vfs: Option<Arc<dyn VfsAccessor>>,
+    insights: Option<Arc<dyn TextInsightsPort>>,
+    scheduler: Option<Arc<WorkScheduler>>,
 }
 
 impl TextViewerSession {
+    pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn VfsAccessor>) {
+        self.vfs = Some(vfs);
+    }
+
+    pub fn set_insights(&mut self, insights: Arc<dyn TextInsightsPort>) {
+        self.insights = Some(insights);
+    }
+
+    pub(crate) fn set_scheduler(&mut self, scheduler: Arc<WorkScheduler>) {
+        self.scheduler = Some(scheduler);
+    }
     pub fn open(handle: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
         let ext_lower = mime_or_ext.to_ascii_lowercase();
         let is_markdown = matches!(ext_lower.as_str(), "md" | "markdown");
@@ -168,13 +140,15 @@ impl TextViewerSession {
             let small = SmallTextStorage::from_bytes(all_bytes, detected_encoding.clone());
             return Ok(Self {
                 handle,
+                mime_or_ext: ext_lower,
                 storage: RwLock::new(TextStorage::Small(small)),
                 detected_encoding,
                 is_markdown,
                 is_csv,
                 last_stat: Mutex::new(Some(initial_stat)),
-                active_filter: Mutex::new(None),
-                filter_generation: AtomicU64::new(0),
+                vfs: None,
+                insights: None,
+                scheduler: None,
             });
         }
 
@@ -188,13 +162,15 @@ impl TextViewerSession {
             LargeTextStorage::open(Arc::clone(&handle), file_size, detected_encoding.clone())?;
         Ok(Self {
             handle,
+            mime_or_ext: ext_lower,
             storage: RwLock::new(TextStorage::Large(large)),
             detected_encoding,
             is_markdown,
             is_csv,
             last_stat: Mutex::new(Some(initial_stat)),
-            active_filter: Mutex::new(None),
-            filter_generation: AtomicU64::new(0),
+            vfs: None,
+            insights: None,
+            scheduler: None,
         })
     }
 
@@ -296,12 +272,8 @@ impl TextViewerSession {
             }
         }
 
-        let existing_query = {
-            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().map(|f| f.query.clone())
-        };
-        if let Some(q) = existing_query {
-            let _ = self.apply_filter(q, &CancelToken::new())?;
+        if let Some(ext) = &self.insights {
+            ext.on_encoding_changed(self)?;
         }
 
         Ok(self.info())
@@ -463,7 +435,7 @@ impl TextViewerSession {
             &[],
             exclude,
             &[],
-            crate::filter::FilterCombineMode::All,
+            FilterCombineMode::All,
             case_sensitive,
             use_regex,
         )
@@ -474,11 +446,11 @@ impl TextViewerSession {
         include_terms: &[String],
         exclude: &str,
         exclude_terms: &[String],
-        include_mode: crate::filter::FilterCombineMode,
+        include_mode: FilterCombineMode,
         case_sensitive: bool,
         use_regex: bool,
     ) -> Result<(), AppError> {
-        let _ = CompiledFilter::compile_search_multi(
+        let _ = SearchMatcher::compile_search_multi(
             query,
             include_terms,
             exclude,
@@ -507,7 +479,7 @@ impl TextViewerSession {
             &[],
             exclude,
             &[],
-            crate::filter::FilterCombineMode::All,
+            FilterCombineMode::All,
             case_sensitive,
             use_regex,
             doc_id,
@@ -524,7 +496,7 @@ impl TextViewerSession {
         include_terms: &[String],
         exclude: &str,
         exclude_terms: &[String],
-        include_mode: crate::filter::FilterCombineMode,
+        include_mode: FilterCombineMode,
         case_sensitive: bool,
         use_regex: bool,
         doc_id: u64,
@@ -566,472 +538,6 @@ impl TextViewerSession {
                 search_large_handle(large.handle().as_ref(), &params, cancel, sink)
             }
         }
-    }
-
-    pub fn apply_filter(
-        &self,
-        query: TextFilterQuery,
-        cancel: &CancelToken,
-    ) -> Result<TextFilterSummary, AppError> {
-        let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        {
-            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(prev) = guard.as_ref() {
-                prev.cancel.cancel();
-            }
-            if query.is_empty() {
-                *guard = None;
-                drop(guard);
-                let info = self.info();
-                return Ok(TextFilterSummary {
-                    active: false,
-                    matched_lines: info.total_lines,
-                    scanned_lines: info.total_lines,
-                    level_counts: LogLevelCounts::default(),
-                    truncated: false,
-                    attached_stack_lines: 0,
-                    scanning: false,
-                });
-            }
-        }
-
-        let compiled = CompiledFilter::compile(&query)?;
-        let scan_out = {
-            let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-            match &*storage {
-                TextStorage::Small(small) => {
-                    scan_filter_small(small.raw_bytes(), small.encoding(), &compiled, cancel)
-                }
-                TextStorage::Large(large) => {
-                    let (_, _, encoding) = large.snapshot_stats();
-                    scan_filter_large_with_state(
-                        large.handle().as_ref(),
-                        &encoding,
-                        &compiled,
-                        0,
-                        0,
-                        StackFollowState::default(),
-                        cancel,
-                    )?
-                }
-            }
-        };
-
-        if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
-            let info = self.info();
-            return Ok(TextFilterSummary {
-                active: false,
-                matched_lines: info.total_lines,
-                scanned_lines: scan_out.scanned_lines,
-                level_counts: scan_out.level_counts,
-                truncated: scan_out.truncated,
-                attached_stack_lines: 0,
-                scanning: false,
-            });
-        }
-
-        let summary = TextFilterSummary {
-            active: true,
-            matched_lines: scan_out.matched_lines.len() as u64,
-            scanned_lines: scan_out.scanned_lines,
-            level_counts: scan_out.level_counts.clone(),
-            truncated: scan_out.truncated,
-            attached_stack_lines: scan_out.attached_stack_lines,
-            scanning: false,
-        };
-
-        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        *guard = Some(ActiveFilterState {
-            generation: gen,
-            query,
-            compiled,
-            matched_lines: scan_out.matched_lines,
-            matched_offsets: scan_out.matched_offsets,
-            scanned_lines: scan_out.scanned_lines,
-            level_counts: scan_out.level_counts,
-            truncated: scan_out.truncated,
-            attached_stack_lines: scan_out.attached_stack_lines,
-            tail_stack_state: scan_out.end_stack_state,
-            pre_last_stack_state: scan_out.pre_last_stack_state,
-            last_line_attached_stack: scan_out.last_line_attached_stack,
-            scanning: false,
-            cancel: cancel.clone(),
-        });
-
-        Ok(summary)
-    }
-
-    pub fn start_filter_progressive(
-        &self,
-        query: TextFilterQuery,
-        cancel: &CancelToken,
-    ) -> Result<(TextFilterSummary, Option<ProgressiveFilterJob>), AppError> {
-        let gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        {
-            let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(prev) = guard.as_ref() {
-                prev.cancel.cancel();
-            }
-            if query.is_empty() {
-                *guard = None;
-                drop(guard);
-                let info = self.info();
-                return Ok((
-                    TextFilterSummary {
-                        active: false,
-                        matched_lines: info.total_lines,
-                        scanned_lines: info.total_lines,
-                        level_counts: LogLevelCounts::default(),
-                        truncated: false,
-                        attached_stack_lines: 0,
-                        scanning: false,
-                    },
-                    None,
-                ));
-            }
-        }
-
-        let compiled = CompiledFilter::compile(&query)?;
-        let large_encoding_opt = {
-            let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-            match &*storage {
-                TextStorage::Small(small) => {
-                    let scan_out =
-                        scan_filter_small(small.raw_bytes(), small.encoding(), &compiled, cancel);
-                    if cancel.is_cancelled()
-                        || self.filter_generation.load(Ordering::Acquire) != gen
-                    {
-                        let info = self.info();
-                        return Ok((
-                            TextFilterSummary {
-                                active: false,
-                                matched_lines: info.total_lines,
-                                scanned_lines: scan_out.scanned_lines,
-                                level_counts: scan_out.level_counts,
-                                truncated: scan_out.truncated,
-                                attached_stack_lines: 0,
-                                scanning: false,
-                            },
-                            None,
-                        ));
-                    }
-                    let summary = TextFilterSummary {
-                        active: true,
-                        matched_lines: scan_out.matched_lines.len() as u64,
-                        scanned_lines: scan_out.scanned_lines,
-                        level_counts: scan_out.level_counts.clone(),
-                        truncated: scan_out.truncated,
-                        attached_stack_lines: scan_out.attached_stack_lines,
-                        scanning: false,
-                    };
-                    let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-                    *guard = Some(ActiveFilterState {
-                        generation: gen,
-                        query,
-                        compiled,
-                        matched_lines: scan_out.matched_lines,
-                        matched_offsets: scan_out.matched_offsets,
-                        scanned_lines: scan_out.scanned_lines,
-                        level_counts: scan_out.level_counts,
-                        truncated: scan_out.truncated,
-                        attached_stack_lines: scan_out.attached_stack_lines,
-                        tail_stack_state: scan_out.end_stack_state,
-                        pre_last_stack_state: scan_out.pre_last_stack_state,
-                        last_line_attached_stack: scan_out.last_line_attached_stack,
-                        scanning: false,
-                        cancel: cancel.clone(),
-                    });
-                    return Ok((summary, None));
-                }
-                TextStorage::Large(large) => Some(large.snapshot_stats().2),
-            }
-        };
-
-        let encoding = large_encoding_opt.unwrap_or_else(|| "UTF-8".to_string());
-        let budget = if is_utf16_encoding(&encoding) {
-            FilterScanBudget::UNBOUNDED
-        } else {
-            FilterScanBudget {
-                max_matches: Some(FIRST_STAGE_TARGET_MATCHES),
-                max_bytes: Some(FIRST_STAGE_MAX_BYTES),
-            }
-        };
-
-        let scan_out = scan_filter_large_chunked(
-            self.handle.as_ref(),
-            &encoding,
-            &compiled,
-            FilterScanRequest {
-                start_byte: 0,
-                start_line_number: 0,
-                initial_stack_state: StackFollowState::default(),
-                budget,
-            },
-            cancel,
-        )?;
-
-        if cancel.is_cancelled() || self.filter_generation.load(Ordering::Acquire) != gen {
-            let info = self.info();
-            return Ok((
-                TextFilterSummary {
-                    active: false,
-                    matched_lines: info.total_lines,
-                    scanned_lines: scan_out.scanned_lines,
-                    level_counts: scan_out.level_counts,
-                    truncated: scan_out.truncated,
-                    attached_stack_lines: 0,
-                    scanning: false,
-                },
-                None,
-            ));
-        }
-
-        let scanning = !scan_out.reached_eof && !scan_out.truncated;
-        let summary = TextFilterSummary {
-            active: true,
-            matched_lines: scan_out.matched_lines.len() as u64,
-            scanned_lines: scan_out.scanned_lines,
-            level_counts: scan_out.level_counts.clone(),
-            truncated: scan_out.truncated,
-            attached_stack_lines: scan_out.attached_stack_lines,
-            scanning,
-        };
-
-        let job = if scanning {
-            Some(ProgressiveFilterJob {
-                generation: gen,
-                compiled: compiled.clone(),
-                encoding,
-                next_byte: scan_out.next_byte_offset,
-                next_line: scan_out.next_line_number,
-                stack_state: scan_out.end_stack_state,
-            })
-        } else {
-            None
-        };
-
-        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        *guard = Some(ActiveFilterState {
-            generation: gen,
-            query,
-            compiled,
-            matched_lines: scan_out.matched_lines,
-            matched_offsets: scan_out.matched_offsets,
-            scanned_lines: scan_out.scanned_lines,
-            level_counts: scan_out.level_counts,
-            truncated: scan_out.truncated,
-            attached_stack_lines: scan_out.attached_stack_lines,
-            tail_stack_state: scan_out.end_stack_state,
-            pre_last_stack_state: scan_out.pre_last_stack_state,
-            last_line_attached_stack: scan_out.last_line_attached_stack,
-            scanning,
-            cancel: cancel.clone(),
-        });
-
-        Ok((summary, job))
-    }
-
-    pub fn run_progressive_filter_job(
-        &self,
-        mut job: ProgressiveFilterJob,
-        cancel: &CancelToken,
-    ) -> Result<(), AppError> {
-        loop {
-            if cancel.is_cancelled()
-                || self.filter_generation.load(Ordering::Acquire) != job.generation
-            {
-                break;
-            }
-
-            let out = match scan_filter_large_chunked(
-                self.handle.as_ref(),
-                &job.encoding,
-                &job.compiled,
-                FilterScanRequest {
-                    start_byte: job.next_byte,
-                    start_line_number: job.next_line,
-                    initial_stack_state: job.stack_state,
-                    budget: FilterScanBudget {
-                        max_matches: None,
-                        max_bytes: Some(BG_STAGE_BATCH_BYTES),
-                    },
-                },
-                cancel,
-            ) {
-                Ok(out) => out,
-                Err(err) => {
-                    let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(state) = guard.as_mut() {
-                        if state.generation == job.generation {
-                            state.scanning = false;
-                        }
-                    }
-                    return Err(err);
-                }
-            };
-
-            if cancel.is_cancelled()
-                || self.filter_generation.load(Ordering::Acquire) != job.generation
-            {
-                break;
-            }
-
-            let mut done = false;
-            {
-                let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(state) = guard.as_mut() else {
-                    break;
-                };
-                if state.generation != job.generation {
-                    break;
-                }
-
-                let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
-                    && out.matched_offsets.len() == out.matched_lines.len();
-                for (i, ln) in out.matched_lines.into_iter().enumerate() {
-                    if state.matched_lines.len() < MAX_FILTER_MATCHES {
-                        state.matched_lines.push(ln);
-                        if track_offsets {
-                            state.matched_offsets.push(out.matched_offsets[i]);
-                        }
-                        if out.matched_is_attached.get(i).copied().unwrap_or(false) {
-                            state.attached_stack_lines += 1;
-                        }
-                    } else {
-                        state.truncated = true;
-                        break;
-                    }
-                }
-                state.scanned_lines += out.scanned_lines;
-                state.level_counts.error += out.level_counts.error;
-                state.level_counts.warn += out.level_counts.warn;
-                state.level_counts.info += out.level_counts.info;
-                state.level_counts.debug += out.level_counts.debug;
-                state.level_counts.other += out.level_counts.other;
-                state.truncated = state.truncated || out.truncated;
-                state.tail_stack_state = out.end_stack_state;
-                state.pre_last_stack_state = out.pre_last_stack_state;
-                state.last_line_attached_stack = out.last_line_attached_stack;
-
-                if out.reached_eof || state.truncated {
-                    state.scanning = false;
-                    done = true;
-                }
-            }
-
-            if done {
-                return Ok(());
-            }
-
-            job.next_byte = out.next_byte_offset;
-            job.next_line = out.next_line_number;
-            job.stack_state = out.end_stack_state;
-        }
-
-        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(state) = guard.as_mut() {
-            if state.generation == job.generation {
-                state.scanning = false;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn filter_status(&self) -> TextFilterSummary {
-        let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(state) = guard.as_ref() {
-            return TextFilterSummary {
-                active: true,
-                matched_lines: state.matched_lines.len() as u64,
-                scanned_lines: state.scanned_lines,
-                level_counts: state.level_counts.clone(),
-                truncated: state.truncated,
-                attached_stack_lines: state.attached_stack_lines,
-                scanning: state.scanning,
-            };
-        }
-        drop(guard);
-        let info = self.info();
-        TextFilterSummary {
-            active: false,
-            matched_lines: info.total_lines,
-            scanned_lines: info.total_lines,
-            level_counts: LogLevelCounts::default(),
-            truncated: false,
-            attached_stack_lines: 0,
-            scanning: false,
-        }
-    }
-
-    pub fn read_filtered_viewport(
-        &self,
-        start_index: u64,
-        line_count: usize,
-        col_start: usize,
-        max_cols: usize,
-    ) -> Result<TextFilteredViewportResponse, AppError> {
-        let clamped_count = line_count.clamp(1, MAX_VIEWPORT_LINES);
-        let (slice_nums, slice_pairs, total_matched) = {
-            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(state) = guard.as_ref() else {
-                drop(guard);
-                let vp = self.read_viewport(start_index, clamped_count, col_start, max_cols)?;
-                return Ok(TextFilteredViewportResponse {
-                    start_index,
-                    total_matched: vp.total_lines,
-                    total_lines: vp.total_lines,
-                    lines: vp.lines,
-                });
-            };
-            let total = state.matched_lines.len();
-            let s = (start_index as usize).min(total);
-            let e = (s.saturating_add(clamped_count)).min(total);
-            let nums = state.matched_lines[s..e].to_vec();
-            let pairs = if state.matched_offsets.len() == state.matched_lines.len() {
-                Some(
-                    nums.iter()
-                        .copied()
-                        .zip(state.matched_offsets[s..e].iter().copied())
-                        .collect::<Vec<_>>(),
-                )
-            } else {
-                None
-            };
-            (nums, pairs, total as u64)
-        };
-
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let (total_lines, lines) = match &*storage {
-            TextStorage::Small(small) => (
-                small.total_lines(),
-                small.read_lines_by_numbers(&slice_nums, col_start, max_cols),
-            ),
-            TextStorage::Large(large) => {
-                if let Some(pairs) = slice_pairs {
-                    let (total, _, _) = large.snapshot_stats();
-                    (
-                        total,
-                        large.read_lines_at_offsets(&pairs, col_start, max_cols)?,
-                    )
-                } else {
-                    let (mut total, complete, _) = large.snapshot_stats();
-                    if !complete && slice_nums.iter().any(|&n| n >= total) {
-                        total = large.complete_background_index(&CancelToken::new())?;
-                    }
-                    (
-                        total,
-                        large.read_lines_by_numbers(&slice_nums, col_start, max_cols)?,
-                    )
-                }
-            }
-        };
-
-        Ok(TextFilteredViewportResponse {
-            start_index,
-            total_matched,
-            total_lines,
-            lines,
-        })
     }
 
     pub fn read_context_lines(
@@ -1092,53 +598,6 @@ impl TextViewerSession {
                 }
                 large.read_full_line(line_number, max_bytes)
             }
-        }
-    }
-
-    pub fn inspect_json_children(
-        &self,
-        start_byte: u64,
-        end_byte: u64,
-        offset: u64,
-        limit: usize,
-    ) -> Result<TextJsonChildrenResponse, AppError> {
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
-            TextStorage::Small(small) => {
-                inspect_json_children_small(small.raw_bytes(), start_byte, end_byte, offset, limit)
-            }
-            TextStorage::Large(large) => inspect_json_children_large(
-                large.handle().as_ref(),
-                large.file_size(),
-                start_byte,
-                end_byte,
-                offset,
-                limit,
-            ),
-        }
-    }
-
-    pub fn read_json_node(
-        &self,
-        start_byte: u64,
-        end_byte: u64,
-        max_bytes: usize,
-    ) -> Result<TextJsonNodeSliceResponse, AppError> {
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
-            TextStorage::Small(small) => Ok(read_json_node_small(
-                small.raw_bytes(),
-                start_byte,
-                end_byte,
-                max_bytes,
-            )),
-            TextStorage::Large(large) => read_json_node_large(
-                large.handle().as_ref(),
-                large.file_size(),
-                start_byte,
-                end_byte,
-                max_bytes,
-            ),
         }
     }
 
@@ -1260,12 +719,8 @@ impl TextViewerSession {
 
             *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
 
-            let active_query = {
-                let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-                guard.as_ref().map(|f| f.query.clone())
-            };
-            if let Some(q) = active_query {
-                let _ = self.apply_filter(q, &CancelToken::new())?;
+            if let Some(ext) = &self.insights {
+                ext.on_tail_reset(self)?;
             }
 
             let info = self.info();
@@ -1310,7 +765,9 @@ impl TextViewerSession {
         };
 
         *self.last_stat.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_stat);
-        self.refresh_filter_after_append(old_total_lines)?;
+        if let Some(ext) = &self.insights {
+            ext.on_tail_appended(self, old_total_lines)?;
+        }
 
         let info = self.info();
         Ok(TextTailPollResponse {
@@ -1323,597 +780,9 @@ impl TextViewerSession {
     }
 
     fn current_filtered_total(&self) -> Option<u64> {
-        let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        guard.as_ref().map(|f| f.matched_lines.len() as u64)
-    }
-
-    fn refresh_filter_after_append(&self, old_total_lines: u64) -> Result<(), AppError> {
-        let filter_snapshot = {
-            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().map(|f| {
-                (
-                    f.compiled.clone(),
-                    if old_total_lines > 0 {
-                        f.pre_last_stack_state
-                    } else {
-                        f.tail_stack_state
-                    },
-                )
-            })
-        };
-        let Some((compiled, initial_stack_state)) = filter_snapshot else {
-            return Ok(());
-        };
-
-        // Re-evaluate from the previously last line (in case a partial line was completed) onwards.
-        let start_line = old_total_lines.saturating_sub(1);
-        let tail_start_byte = {
-            let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-            match &*storage {
-                TextStorage::Small(small) => {
-                    let slices = small.read_lines_by_numbers(&[start_line], 0, 16);
-                    slices.first().map(|s| s.byte_offset).unwrap_or(0)
-                }
-                TextStorage::Large(large) => large.line_start_offset(start_line)?,
-            }
-        };
-
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let tail_out = match &*storage {
-            TextStorage::Small(small) => {
-                // Re-scan only lines from start_line in small buffer
-                let total = small.total_lines();
-                let nums: Vec<u64> = (start_line..total).collect();
-                let slices = small.read_lines_by_numbers(&nums, 0, 1024);
-                let mut matched = Vec::new();
-                let mut matched_offsets = Vec::new();
-                let mut matched_is_attached = Vec::new();
-                let mut counts = LogLevelCounts::default();
-                let mut stack_state = initial_stack_state;
-                let mut pre_last_stack_state = stack_state;
-                let mut last_line_attached_stack = false;
-                let mut attached_stack_lines = 0u64;
-                for slice in slices {
-                    pre_last_stack_state = stack_state;
-                    let (ok, is_attached, counts_for_facet, lvl) =
-                        stack_state.eval_line(&slice.text, &compiled);
-                    if counts_for_facet {
-                        counts.record(lvl);
-                    }
-                    last_line_attached_stack = false;
-                    if ok {
-                        matched.push(slice.line_number);
-                        matched_offsets.push(slice.byte_offset);
-                        matched_is_attached.push(is_attached);
-                        if is_attached {
-                            attached_stack_lines += 1;
-                            last_line_attached_stack = true;
-                        }
-                    }
-                }
-                crate::filter::FilterScanOutput {
-                    matched_lines: matched,
-                    matched_offsets,
-                    matched_is_attached,
-                    scanned_lines: nums.len() as u64,
-                    level_counts: counts,
-                    truncated: false,
-                    attached_stack_lines,
-                    end_stack_state: stack_state,
-                    pre_last_stack_state,
-                    last_line_attached_stack,
-                    next_byte_offset: small.byte_len(),
-                    next_line_number: total,
-                    reached_eof: true,
-                }
-            }
-            TextStorage::Large(large) => {
-                let (_, _, encoding) = large.snapshot_stats();
-                scan_filter_large_with_state(
-                    large.handle().as_ref(),
-                    &encoding,
-                    &compiled,
-                    tail_start_byte,
-                    start_line,
-                    initial_stack_state,
-                    &CancelToken::new(),
-                )?
-            }
-        };
-        drop(storage);
-
-        // Also determine previous boundary line's level if we overlapped by 1 line so level_counts stays exact
-        let mut guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(state) = guard.as_mut() {
-            let mut removed_attached = false;
-            let track_offsets = state.matched_offsets.len() == state.matched_lines.len()
-                && tail_out.matched_offsets.len() == tail_out.matched_lines.len();
-            while state.matched_lines.last().copied() >= Some(start_line) {
-                let popped = state.matched_lines.pop();
-                if state.matched_offsets.len() > state.matched_lines.len() {
-                    let _ = state.matched_offsets.pop();
-                }
-                if popped == Some(start_line) && state.last_line_attached_stack {
-                    removed_attached = true;
-                }
-            }
-            if removed_attached {
-                state.attached_stack_lines = state.attached_stack_lines.saturating_sub(1);
-            }
-            for (i, ln) in tail_out.matched_lines.into_iter().enumerate() {
-                if state.matched_lines.len() < MAX_FILTER_MATCHES {
-                    state.matched_lines.push(ln);
-                    if track_offsets {
-                        state.matched_offsets.push(tail_out.matched_offsets[i]);
-                    }
-                    if tail_out
-                        .matched_is_attached
-                        .get(i)
-                        .copied()
-                        .unwrap_or(false)
-                    {
-                        state.attached_stack_lines += 1;
-                    }
-                } else {
-                    state.truncated = true;
-                    break;
-                }
-            }
-            state.tail_stack_state = tail_out.end_stack_state;
-            state.pre_last_stack_state = tail_out.pre_last_stack_state;
-            state.last_line_attached_stack = tail_out.last_line_attached_stack;
-            // Note: level_counts on tail append accumulates new lines; subtract 1 overlap if start_line was already counted
-            if old_total_lines > 0 && state.scanned_lines >= 1 {
-                let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-                let prev_slice = match &*storage {
-                    TextStorage::Small(small) => small.read_lines_by_numbers(&[start_line], 0, 512),
-                    TextStorage::Large(large) => {
-                        large.read_lines_by_numbers(&[start_line], 0, 512)?
-                    }
-                };
-                if let Some(first_re) = prev_slice.first() {
-                    let (was_counted, lvl) = compiled.matches_non_level_criteria(&first_re.text);
-                    if was_counted {
-                        match lvl {
-                            crate::filter::LogLevel::Error if state.level_counts.error > 0 => {
-                                state.level_counts.error -= 1;
-                            }
-                            crate::filter::LogLevel::Warn if state.level_counts.warn > 0 => {
-                                state.level_counts.warn -= 1;
-                            }
-                            crate::filter::LogLevel::Info if state.level_counts.info > 0 => {
-                                state.level_counts.info -= 1;
-                            }
-                            crate::filter::LogLevel::Debug if state.level_counts.debug > 0 => {
-                                state.level_counts.debug -= 1;
-                            }
-                            crate::filter::LogLevel::Other if state.level_counts.other > 0 => {
-                                state.level_counts.other -= 1;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                state.scanned_lines = state.scanned_lines.saturating_sub(1);
-            }
-            state.level_counts.error += tail_out.level_counts.error;
-            state.level_counts.warn += tail_out.level_counts.warn;
-            state.level_counts.info += tail_out.level_counts.info;
-            state.level_counts.debug += tail_out.level_counts.debug;
-            state.level_counts.other += tail_out.level_counts.other;
-            state.scanned_lines += tail_out.scanned_lines;
-            state.truncated = state.truncated || tail_out.truncated;
-        }
-        Ok(())
-    }
-
-    pub fn jump_to_timestamp(&self, query: &str) -> Result<TextTimestampJumpResponse, AppError> {
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let total_lines = match &*storage {
-            TextStorage::Small(small) => small.total_lines(),
-            TextStorage::Large(large) => {
-                let (total, complete, _) = large.snapshot_stats();
-                if !complete {
-                    large.complete_background_index(&CancelToken::new())?
-                } else {
-                    total
-                }
-            }
-        };
-        binary_search_timestamp(total_lines, query, |line_no| match &*storage {
-            TextStorage::Small(small) => {
-                let slices = small.read_lines_by_numbers(&[line_no], 0, 256);
-                Ok(slices.into_iter().next().map(|s| s.text))
-            }
-            TextStorage::Large(large) => {
-                let slices = large.read_lines_by_numbers(&[line_no], 0, 256)?;
-                Ok(slices.into_iter().next().map(|s| s.text))
-            }
-        })
-    }
-
-    pub fn compute_minimap(
-        &self,
-        bucket_count: usize,
-        cancel: &CancelToken,
-    ) -> Result<TextMinimapResponse, AppError> {
-        let matched_snapshot = {
-            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().map(|f| f.matched_lines.clone())
-        };
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
-            TextStorage::Small(small) => Ok(compute_minimap_small(
-                small.raw_bytes(),
-                small.encoding(),
-                small.total_lines(),
-                bucket_count,
-                matched_snapshot.as_deref(),
-                cancel,
-            )),
-            TextStorage::Large(large) => {
-                let (mut total_lines, complete, encoding) = large.snapshot_stats();
-                if !complete && large.file_size() <= 16 * 1024 * 1024 {
-                    total_lines = large.complete_background_index(&CancelToken::new())?;
-                }
-                compute_minimap_large(
-                    large.handle().as_ref(),
-                    &encoding,
-                    large.file_size(),
-                    total_lines,
-                    bucket_count,
-                    matched_snapshot.as_deref(),
-                    cancel,
-                )
-            }
-        }
-    }
-
-    pub fn compute_time_histogram(
-        &self,
-        bucket_count: usize,
-        cancel: &CancelToken,
-    ) -> Result<TextTimeHistogramResponse, AppError> {
-        self.compute_time_histogram_with_options(bucket_count, None, None, false, cancel)
-    }
-
-    pub fn compute_time_histogram_with_options(
-        &self,
-        bucket_count: usize,
-        start_ts_ms: Option<i64>,
-        end_ts_ms: Option<i64>,
-        use_active_filter: bool,
-        cancel: &CancelToken,
-    ) -> Result<TextTimeHistogramResponse, AppError> {
-        let compiled_filter: Option<CompiledFilter> = if use_active_filter {
-            let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-            guard.as_ref().and_then(|state| {
-                if state.query.has_non_time_criteria() {
-                    Some(state.compiled.clone())
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
-        let opts = TimeHistogramOptions {
-            bucket_count,
-            zoom_start_ms: start_ts_ms,
-            zoom_end_ms: end_ts_ms,
-            filter: compiled_filter.as_ref(),
-        };
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
-            TextStorage::Small(small) => Ok(compute_time_histogram_small_with_options(
-                small.raw_bytes(),
-                small.encoding(),
-                small.total_lines(),
-                &opts,
-                cancel,
-            )),
-            TextStorage::Large(large) => {
-                let (total_lines, _, encoding) = large.snapshot_stats();
-                compute_time_histogram_large_with_options(
-                    large.handle().as_ref(),
-                    &encoding,
-                    large.file_size(),
-                    total_lines,
-                    &opts,
-                    cancel,
-                )
-            }
-        }
-    }
-
-    pub fn build_excerpt(
-        &self,
-        source: TextExcerptSource,
-        bookmark_lines: &[u64],
-        sanitize: bool,
-        max_lines: usize,
-    ) -> Result<TextExportExcerptResponse, AppError> {
-        self.build_excerpt_with_options(
-            source,
-            bookmark_lines,
-            sanitize,
-            max_lines,
-            &TextExcerptOptions::default(),
-        )
-    }
-
-    pub fn build_excerpt_with_options(
-        &self,
-        source: TextExcerptSource,
-        bookmark_lines: &[u64],
-        sanitize: bool,
-        max_lines: usize,
-        opts: &TextExcerptOptions,
-    ) -> Result<TextExportExcerptResponse, AppError> {
-        let cap = max_lines.clamp(1, 50_000);
-        let ensure_total_lines = |max_needed: Option<u64>| -> Result<u64, AppError> {
-            let guard = self.storage.read().unwrap_or_else(|p| p.into_inner());
-            match &*guard {
-                TextStorage::Small(s) => Ok(s.total_lines()),
-                TextStorage::Large(l) => {
-                    let (t, complete, _) = l.snapshot_stats();
-                    if !complete && max_needed.is_none_or(|m| m >= t) {
-                        l.complete_background_index(&CancelToken::new())
-                    } else {
-                        Ok(t)
-                    }
-                }
-            }
-        };
-
-        let mut sorted_bookmarks = bookmark_lines.to_vec();
-        sorted_bookmarks.sort_unstable();
-        sorted_bookmarks.dedup();
-
-        let (target_lines, truncated) = match source {
-            TextExcerptSource::Bookmarks => {
-                if sorted_bookmarks.is_empty() {
-                    (Vec::new(), false)
-                } else if opts.context_radius == 0 {
-                    let trunc = sorted_bookmarks.len() > cap;
-                    sorted_bookmarks.truncate(cap);
-                    (sorted_bookmarks.clone(), trunc)
-                } else {
-                    let max_bm = *sorted_bookmarks.last().unwrap_or(&0);
-                    let r = opts.context_radius as u64;
-                    let total = ensure_total_lines(Some(max_bm.saturating_add(r)))?;
-                    if total == 0 {
-                        (Vec::new(), false)
-                    } else {
-                        let max_line = total - 1;
-                        let mut intervals: Vec<(u64, u64)> = Vec::new();
-                        for &ln in &sorted_bookmarks {
-                            let lo = ln.saturating_sub(r).min(max_line);
-                            let hi = ln.saturating_add(r).min(max_line);
-                            if let Some(last) = intervals.last_mut() {
-                                if lo <= last.1.saturating_add(1) {
-                                    last.1 = last.1.max(hi);
-                                    continue;
-                                }
-                            }
-                            intervals.push((lo, hi));
-                        }
-                        let mut out = Vec::new();
-                        let mut trunc = false;
-                        for (lo, hi) in intervals {
-                            for ln in lo..=hi {
-                                if out.len() >= cap {
-                                    trunc = true;
-                                    break;
-                                }
-                                out.push(ln);
-                            }
-                            if trunc {
-                                break;
-                            }
-                        }
-                        (out, trunc)
-                    }
-                }
-            }
-            TextExcerptSource::BookmarkSpan => {
-                if sorted_bookmarks.is_empty() {
-                    (Vec::new(), false)
-                } else {
-                    let first = sorted_bookmarks[0];
-                    let last = *sorted_bookmarks.last().unwrap_or(&first);
-                    let total = ensure_total_lines(Some(last))?;
-                    if total == 0 {
-                        (Vec::new(), false)
-                    } else {
-                        let end = last.min(total - 1);
-                        let start = first.min(end);
-                        let span_len = end - start + 1;
-                        let take = (span_len as usize).min(cap) as u64;
-                        ((start..start + take).collect(), span_len > cap as u64)
-                    }
-                }
-            }
-            TextExcerptSource::Filtered => {
-                let guard = self.active_filter.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(state) = guard.as_ref() {
-                    let trunc = state.matched_lines.len() > cap;
-                    (
-                        state.matched_lines.iter().copied().take(cap).collect(),
-                        trunc,
-                    )
-                } else {
-                    drop(guard);
-                    let total = ensure_total_lines(None)?;
-                    let take = total.min(cap as u64);
-                    ((0..take).collect(), total > cap as u64)
-                }
-            }
-        };
-
-        if target_lines.is_empty() {
-            return Ok(TextExportExcerptResponse {
-                content: String::new(),
-                line_count: 0,
-                redacted_count: 0,
-                truncated: false,
-            });
-        }
-
-        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        let slices = match &*storage {
-            TextStorage::Small(small) => small.read_lines_by_numbers(&target_lines, 0, 16_384),
-            TextStorage::Large(large) => {
-                let (total, complete, _) = large.snapshot_stats();
-                if !complete && target_lines.iter().any(|&n| n >= total) {
-                    let _ = large.complete_background_index(&CancelToken::new())?;
-                }
-                large.read_lines_by_numbers(&target_lines, 0, 16_384)?
-            }
-        };
-        drop(storage);
-
-        let line_count = slices.len();
-        let bookmark_set: std::collections::HashSet<u64> = sorted_bookmarks
-            .iter()
-            .copied()
-            .chain(opts.bookmark_meta.iter().map(|m| m.line_number))
-            .collect();
-        let width = slices
-            .last()
-            .map(|s| (s.line_number + 1).to_string().len())
-            .unwrap_or(1);
-
-        let insert_gap_markers = matches!(source, TextExcerptSource::Bookmarks)
-            && (opts.context_radius > 0
-                || opts.include_line_numbers
-                || matches!(opts.format, TextExcerptFormat::Markdown));
-
-        let mut body_lines = Vec::with_capacity(slices.len() + 8);
-        let mut prev_ln: Option<u64> = None;
-        for slice in &slices {
-            if insert_gap_markers {
-                if let Some(prev) = prev_ln {
-                    if slice.line_number > prev + 1 {
-                        let gap = slice.line_number - prev - 1;
-                        body_lines.push(format!("--- ... omitted {gap} lines ... ---"));
-                    }
-                }
-            }
-            if opts.include_line_numbers {
-                let star = if bookmark_set.contains(&slice.line_number) {
-                    '★'
-                } else {
-                    ' '
-                };
-                body_lines.push(format!(
-                    "L{:>width$} {star} | {}",
-                    slice.line_number + 1,
-                    slice.text
-                ));
-            } else {
-                body_lines.push(slice.text.clone());
-            }
-            prev_ln = Some(slice.line_number);
-        }
-
-        let joined = body_lines.join("\n");
-        let (sanitized_body, mut redacted_count) = if sanitize {
-            sanitize_log_text(&joined)
-        } else {
-            (joined, 0)
-        };
-
-        let final_content = match opts.format {
-            TextExcerptFormat::Plain => sanitized_body,
-            TextExcerptFormat::Markdown => {
-                let title_str = opts
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("OmniView Log");
-                let mut md = String::new();
-                md.push_str(&format!("# Log Excerpt: {title_str}\n\n"));
-                let trunc_note = if truncated { " (truncated)" } else { "" };
-                md.push_str(&format!("- Exported lines: {line_count}{trunc_note}\n"));
-
-                let mut metas: Vec<ExcerptBookmarkMeta> = if !opts.bookmark_meta.is_empty() {
-                    opts.bookmark_meta.clone()
-                } else {
-                    sorted_bookmarks
-                        .iter()
-                        .map(|&ln| ExcerptBookmarkMeta {
-                            line_number: ln,
-                            note: None,
-                            delta_label: None,
-                        })
-                        .collect()
-                };
-                metas.sort_by_key(|m| m.line_number);
-
-                if !metas.is_empty() {
-                    let preview_map: std::collections::HashMap<u64, &str> = slices
-                        .iter()
-                        .map(|s| (s.line_number, s.text.as_str()))
-                        .collect();
-                    md.push_str("\n## Bookmarks Timeline\n");
-                    md.push_str("| Line | Delta | Note | Preview |\n");
-                    md.push_str("| :--- | :--- | :--- | :--- |\n");
-                    for meta in metas {
-                        let delta = meta
-                            .delta_label
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("-");
-                        let note = meta
-                            .note
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("-");
-                        let raw_prev: String = preview_map
-                            .get(&meta.line_number)
-                            .copied()
-                            .unwrap_or("")
-                            .chars()
-                            .take(96)
-                            .collect();
-                        let clean_prev = if sanitize && !raw_prev.is_empty() {
-                            let (clean, r_cnt) = sanitize_log_text(&raw_prev);
-                            redacted_count += r_cnt;
-                            clean
-                        } else {
-                            raw_prev
-                        };
-                        let esc = |s: &str| s.replace('\n', " ").replace('|', "\\|");
-                        md.push_str(&format!(
-                            "| #{} | {} | {} | `{}` |\n",
-                            meta.line_number + 1,
-                            esc(delta),
-                            esc(note),
-                            esc(&clean_prev).replace('`', "'")
-                        ));
-                    }
-                }
-
-                md.push_str("\n## Log Excerpt\n```log\n");
-                md.push_str(&sanitized_body);
-                if !sanitized_body.ends_with('\n') {
-                    md.push('\n');
-                }
-                md.push_str("```\n");
-                md
-            }
-        };
-
-        Ok(TextExportExcerptResponse {
-            content: final_content,
-            line_count,
-            redacted_count,
-            truncated,
-        })
+        self.insights
+            .as_ref()
+            .and_then(|ext| ext.current_filtered_total())
     }
 
     pub fn find_next_occurrence(
@@ -1996,6 +865,489 @@ fn read_range_from_handle(
     }
     buf.truncate(total);
     Ok(buf)
+}
+
+#[derive(Deserialize)]
+struct ReadViewportArgs {
+    start_line: u64,
+    line_count: usize,
+    #[serde(default)]
+    col_start: usize,
+    #[serde(default = "default_max_cols")]
+    max_cols: usize,
+}
+
+fn default_max_cols() -> usize {
+    4096
+}
+
+#[derive(Deserialize)]
+struct SetEncodingArgs {
+    encoding_name: String,
+}
+
+#[derive(Deserialize)]
+struct TextSearchArgs {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    include_terms: Vec<String>,
+    #[serde(default)]
+    exclude: String,
+    #[serde(default)]
+    exclude_terms: Vec<String>,
+    #[serde(default)]
+    include_mode: FilterCombineMode,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    use_regex: bool,
+}
+
+#[derive(Deserialize)]
+struct ReadContextLinesArgs {
+    center_line: u64,
+    before: usize,
+    after: usize,
+    #[serde(default)]
+    col_start: usize,
+    #[serde(default = "default_max_cols")]
+    max_cols: usize,
+}
+
+#[derive(Deserialize)]
+struct ReadLinesArgs {
+    line_numbers: Vec<u64>,
+    #[serde(default)]
+    col_start: usize,
+    #[serde(default = "default_max_cols")]
+    max_cols: usize,
+}
+
+#[derive(Deserialize)]
+struct ReadFullLineArgs {
+    line_number: u64,
+    #[serde(default = "default_max_bytes")]
+    max_bytes: usize,
+}
+
+fn default_max_bytes() -> usize {
+    512 * 1024
+}
+
+#[derive(Deserialize)]
+struct FindNextArgs {
+    query: String,
+    from_line: u64,
+    #[serde(default)]
+    backward: bool,
+    #[serde(default)]
+    case_sensitive: bool,
+}
+
+impl TextSessionBridge for TextViewerSession {
+    fn handle(&self) -> Arc<dyn ResourceHandle> {
+        Arc::clone(&self.handle)
+    }
+
+    fn info(&self) -> TextDocumentInfo {
+        TextViewerSession::info(self)
+    }
+
+    fn mime_or_ext(&self) -> &str {
+        &self.mime_or_ext
+    }
+
+    fn with_small_bytes(&self, f: &mut dyn FnMut(&[u8], &str, u64)) -> bool {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => {
+                f(small.raw_bytes(), small.encoding(), small.total_lines());
+                true
+            }
+            TextStorage::Large(_) => false,
+        }
+    }
+
+    fn ensure_total_lines(&self, max_needed: Option<u64>) -> Result<u64, AppError> {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => Ok(small.total_lines()),
+            TextStorage::Large(large) => {
+                let (total, complete, _) = large.snapshot_stats();
+                if !complete && max_needed.is_none_or(|m| m >= total) {
+                    large.complete_background_index(&CancelToken::new())
+                } else {
+                    Ok(total)
+                }
+            }
+        }
+    }
+
+    fn line_start_offset(&self, line_number: u64) -> Result<u64, AppError> {
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => {
+                let slices = small.read_lines_by_numbers(&[line_number], 0, 16);
+                Ok(slices.first().map(|s| s.byte_offset).unwrap_or(0))
+            }
+            TextStorage::Large(large) => large.line_start_offset(line_number),
+        }
+    }
+
+    fn read_lines_by_numbers(
+        &self,
+        line_numbers: &[u64],
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<Vec<TextLineSlice>, AppError> {
+        if line_numbers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let clamped_cols = max_cols.clamp(16, 16_384);
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => {
+                Ok(small.read_lines_by_numbers(line_numbers, col_start, clamped_cols))
+            }
+            TextStorage::Large(large) => {
+                let (total, complete, _) = large.snapshot_stats();
+                if !complete && line_numbers.iter().any(|&n| n >= total) {
+                    let _ = large.complete_background_index(&CancelToken::new())?;
+                }
+                large.read_lines_by_numbers(line_numbers, col_start, clamped_cols)
+            }
+        }
+    }
+
+    fn read_lines_at_offsets(
+        &self,
+        specs: &[(u64, u64)],
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<Vec<TextLineSlice>, AppError> {
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let clamped_cols = max_cols.clamp(16, 16_384);
+        let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
+        match &*storage {
+            TextStorage::Small(small) => {
+                let nums: Vec<u64> = specs.iter().map(|&(ln, _)| ln).collect();
+                Ok(small.read_lines_by_numbers(&nums, col_start, clamped_cols))
+            }
+            TextStorage::Large(large) => {
+                large.read_lines_at_offsets(specs, col_start, clamped_cols)
+            }
+        }
+    }
+
+    fn read_viewport(
+        &self,
+        start_line: u64,
+        line_count: usize,
+        col_start: usize,
+        max_cols: usize,
+    ) -> Result<TextViewportResponse, AppError> {
+        TextViewerSession::read_viewport(self, start_line, line_count, col_start, max_cols)
+    }
+}
+
+impl AssetProvider for TextViewerSession {
+    fn read_asset(
+        &self,
+        sub_path: &str,
+        _query: Option<&str>,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<AssetPayload, AppError> {
+        let trimmed = sub_path.trim_start_matches('/');
+        let rel_path = trimmed
+            .strip_prefix("md-img/")
+            .ok_or_else(|| AppError::invalid_uri(sub_path))?;
+        let clean_rel = rel_path.split(['?', '#']).next().unwrap_or(rel_path).trim();
+        let ext = clean_rel
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime: &'static str = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "bmp" => "image/bmp",
+            "ico" => "image/x-icon",
+            "avif" => "image/avif",
+            _ => return Err(AppError::invalid_uri(rel_path)),
+        };
+
+        let vfs = self
+            .vfs
+            .as_ref()
+            .ok_or_else(|| AppError::file_not_found(clean_rel))?;
+        let img_uri = ctx.doc_uri.resolve_relative(clean_rel)?;
+        let handle = vfs.open_read(&img_uri)?;
+        let mut reader = handle.open_reader()?;
+        const MAX_MD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+        let mut buf = Vec::new();
+        let mut limited = std::io::Read::take(&mut reader, (MAX_MD_IMAGE_BYTES + 1) as u64);
+        std::io::Read::read_to_end(&mut limited, &mut buf)
+            .map_err(|e| AppError::internal(format!("read md image: {e}")))?;
+        if buf.len() > MAX_MD_IMAGE_BYTES {
+            return Err(AppError::internal("markdown image exceeds 16 MiB cap"));
+        }
+        Ok(AssetPayload::from_vec(buf, mime))
+    }
+}
+
+impl DocumentSession for TextViewerSession {
+    fn viewer_kind(&self) -> &'static str {
+        "text"
+    }
+
+    fn capabilities(&self) -> DocumentCapabilities {
+        DocumentCapabilities {
+            read: true,
+            search: true,
+            outline: false,
+            text_extract: true,
+            edit: false,
+            export: false,
+        }
+    }
+
+    fn metadata(&self) -> Result<DocumentMetadata, AppError> {
+        let title = self
+            .handle
+            .uri()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or("text")
+            .to_string();
+        let info = self.info();
+        Ok(DocumentMetadata {
+            title,
+            mime_or_ext: self.mime_or_ext.clone(),
+            size_bytes: Some(info.file_size),
+        })
+    }
+
+    fn outline(&self) -> Result<Vec<OutlineNode>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn extract_text_stream(
+        &self,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let mut cursor = 0u64;
+        loop {
+            let page = self.read_viewport(cursor, MAX_VIEWPORT_LINES, 0, 8192)?;
+            if page.lines.is_empty() {
+                break;
+            }
+            let first_offset = page.lines[0].byte_offset;
+            let chunk_text = page
+                .lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let read_count = page.lines.len() as u64;
+            sink(TextChunk {
+                text: chunk_text,
+                byte_offset: first_offset,
+            })?;
+            cursor = cursor.saturating_add(read_count);
+            if cursor >= page.total_lines || read_count == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn on_opened(self: Arc<Self>, doc_id: u64, cancel: CancelToken, sink: Arc<dyn EventSink>) {
+        if !self.info().indexing_complete {
+            let sched = self.scheduler.clone();
+            let job = move || {
+                if let Ok((total_lines, true)) = self.complete_background_index(&cancel) {
+                    sink.emit(EngineEvent::viewer_event(
+                        doc_id,
+                        "text",
+                        "index_completed",
+                        None,
+                        serde_json::json!({ "total_lines": total_lines }),
+                    ));
+                }
+            };
+            if let Some(s) = sched {
+                s.submit(WorkPriority::Low, job);
+            } else {
+                std::thread::spawn(job);
+            }
+        }
+    }
+
+    fn invoke(
+        self: Arc<Self>,
+        action: &str,
+        payload: serde_json::Value,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<serde_json::Value, AppError> {
+        let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
+            val.map_err(|e| AppError::internal(format!("serialize text response: {e}")))
+        };
+        match action {
+            "text.get_info" => to_json(serde_json::to_value(self.info())),
+            "text.read_viewport" => {
+                let args: ReadViewportArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.read_viewport: {e}")))?;
+                to_json(serde_json::to_value(self.read_viewport(
+                    args.start_line,
+                    args.line_count,
+                    args.col_start,
+                    args.max_cols,
+                )?))
+            }
+            "text.set_encoding" => {
+                let args: SetEncodingArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.set_encoding: {e}")))?;
+                to_json(serde_json::to_value(
+                    self.set_encoding(&args.encoding_name)?,
+                ))
+            }
+            "text.render_markdown" => to_json(serde_json::to_value(self.render_markdown()?)),
+            "text.search" => {
+                let args: TextSearchArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.search: {e}")))?;
+                Self::validate_search_multi(
+                    &args.query,
+                    &args.include_terms,
+                    &args.exclude,
+                    &args.exclude_terms,
+                    args.include_mode,
+                    args.case_sensitive,
+                    args.use_regex,
+                )?;
+                let doc_id = ctx.doc_id;
+                let request_id = ctx.request_id;
+                let cancel = ctx.cancel.clone();
+                let sink = Arc::clone(&ctx.sink);
+                let sched = self.scheduler.clone();
+                let job = move || {
+                    let _ = self.search_multi(
+                        &args.query,
+                        &args.include_terms,
+                        &args.exclude,
+                        &args.exclude_terms,
+                        args.include_mode,
+                        args.case_sensitive,
+                        args.use_regex,
+                        doc_id,
+                        request_id,
+                        &cancel,
+                        sink.as_ref(),
+                    );
+                };
+                if let Some(s) = sched {
+                    s.submit(WorkPriority::Normal, job);
+                } else {
+                    std::thread::spawn(job);
+                }
+                Ok(serde_json::Value::Null)
+            }
+            "text.read_context_lines" => {
+                let args: ReadContextLinesArgs = serde_json::from_value(payload).map_err(|e| {
+                    AppError::internal(format!("invalid text.read_context_lines: {e}"))
+                })?;
+                to_json(serde_json::to_value(self.read_context_lines(
+                    args.center_line,
+                    args.before,
+                    args.after,
+                    args.col_start,
+                    args.max_cols,
+                )?))
+            }
+            "text.read_lines" => {
+                let args: ReadLinesArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.read_lines: {e}")))?;
+                to_json(serde_json::to_value(self.read_lines_by_numbers(
+                    &args.line_numbers,
+                    args.col_start,
+                    args.max_cols,
+                )?))
+            }
+            "text.read_full_line" => {
+                let args: ReadFullLineArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.read_full_line: {e}")))?;
+                to_json(serde_json::to_value(
+                    self.read_full_line(args.line_number, args.max_bytes)?,
+                ))
+            }
+            "text.poll_tail" => to_json(serde_json::to_value(self.poll_tail()?)),
+            "text.find_next" => {
+                let args: FindNextArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid text.find_next: {e}")))?;
+                to_json(serde_json::to_value(self.find_next_occurrence(
+                    &args.query,
+                    args.from_line,
+                    args.backward,
+                    args.case_sensitive,
+                )?))
+            }
+            _ => {
+                if let Some(ext) = self.insights.as_ref().map(Arc::clone) {
+                    return ext.invoke(self as Arc<dyn TextSessionBridge>, action, payload, ctx);
+                }
+                Err(AppError::unsupported_action("text", action))
+            }
+        }
+    }
+
+    fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
+        Some(self)
+    }
+
+    fn hydrate_bookmark_previews(
+        &self,
+        anchors: &[AnchorCoordinate],
+    ) -> Result<Vec<BookmarkPreview>, AppError> {
+        let mut out = vec![BookmarkPreview::default(); anchors.len()];
+        let mut text_indices = Vec::new();
+        let mut pairs = Vec::new();
+        for (idx, anchor) in anchors.iter().enumerate() {
+            if let AnchorCoordinate::TextByteRange {
+                start_byte,
+                line_hint,
+                ..
+            } = anchor
+            {
+                text_indices.push(idx);
+                pairs.push((line_hint.unwrap_or(0), *start_byte));
+            }
+        }
+        if pairs.is_empty() {
+            return Ok(out);
+        }
+        let hydrated = self.read_lines_at_anchors(&pairs, 120)?;
+        for (slot, slice_opt) in hydrated.into_iter().enumerate() {
+            let item = &mut out[text_indices[slot]];
+            match slice_opt {
+                Some(slice) => {
+                    let clipped: String = slice.text.chars().take(120).collect();
+                    item.preview = Some(clipped);
+                    item.stale = false;
+                }
+                None => {
+                    item.preview = None;
+                    item.stale = true;
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -2282,266 +1634,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_matches_across_256kb_chunk_boundary_and_filters_with_context() {
-        let uri = ResourceUri::parse("file:///D:/logs/large_boundary.log").unwrap();
-        // Construct > 4.2 MB log file (LargeTextStorage path) with a token straddling 256 KB
-        let mut payload = Vec::with_capacity(4_300_000);
-        let pad_line = b"2026-12-04T10:00:00Z INFO  [health] heartbeat ok\n";
-        while payload.len() + 40 < 256 * 1024 {
-            payload.extend_from_slice(pad_line);
-        }
-        // Pad to 256*1024 - 5 so "CROSS_BOUNDARY_ERR" straddles 256 KB
-        while payload.len() < 256 * 1024 - 12 {
-            payload.push(b' ');
-        }
-        payload.extend_from_slice(
-            b"\n2026-12-04T10:01:00Z ERROR [checkout] CROSS_BOUNDARY_ERR trace=t-99\n",
-        );
-        while payload.len() < 4_250_000 {
-            payload.extend_from_slice(b"2026-12-04T10:02:00Z WARN  [cache] slow lookup key=k1\n");
-        }
-
-        let session = TextViewerSession::open(
-            Arc::new(MemHandle {
-                uri,
-                data: Arc::new(payload),
-            }),
-            "log",
-        )
-        .unwrap();
-        session
-            .complete_background_index(&CancelToken::new())
-            .unwrap();
-
-        let sink = SinkCollector(Mutex::new(Vec::new()));
-        let hits = session
-            .search(
-                "CROSS_BOUNDARY_ERR",
-                "",
-                true,
-                false,
-                1,
-                1,
-                &CancelToken::new(),
-                &sink,
-            )
-            .unwrap();
-        assert_eq!(hits, 1);
-
-        // Regex + exclude + level filter
-        let summary = session
-            .apply_filter(
-                TextFilterQuery {
-                    include: r"CROSS_[A-Z]+_ERR".to_string(),
-                    exclude: "health".to_string(),
-                    case_sensitive: true,
-                    use_regex: true,
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert!(summary.active);
-        assert_eq!(summary.matched_lines, 1);
-
-        let vp = session.read_filtered_viewport(0, 10, 0, 240).unwrap();
-        assert_eq!(vp.total_matched, 1);
-        assert!(vp.lines[0].text.contains("CROSS_BOUNDARY_ERR"));
-
-        let ctx = session
-            .read_context_lines(vp.lines[0].line_number, 2, 2, 0, 240)
-            .unwrap();
-        assert_eq!(ctx.len(), 5);
-        assert_eq!(ctx[2].line_number, vp.lines[0].line_number);
-    }
-
-    #[test]
-    fn poll_tail_handles_append_truncate_and_rotation_without_locking() {
-        let dir = std::env::temp_dir().join(format!("omniview_tail_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("service.log");
-        fs::write(
-            &log_path,
-            b"2026-12-04T10:00:00Z INFO startup\n2026-12-04T10:00:01Z ERROR first fail\n",
-        )
-        .unwrap();
-
-        let uri = omniview_core::ResourceUri::parse(&format!(
-            "file:///{}",
-            log_path
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        ))
-        .unwrap();
-        let handle = Arc::new(DynamicFileHandle {
-            uri,
-            path: log_path.clone(),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-
-        let summary = session
-            .apply_filter(
-                TextFilterQuery {
-                    include: String::new(),
-                    exclude: String::new(),
-                    case_sensitive: false,
-                    use_regex: false,
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(summary.matched_lines, 1);
-
-        // 1. Append new lines
-        {
-            let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
-            f.write_all(
-                b"2026-12-04T10:00:02Z WARN retrying\n2026-12-04T10:00:03Z ERROR second fail\n",
-            )
-            .unwrap();
-        }
-        let poll1 = session.poll_tail().unwrap();
-        assert_eq!(poll1.kind, TailPollKind::Appended);
-        assert_eq!(poll1.total_lines, 4);
-        assert_eq!(poll1.added_lines, 2);
-        assert_eq!(poll1.filtered_total_lines, Some(2));
-
-        // 2. Truncate file to smaller size
-        fs::write(&log_path, b"2026-12-04T10:05:00Z INFO truncated\n").unwrap();
-        let poll2 = session.poll_tail().unwrap();
-        assert_eq!(poll2.kind, TailPollKind::Truncated);
-        assert_eq!(poll2.total_lines, 1);
-        assert_eq!(poll2.filtered_total_lines, Some(0));
-
-        // 3. Rotate file (rename old and create fresh file)
-        let rotated = dir.join("service.log.1");
-        fs::rename(&log_path, &rotated).unwrap();
-        // While file is briefly absent, poll_tail stays graceful
-        let transient = session.poll_tail().unwrap();
-        assert_eq!(transient.kind, TailPollKind::Unchanged);
-
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        fs::write(
-            &log_path,
-            b"2026-12-04T10:06:00Z ERROR new rotated line\n2026-12-04T10:06:01Z INFO ok\n",
-        )
-        .unwrap();
-        let poll3 = session.poll_tail().unwrap();
-        assert_eq!(poll3.kind, TailPollKind::Rotated);
-        assert_eq!(poll3.total_lines, 2);
-        assert_eq!(poll3.filtered_total_lines, Some(1));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn jumps_to_timestamp_and_computes_minimap_in_session() {
-        let content = concat!(
-            "2026-12-04T09:59:58Z INFO init service\n",
-            "2026-12-04T10:00:10Z ERROR unhandled exception\n",
-            "    at app.main(App.java:12)\n",
-            "    Caused by: java.io.IOException: reset\n",
-            "2026-12-04T10:02:00Z WARN cache miss\n",
-            "2026-12-04T10:05:00Z INFO steady\n",
-        );
-        let handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/p1.log").unwrap(),
-            data: Arc::new(content.as_bytes().to_vec()),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-        session
-            .apply_filter(
-                TextFilterQuery {
-                    include: String::new(),
-                    exclude: String::new(),
-                    case_sensitive: false,
-                    use_regex: false,
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-
-        let jump = session.jump_to_timestamp("10:01:30").unwrap();
-        assert!(jump.found);
-        assert_eq!(jump.line_number, 4);
-
-        let minimap = session.compute_minimap(24, &CancelToken::new()).unwrap();
-        assert_eq!(minimap.total_lines, 6);
-        assert_eq!(minimap.buckets.len(), 24);
-        assert_eq!(
-            minimap.buckets.iter().map(|b| b.error_count).sum::<u32>(),
-            1
-        );
-        assert_eq!(
-            minimap.buckets.iter().map(|b| b.match_count).sum::<u32>(),
-            3
-        );
-    }
-
-    #[test]
-    fn builds_time_histogram_filters_time_range_and_exports_sanitized_excerpts() {
-        let content = concat!(
-            "2026-12-04T10:00:00Z INFO login user=alice@example.com\n",
-            "2026-12-04T10:01:00Z ERROR Authorization: Bearer tok_12345678 from 10.1.2.3\n",
-            "2026-12-04T10:05:00Z INFO health ok\n",
-        );
-        let handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/p2.log").unwrap(),
-            data: Arc::new(content.as_bytes().to_vec()),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-
-        let hist = session
-            .compute_time_histogram(12, &CancelToken::new())
-            .unwrap();
-        assert!(hist.has_timestamps);
-        assert_eq!(hist.buckets.iter().map(|b| b.error_count).sum::<u32>(), 1);
-
-        let b0 = &hist.buckets[0];
-        let b2 = &hist.buckets[2];
-        let summary = session
-            .apply_filter(
-                TextFilterQuery {
-                    include: String::new(),
-                    exclude: String::new(),
-                    case_sensitive: false,
-                    use_regex: false,
-                    levels: vec![],
-                    start_ts_ms: Some(b0.start_ms),
-                    end_ts_ms: Some(b2.end_ms),
-                    include_stack_traces: true,
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(summary.matched_lines, 2);
-
-        let filtered_excerpt = session
-            .build_excerpt(TextExcerptSource::Filtered, &[], true, 100)
-            .unwrap();
-        assert_eq!(filtered_excerpt.line_count, 2);
-        assert!(filtered_excerpt.content.contains("[REDACTED_EMAIL]"));
-        assert!(filtered_excerpt.content.contains("[REDACTED_TOKEN]"));
-        assert!(filtered_excerpt.content.contains("[REDACTED_IP]"));
-        assert!(filtered_excerpt.redacted_count >= 3);
-
-        let bm_excerpt = session
-            .build_excerpt(TextExcerptSource::Bookmarks, &[1], false, 100)
-            .unwrap();
-        assert_eq!(bm_excerpt.line_count, 1);
-        assert_eq!(bm_excerpt.redacted_count, 0);
-        assert!(bm_excerpt.content.contains("10.1.2.3"));
-    }
-
-    #[test]
     fn finds_next_and_previous_occurrences_with_wrap_around() {
         let content = concat!(
             "2026-12-04T10:00:00Z INFO trace=alpha\n",
@@ -2585,898 +1677,6 @@ mod tests {
                 .unwrap(),
             None
         );
-    }
-
-    #[test]
-    fn preserves_multiline_stack_traces_when_filtering_and_respects_toggle_exclude_and_cap() {
-        let content = concat!(
-            "2026-12-04T10:00:00Z INFO boot complete\n",
-            "2026-12-04T10:00:01Z ERROR java.lang.RuntimeException: boom\n",
-            "    at com.acme.Service.run(Service.java:42)\n",
-            "    at com.acme.Main.main(Main.java:10)\n",
-            "Caused by: java.io.IOException: pipe broken\n",
-            "    ... 14 more\n",
-            "2026-12-04T10:00:02Z ERROR Traceback (most recent call last):\n",
-            "  File \"/srv/app.py\", line 88, in handle\n",
-            "    raise ValueError('bad input')\n",
-            "ValueError: bad input\n",
-            "2026-12-04T10:00:03Z INFO heartbeat\n",
-            "2026-12-04T10:00:04Z ERROR goroutine 7 [running]:\n",
-            "main.worker(0x1)\n",
-            "\t/app/worker.go:19 +0x3c\n",
-            "2026-12-04T10:00:05Z ERROR panic: index out of bounds\n",
-            "   0: std::panicking::rust_panic\n",
-            "             at /rustc/lib.rs:55\n",
-            "2026-12-04T10:00:06Z INFO recovered\n",
-        );
-        let handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/stacks.log").unwrap(),
-            data: Arc::new(content.as_bytes().to_vec()),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-
-        // 1. Default include_stack_traces = true keeps Java, Python, Go, Rust stacks
-        let summary = session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(summary.level_counts.error, 4);
-        assert_eq!(summary.attached_stack_lines, 11);
-        assert_eq!(summary.matched_lines, 15);
-        let vp = session.read_filtered_viewport(0, 30, 0, 512).unwrap();
-        let texts: Vec<&str> = vp.lines.iter().map(|l| l.text.as_str()).collect();
-        assert!(texts.iter().any(|t| t.contains("Service.java:42")));
-        assert!(texts
-            .iter()
-            .any(|t| t.contains("raise ValueError('bad input')")));
-        assert!(texts.iter().any(|t| t.contains("ValueError: bad input")));
-        assert!(texts.iter().any(|t| t.contains("/app/worker.go:19")));
-        assert!(texts.iter().any(|t| t.contains("/rustc/lib.rs:55")));
-        assert!(!texts.iter().any(|t| t.contains("heartbeat")));
-
-        // 2. Disable include_stack_traces -> keeps only header lines
-        let single_only = session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    include_stack_traces: false,
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(single_only.attached_stack_lines, 0);
-        assert_eq!(single_only.matched_lines, 4);
-
-        // 3. Exclude still overrides attached stack lines
-        let excluded = session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    exclude: "Main.java".to_string(),
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(excluded.matched_lines, 14);
-        let ex_vp = session.read_filtered_viewport(0, 30, 0, 512).unwrap();
-        assert!(!ex_vp.lines.iter().any(|l| l.text.contains("Main.java")));
-
-        // 4. Cap at MAX_STACK_FOLLOW_LINES (200)
-        let mut huge_stack = String::from("2026-12-04T10:00:00Z ERROR giant\n");
-        for idx in 0..250 {
-            huge_stack.push_str(&format!("    at com.acme.F.m{idx}(F.java:{idx})\n"));
-        }
-        let cap_handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/giant-stack.log").unwrap(),
-            data: Arc::new(huge_stack.into_bytes()),
-        });
-        let cap_session = TextViewerSession::open(cap_handle, "log").unwrap();
-        let cap_summary = cap_session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(
-            cap_summary.attached_stack_lines,
-            crate::filter::MAX_STACK_FOLLOW_LINES as u64
-        );
-        assert_eq!(
-            cap_summary.matched_lines,
-            1 + crate::filter::MAX_STACK_FOLLOW_LINES as u64
-        );
-    }
-
-    #[test]
-    fn tail_append_attaches_split_stack_frames_and_batch_read_lines_works() {
-        let dir = std::env::temp_dir().join(format!(
-            "omniview_p3_tail_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("tail_stack.log");
-        fs::write(&log_path, b"2026-12-04T10:00:00Z ERROR initial fail\n").unwrap();
-
-        let uri = ResourceUri::parse(&format!(
-            "file:///{}",
-            log_path
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        ))
-        .unwrap();
-        let handle = Arc::new(DynamicFileHandle {
-            uri,
-            path: log_path.clone(),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-        let init_summary = session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(init_summary.matched_lines, 1);
-
-        {
-            let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
-            f.write_all(
-                b"    at com.acme.Worker.call(Worker.java:21)\n2026-12-04T10:00:02Z INFO ok\n",
-            )
-            .unwrap();
-        }
-        let poll = session.poll_tail().unwrap();
-        assert_eq!(poll.kind, TailPollKind::Appended);
-        assert_eq!(poll.filtered_total_lines, Some(2));
-
-        let picked = session.read_lines_by_numbers(&[2, 0, 1], 0, 256).unwrap();
-        assert_eq!(picked.len(), 3);
-        assert_eq!(picked[0].line_number, 2);
-        assert!(picked[0].text.contains("INFO ok"));
-        assert_eq!(picked[2].line_number, 1);
-        assert!(picked[2].text.contains("Worker.java:21"));
-
-        // Large-file (> 4 MB) read_lines_by_numbers check
-        let mut big = Vec::with_capacity(4 * 1024 * 1024 + 4096);
-        let mut line_idx = 0u64;
-        while big.len() < 4 * 1024 * 1024 + 512 {
-            let entry = format!("line-{line_idx:06} payload=ok\n");
-            big.extend_from_slice(entry.as_bytes());
-            line_idx += 1;
-        }
-        let big_handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/big_batch.log").unwrap(),
-            data: Arc::new(big),
-        });
-        let big_session = TextViewerSession::open(big_handle, "log").unwrap();
-        big_session
-            .complete_background_index(&CancelToken::new())
-            .unwrap();
-        let big_picked = big_session
-            .read_lines_by_numbers(&[0, 500, line_idx - 1], 0, 128)
-            .unwrap();
-        assert_eq!(big_picked.len(), 3);
-        assert!(big_picked[0].text.starts_with("line-000000"));
-        assert!(big_picked[1].text.starts_with("line-000500"));
-        assert!(big_picked[2]
-            .text
-            .starts_with(&format!("line-{:06}", line_idx - 1)));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn computes_disjunctive_facet_counts_and_reads_large_filtered_lines_before_bg_index_completes()
-    {
-        // 1. Disjunctive facet counts: include/exclude constrain level_counts
-        let facet_log = concat!(
-            "2026-12-04T10:00:00Z ERROR auth failed\n",
-            "2026-12-04T10:00:01Z INFO checkout ok\n",
-            "2026-12-04T10:00:02Z WARN checkout slow\n",
-        );
-        let small_handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/facet.log").unwrap(),
-            data: Arc::new(facet_log.as_bytes().to_vec()),
-        });
-        let small_session = TextViewerSession::open(small_handle, "log").unwrap();
-        let summary = small_session
-            .apply_filter(
-                TextFilterQuery {
-                    include: "checkout".to_string(),
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(summary.level_counts.error, 0);
-        assert_eq!(summary.level_counts.warn, 1);
-        assert_eq!(summary.level_counts.info, 1);
-
-        // 2. Large-file (> 4 MB) filter BEFORE complete_background_index: ERROR appears past line 2000
-        let mut big = Vec::with_capacity(4 * 1024 * 1024 + 8192);
-        let mut idx = 0u64;
-        while big.len() < 4 * 1024 * 1024 + 2048 {
-            if idx == 3500 {
-                big.extend_from_slice(
-                    b"2026-12-04T10:35:00Z ERROR late crash past initial 2000 scan\n",
-                );
-            } else {
-                big.extend_from_slice(
-                    format!("2026-12-04T10:00:00Z INFO padding line {idx:06}\n").as_bytes(),
-                );
-            }
-            idx += 1;
-        }
-        let big_handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/late_error.log").unwrap(),
-            data: Arc::new(big),
-        });
-        // Open without calling complete_background_index first!
-        let big_session = TextViewerSession::open(big_handle, "log").unwrap();
-        assert!(!big_session.info().indexing_complete);
-
-        let err_summary = big_session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(err_summary.matched_lines, 1);
-        assert_eq!(err_summary.level_counts.error, 1);
-
-        let vp = big_session.read_filtered_viewport(0, 20, 0, 512).unwrap();
-        assert_eq!(vp.total_matched, 1);
-        assert_eq!(vp.lines.len(), 1);
-        assert_eq!(vp.lines[0].line_number, 3500);
-        assert!(vp.lines[0]
-            .text
-            .contains("late crash past initial 2000 scan"));
-    }
-
-    #[test]
-    fn e2e_user_journey_large_log_all_features_before_and_after_bg_index() {
-        let dir = std::env::temp_dir().join(format!(
-            "omniview_e2e_journey_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("prod_large.log");
-
-        let mut payload = Vec::with_capacity(4 * 1024 * 1024 + 65536);
-        let mut idx = 0u64;
-        let mut error_line_num = 0u64;
-        let mut warn_line_num = 0u64;
-        while payload.len() < 4 * 1024 * 1024 + 32768 {
-            if idx == 3200 {
-                error_line_num = idx;
-                payload.extend_from_slice(
-                    b"2026-12-04T10:40:00Z ERROR auth Authorization: Bearer secret_abc99 user=alice@acme.io ip=10.2.3.4 crash\n",
-                );
-                idx += 1;
-                payload.extend_from_slice(
-                    b"    at com.acme.AuthService.verify(AuthService.java:77)\n",
-                );
-                idx += 1;
-                payload.extend_from_slice(b"    at com.acme.Router.handle(Router.java:19)\n");
-                idx += 1;
-            } else if idx == 4500 {
-                warn_line_num = idx;
-                payload.extend_from_slice(
-                    b"2026-12-04T10:50:00Z WARN {\"service\":\"billing\",\"latency_ms\":980,\"trace\":\"tr-4500\"}\n",
-                );
-                idx += 1;
-            } else {
-                let ts_total_secs = (idx * 2400) / 3200; // monotonic 10:00:00 -> 10:39:59 before 3200, then >= 10:40:00
-                let clamped_secs = if idx < 3200 {
-                    ts_total_secs.min(2399)
-                } else if idx < 4500 {
-                    (2401 + ((idx - 3200) * 590) / 1300).min(2999)
-                } else {
-                    3001 + ((idx - 4500) / 200).min(590)
-                };
-                let min = clamped_secs / 60;
-                let sec = clamped_secs % 60;
-                payload.extend_from_slice(
-                    format!(
-                        "2026-12-04T10:{min:02}:{sec:02}Z INFO [health] heartbeat worker=0 row={idx:06}\n"
-                    )
-                    .as_bytes(),
-                );
-                idx += 1;
-            }
-        }
-        let initial_total_lines = idx;
-        fs::write(&log_path, &payload).unwrap();
-
-        let uri = ResourceUri::parse(&format!(
-            "file:///{}",
-            log_path
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        ))
-        .unwrap();
-        let handle = Arc::new(DynamicFileHandle {
-            uri,
-            path: log_path.clone(),
-        });
-
-        // Open large file WITHOUT pre-running complete_background_index (exact real user open path!)
-        let session = TextViewerSession::open(handle, "log").unwrap();
-        assert!(!session.info().indexing_complete);
-
-        // 1. Disjunctive facet counts under include filter
-        let checkout_filter = session
-            .apply_filter(
-                TextFilterQuery {
-                    include: "billing".to_string(),
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(checkout_filter.level_counts.error, 0);
-        assert_eq!(checkout_filter.level_counts.warn, 1);
-
-        // 2. Filter ERROR immediately on unopened background index -> keeps error + 2 Java stack frames past line 3200
-        let err_filter = session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(err_filter.level_counts.error, 1);
-        assert_eq!(err_filter.attached_stack_lines, 2);
-        assert_eq!(err_filter.matched_lines, 3);
-
-        let filtered_vp = session.read_filtered_viewport(0, 10, 0, 512).unwrap();
-        assert_eq!(filtered_vp.lines.len(), 3);
-        assert_eq!(filtered_vp.lines[0].line_number, error_line_num);
-        assert!(filtered_vp.lines[1].text.contains("AuthService.java:77"));
-
-        // 3. Context lines around filtered line past 3200
-        let ctx = session
-            .read_context_lines(error_line_num, 2, 3, 0, 256)
-            .unwrap();
-        assert_eq!(ctx.len(), 6);
-        assert_eq!(ctx[2].line_number, error_line_num);
-
-        // 4. Read viewport directly at warn_line_num (4500)
-        let warn_vp = session.read_viewport(warn_line_num, 5, 0, 512).unwrap();
-        assert!(warn_vp.indexing_complete);
-        assert_eq!(warn_vp.total_lines, initial_total_lines);
-        assert!(warn_vp.lines[0].text.contains("tr-4500"));
-
-        // 5. Jump by timestamp past line 3200 & verify minimap + histogram + time range filter
-        let fresh_handle = Arc::new(DynamicFileHandle {
-            uri: ResourceUri::parse(&format!(
-                "file:///{}",
-                log_path
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .trim_start_matches('/')
-            ))
-            .unwrap(),
-            path: log_path.clone(),
-        });
-        let fresh_session = TextViewerSession::open(fresh_handle, "log").unwrap();
-        assert!(!fresh_session.info().indexing_complete);
-
-        let ts_jump = fresh_session.jump_to_timestamp("10:40:00").unwrap();
-        assert!(ts_jump.found);
-        assert_eq!(ts_jump.line_number, error_line_num);
-
-        let minimap = fresh_session
-            .compute_minimap(32, &CancelToken::new())
-            .unwrap();
-        assert_eq!(minimap.total_lines, initial_total_lines);
-        assert_eq!(
-            minimap.buckets.iter().map(|b| b.error_count).sum::<u32>(),
-            1
-        );
-
-        let hist = fresh_session
-            .compute_time_histogram(12, &CancelToken::new())
-            .unwrap();
-        assert!(hist.has_timestamps);
-
-        // 6. Streaming search + read_lines_by_numbers + find_next_occurrence
-        let sink = SinkCollector(Mutex::new(Vec::new()));
-        let hits = fresh_session
-            .search(
-                "tr-4500",
-                "",
-                false,
-                false,
-                99,
-                1,
-                &CancelToken::new(),
-                &sink,
-            )
-            .unwrap();
-        assert_eq!(hits, 1);
-        let picked = fresh_session
-            .read_lines_by_numbers(&[error_line_num, warn_line_num], 0, 256)
-            .unwrap();
-        assert_eq!(picked.len(), 2);
-        assert!(picked[0].text.contains("secret_abc99"));
-        assert!(picked[1].text.contains("tr-4500"));
-        assert_eq!(
-            fresh_session
-                .find_next_occurrence("tr-4500", 0, false, false)
-                .unwrap(),
-            Some(warn_line_num)
-        );
-
-        // 7. Export sanitized excerpt (filtered + bookmarks past 2000)
-        fresh_session
-            .apply_filter(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        let ex_filtered = fresh_session
-            .build_excerpt(TextExcerptSource::Filtered, &[], true, 100)
-            .unwrap();
-        assert_eq!(ex_filtered.line_count, 3);
-        assert!(ex_filtered.content.contains("[REDACTED_TOKEN]"));
-        assert!(ex_filtered.content.contains("[REDACTED_EMAIL]"));
-        assert!(ex_filtered.content.contains("[REDACTED_IP]"));
-
-        // Clear filter restores active: false
-        let cleared = fresh_session
-            .apply_filter(TextFilterQuery::default(), &CancelToken::new())
-            .unwrap();
-        assert!(!cleared.active);
-
-        let ex_bm = fresh_session
-            .build_excerpt(TextExcerptSource::Bookmarks, &[warn_line_num], true, 100)
-            .unwrap();
-        assert_eq!(ex_bm.line_count, 1);
-        assert!(ex_bm.content.contains("tr-4500"));
-
-        // 8. Live Tail append + encoding switch round-trip
-        {
-            let mut f = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
-            f.write_all(b"2026-12-04T10:55:00Z ERROR final tail crash\n")
-                .unwrap();
-        }
-        let poll = fresh_session.poll_tail().unwrap();
-        assert_eq!(poll.kind, TailPollKind::Appended);
-        assert_eq!(poll.added_lines, 1);
-
-        let enc_gb = fresh_session.set_encoding("GB18030").unwrap();
-        assert_eq!(enc_gb.encoding, "GB18030");
-        let enc_utf = fresh_session.set_encoding("UTF-8").unwrap();
-        assert_eq!(enc_utf.encoding, "UTF-8");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn progressive_filter_streams_first_screen_and_cancels_superseded_jobs() {
-        let dir = std::env::temp_dir().join(format!(
-            "omniview_progressive_filter_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("big_progressive.log");
-
-        // Build > 6 MiB log so LargeTextStorage activates without complete_background_index()
-        {
-            let mut f = fs::File::create(&log_path).unwrap();
-            for i in 0..30 {
-                writeln!(f, "2026-12-05T01:00:00Z ERROR stage1-hit-{i}").unwrap();
-            }
-            writeln!(f, "2026-12-05T01:00:01Z WARN 支付TOKEN retry-mixed").unwrap();
-            let filler =
-                "2026-12-05T01:00:02Z INFO normal traffic filler payload 0123456789abcdef0123456789\n";
-            for _ in 0..75_000 {
-                f.write_all(filler.as_bytes()).unwrap();
-            }
-            for i in 0..50 {
-                writeln!(
-                    f,
-                    "2026-12-05T01:05:00Z ERROR tail-hit-{i} tail_marker_only"
-                )
-                .unwrap();
-            }
-        }
-
-        let uri = ResourceUri::parse(&format!(
-            "file:///{}",
-            log_path
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        ))
-        .unwrap();
-        let handle = Arc::new(DynamicFileHandle {
-            uri,
-            path: log_path.clone(),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-        assert!(!session.info().indexing_complete);
-
-        // Stage 1 returns immediately at 4 MiB cap with scanning: true and first 30 ERRORs
-        let cancel_1 = CancelToken::new();
-        let (stage1, maybe_job1) = session
-            .start_filter_progressive(
-                TextFilterQuery {
-                    levels: vec!["error".to_string()],
-                    ..Default::default()
-                },
-                &cancel_1,
-            )
-            .unwrap();
-        assert!(stage1.active);
-        assert!(stage1.scanning);
-        assert_eq!(stage1.matched_lines, 30);
-
-        // O(1) offset viewport read works while sparse line index is incomplete
-        let vp1 = session.read_filtered_viewport(0, 20, 0, 256).unwrap();
-        assert_eq!(vp1.lines.len(), 20);
-        assert!(vp1.lines[0].text.contains("stage1-hit-0"));
-
-        // Run background Stage 2 job to completion
-        let job1 = maybe_job1.expect("expected background job for > 4 MiB file");
-        session.run_progressive_filter_job(job1, &cancel_1).unwrap();
-        let done_status = session.filter_status();
-        assert!(!done_status.scanning);
-        assert_eq!(done_status.matched_lines, 80);
-        assert_eq!(done_status.level_counts.error, 80);
-
-        let vp_tail = session.read_filtered_viewport(75, 10, 0, 256).unwrap();
-        assert_eq!(vp_tail.lines.len(), 5);
-        assert!(vp_tail.lines[0].text.contains("tail-hit-45"));
-
-        // Generation cancellation + mixed CJK/ASCII case-insensitive matching
-        let cancel_2 = CancelToken::new();
-        let (cjk_s1, maybe_job2) = session
-            .start_filter_progressive(
-                TextFilterQuery {
-                    include: "支付token".to_string(),
-                    case_sensitive: false,
-                    ..Default::default()
-                },
-                &cancel_2,
-            )
-            .unwrap();
-        assert_eq!(cjk_s1.matched_lines, 1);
-
-        // Supersede job2 with job3 before running job2
-        let cancel_3 = CancelToken::new();
-        let (s3, maybe_job3) = session
-            .start_filter_progressive(
-                TextFilterQuery {
-                    include: "tail_marker_only".to_string(),
-                    case_sensitive: false,
-                    ..Default::default()
-                },
-                &cancel_3,
-            )
-            .unwrap();
-        assert_eq!(s3.matched_lines, 0);
-        assert!(s3.scanning);
-
-        if let Some(job2) = maybe_job2 {
-            session.run_progressive_filter_job(job2, &cancel_2).unwrap();
-        }
-        // Stale job2 must not overwrite job3's state
-        assert_eq!(session.filter_status().matched_lines, 0);
-
-        let job3 = maybe_job3.expect("expected job3");
-        session.run_progressive_filter_job(job3, &cancel_3).unwrap();
-        let final_s3 = session.filter_status();
-        assert!(!final_s3.scanning);
-        assert_eq!(final_s3.matched_lines, 50);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn multi_term_include_and_or_and_multi_exclude_filters_accurately() {
-        let sample = concat!(
-            "2026-12-05T01:00:00Z INFO [search-engine] [worker-01] client=10.0.0.1 ok\n",
-            "2026-12-05T01:00:01Z INFO [search-engine] [worker-02] client=10.21.15.100 noise\n",
-            "2026-12-05T01:00:02Z ERROR [search-engine] [worker-01] client=10.21.15.100 timeout\n",
-            "2026-12-05T01:00:03Z ERROR [payment-svc] [worker-03] 支付Timeout healthcheck\n",
-            "2026-12-05T01:00:04Z ERROR [payment-svc] [worker-04] 支付timeout real_issue\n",
-        );
-        let handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/multi_filter.log").unwrap(),
-            data: Arc::new(sample.as_bytes().to_vec()),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-
-        // 1. Multi-include ALL (AND) + multi-exclude (NOR)
-        let and_summary = session
-            .apply_filter(
-                TextFilterQuery {
-                    include_terms: vec!["search-engine".to_string(), "worker-01".to_string()],
-                    exclude_terms: vec!["10.21.15.100".to_string(), "healthcheck".to_string()],
-                    include_mode: crate::filter::FilterCombineMode::All,
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(and_summary.matched_lines, 1);
-        let vp_and = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
-        assert_eq!(vp_and.lines[0].line_number, 0);
-
-        // 2. Multi-include ANY (OR) + CJK/ASCII mixed case-insensitive + multi-exclude
-        let or_summary = session
-            .apply_filter(
-                TextFilterQuery {
-                    include_terms: vec!["search-engine".to_string(), "支付TIMEOUT".to_string()],
-                    exclude_terms: vec!["10.21.15.100".to_string(), "healthcheck".to_string()],
-                    include_mode: crate::filter::FilterCombineMode::Any,
-                    case_sensitive: false,
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(or_summary.matched_lines, 2);
-        let vp_or = session.read_filtered_viewport(0, 10, 0, 256).unwrap();
-        assert_eq!(vp_or.lines[0].line_number, 0);
-        assert_eq!(vp_or.lines[1].line_number, 4);
-
-        // 3. Multi-term Find (search_multi) mirrors Filter AND/OR + multi-exclude behavior
-        let sink_and = SinkCollector(Mutex::new(Vec::new()));
-        let hits_and = session
-            .search_multi(
-                "",
-                &["search-engine".to_string(), "worker-01".to_string()],
-                "",
-                &["10.21.15.100".to_string(), "healthcheck".to_string()],
-                crate::filter::FilterCombineMode::All,
-                false,
-                false,
-                10,
-                1,
-                &CancelToken::new(),
-                &sink_and,
-            )
-            .unwrap();
-        // Line 0 matches both include terms (2 hit anchors on line 0) and neither exclude term
-        assert_eq!(hits_and, 2);
-        let collected_and = sink_and.0.lock().unwrap();
-        assert_eq!(collected_and.len(), 1);
-        if let EngineEvent::SearchHitBatch { anchors, .. } = &collected_and[0] {
-            assert_eq!(anchors.len(), 2);
-            for a in anchors {
-                if let omniview_core::AnchorCoordinate::TextByteRange { line_hint, .. } = a {
-                    assert_eq!(*line_hint, Some(0));
-                }
-            }
-        }
-
-        let sink_or = SinkCollector(Mutex::new(Vec::new()));
-        let hits_or = session
-            .search_multi(
-                "",
-                &["search-engine".to_string(), "支付TIMEOUT".to_string()],
-                "",
-                &["10.21.15.100".to_string(), "healthcheck".to_string()],
-                crate::filter::FilterCombineMode::Any,
-                false,
-                false,
-                10,
-                2,
-                &CancelToken::new(),
-                &sink_or,
-            )
-            .unwrap();
-        // Matches line 0 (search-engine) and line 4 (支付timeout) = 2 hits
-        assert_eq!(hits_or, 2);
-    }
-
-    #[test]
-    fn large_file_exact_filtered_and_zoomed_histogram_streams_without_sampling() {
-        let dir = std::env::temp_dir().join(format!(
-            "omniview_hist_large_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("large_hist.log");
-
-        // > 5 MiB so LargeTextStorage is active cleanly
-        {
-            let mut f = fs::File::create(&log_path).unwrap();
-            for i in 0..70_000u64 {
-                let sec = i % 60;
-                let min = (i / 60) % 60;
-                let hr = i / 3600;
-                if i == 100 || i == 69_900 {
-                    writeln!(
-                        f,
-                        "2026-12-05T{hr:02}:{min:02}:{sec:02}Z ERROR [payment-svc] critical_spike line={i} padding_0123456789abcdef0123456789"
-                    )
-                    .unwrap();
-                } else {
-                    writeln!(
-                        f,
-                        "2026-12-05T{hr:02}:{min:02}:{sec:02}Z INFO  [api-gateway] healthy traffic line={i} padding_0123456789abcdef0123456789"
-                    )
-                    .unwrap();
-                }
-            }
-        }
-
-        let uri = ResourceUri::parse(&format!(
-            "file:///{}",
-            log_path
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-        ))
-        .unwrap();
-        let handle = Arc::new(DynamicFileHandle {
-            uri,
-            path: log_path.clone(),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-
-        // Unfiltered large histogram -> sampled == false, exact 70,000 matched lines, 2 errors
-        let full = session
-            .compute_time_histogram_with_options(24, None, None, true, &CancelToken::new())
-            .unwrap();
-        assert!(full.has_timestamps);
-        assert!(!full.sampled);
-        assert!(!full.filtered);
-        assert_eq!(full.total_matched, 70_000);
-        assert_eq!(full.total_errors, 2);
-
-        // Apply payment-svc filter, then verify timeline reflects only the 2 filtered ERROR lines
-        session
-            .apply_filter(
-                TextFilterQuery {
-                    include: "payment-svc".to_string(),
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )
-            .unwrap();
-        let filtered_hist = session
-            .compute_time_histogram_with_options(24, None, None, true, &CancelToken::new())
-            .unwrap();
-        assert!(!filtered_hist.sampled);
-        assert!(filtered_hist.filtered);
-        assert_eq!(filtered_hist.total_matched, 2);
-        assert_eq!(filtered_hist.total_errors, 2);
-        assert!(filtered_hist.peak_error_bucket_idx.is_some());
-
-        // Zoom into the first bucket (narrow slice) -> finds only the early error
-        let b0 = &filtered_hist.buckets[0];
-        let zoomed = session
-            .compute_time_histogram_with_options(
-                12,
-                Some(b0.start_ms),
-                Some(b0.end_ms),
-                true,
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(zoomed.total_matched, 1);
-        assert_eq!(zoomed.total_errors, 1);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn excerpt_supports_bookmark_context_span_line_numbers_and_markdown_report() {
-        let raw = concat!(
-            "2026-12-05T10:00:00Z INFO line-1 boot\n",
-            "2026-12-05T10:00:01Z INFO line-2 Bearer tok_abc123456\n",
-            "2026-12-05T10:00:02Z WARN line-3 slow\n",
-            "2026-12-05T10:00:03Z INFO line-4 middle\n",
-            "2026-12-05T10:00:04Z INFO line-5 middle\n",
-            "2026-12-05T10:00:05Z INFO line-6 pre-error\n",
-            "2026-12-05T10:00:06Z ERROR line-7 fatal\n",
-            "2026-12-05T10:00:07Z INFO line-8 post-error\n",
-        );
-        let handle = Arc::new(MemHandle {
-            uri: ResourceUri::parse("file:///D:/logs/clip.log").unwrap(),
-            data: Arc::new(raw.as_bytes().to_vec()),
-        });
-        let session = TextViewerSession::open(handle, "log").unwrap();
-
-        // 1. Bookmarks + context_radius=1 + line numbers (bookmarks 1 and 6 -> lines 0..=2 and 5..=7, gap between 2 and 5)
-        let ctx_res = session
-            .build_excerpt_with_options(
-                TextExcerptSource::Bookmarks,
-                &[1, 6],
-                true,
-                100,
-                &TextExcerptOptions {
-                    context_radius: 1,
-                    include_line_numbers: true,
-                    format: TextExcerptFormat::Plain,
-                    title: None,
-                    bookmark_meta: Vec::new(),
-                },
-            )
-            .unwrap();
-        assert_eq!(ctx_res.line_count, 6);
-        assert!(ctx_res.content.contains("L2 ★ |"));
-        assert!(ctx_res.content.contains("L7 ★ |"));
-        assert!(ctx_res.content.contains("[REDACTED_TOKEN]"));
-        assert!(ctx_res.content.contains("--- ... omitted 2 lines ... ---"));
-
-        // 2. BookmarkSpan (#2..=#7 => lines 1..=6 = 6 lines) formatted as Markdown incident report
-        let md_res = session
-            .build_excerpt_with_options(
-                TextExcerptSource::BookmarkSpan,
-                &[1, 6],
-                true,
-                100,
-                &TextExcerptOptions {
-                    context_radius: 0,
-                    include_line_numbers: true,
-                    format: TextExcerptFormat::Markdown,
-                    title: Some("clip.log".to_string()),
-                    bookmark_meta: vec![
-                        ExcerptBookmarkMeta {
-                            line_number: 1,
-                            note: Some("Entry request".to_string()),
-                            delta_label: Some("Start".to_string()),
-                        },
-                        ExcerptBookmarkMeta {
-                            line_number: 6,
-                            note: Some("Fatal failure".to_string()),
-                            delta_label: Some("+5.00 s".to_string()),
-                        },
-                    ],
-                },
-            )
-            .unwrap();
-        assert_eq!(md_res.line_count, 6);
-        assert!(md_res.content.contains("# Log Excerpt: clip.log"));
-        assert!(md_res.content.contains("| #2 | Start | Entry request |"));
-        assert!(md_res.content.contains("| #7 | +5.00 s | Fatal failure |"));
-        assert!(md_res.content.contains("```log"));
-        assert!(md_res.content.contains("[REDACTED_TOKEN]"));
-        assert!(!md_res.content.contains("tok_abc123456"));
     }
 
     #[test]

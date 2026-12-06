@@ -10,9 +10,9 @@ import {
   isIgnoreFile,
   parseIgnoreDocument,
   testIgnorePath,
-} from '../utils/ignoreRules';
-import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../utils/syntaxHighlight';
-import { resolveTextAdaptiveCapabilities } from '../utils/textDocumentProfile';
+} from '../components/text/utils/ignoreRules';
+import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
+import { resolveTextAdaptiveCapabilities } from '../components/text/utils/textDocumentProfile';
 
 function makeIgnoreTab(docId: number, title = '.gitignore', mimeOrExt = 'gitignore'): DocOpenResponse {
   return {
@@ -48,7 +48,7 @@ describe('.gitignore parser, static linter, path match simulator, and Rules View
     useAppStore.setState({
       tabs: [],
       activeDocId: null,
-      tabViewStates: {},
+      viewerStates: {},
     });
   });
 

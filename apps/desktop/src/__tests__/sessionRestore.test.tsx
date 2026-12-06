@@ -15,11 +15,7 @@ describe('Full workspace session & per-file view state restoration', () => {
     useAppStore.setState({
       tabs: [],
       activeDocId: null,
-      tabViewStates: {},
-      imageViewStates: {},
-      epubViewStates: {},
-      pdfViewStates: {},
-      officeViewStates: {},
+      viewerStates: {},
       recentFiles: [],
       theme: 'light',
       locale: 'en',
