@@ -6,10 +6,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zgy520/ominview/releases/latest">
-    <img src="https://img.shields.io/github/v/release/zgy520/ominview?style=flat-square&label=Release" alt="Latest Release" />
+  <a href="https://github.com/zgy520/omniview/releases/latest">
+    <img src="https://img.shields.io/github/v/release/zgy520/omniview?style=flat-square&label=Release" alt="Latest Release" />
   </a>
-  <a href="https://github.com/zgy520/ominview/releases">
+  <a href="https://github.com/zgy520/omniview/releases">
     <img src="https://img.shields.io/badge/Windows%20Installer-~7.1%20MB-2563eb?style=flat-square" alt="Installer Size" />
   </a>
   <img src="https://img.shields.io/badge/Core-Rust%202021-orange?style=flat-square" alt="Rust" />
@@ -45,7 +45,7 @@
 
 ## 🚀 Download & Install / 下载安装
 
-前往 [GitHub Releases](https://github.com/zgy520/ominview/releases/latest) 下载最新的 Windows x64 安装包：
+前往 [GitHub Releases](https://github.com/zgy520/omniview/releases/latest) 下载最新的 Windows x64 安装包：
 
 - **`OmniView_0.1.0_x64-setup.exe`**（Windows 10/11 x64，复用系统内置 Microsoft Edge WebView2）
 
@@ -109,8 +109,8 @@ OmniView/
 
 ```powershell
 # 1. 克隆仓库
-git clone https://github.com/zgy520/ominview.git
-cd ominview
+git clone https://github.com/zgy520/omniview.git
+cd omniview
 
 # 2. 获取校验版 Windows x64 pdfium.dll（内置进桌面资源目录）
 python scripts/fetch_pdfium.py
