@@ -1,0 +1,61 @@
+name: Bug Report
+description: Report a bug, rendering defect, or crash in OmniView
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: format
+    attributes:
+      label: Affected File Format / Feature
+      options:
+        - PDF
+        - Text / Code / Markdown / Logs
+        - Image
+        - EPUB
+        - Office (DOCX / XLSX / PPTX)
+        - System-Wide Snapshot / Hotkey
+        - Shell / Tabs / Themes / i18n
+        - Installer / Launch
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: OmniView Version
+      placeholder: e.g. v0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating System & Display Scaling
+      placeholder: e.g. Windows 11 24H2 (150% DPI)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Click / press ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots / Additional Context
+      description: Attach redacted screenshots or a minimal reproducible sample file if possible (please remove sensitive personal data).

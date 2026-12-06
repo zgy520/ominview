@@ -1559,7 +1559,8 @@ impl OmniViewEngine {
             enabled: personalized_consent,
             delay_ms: 1500,
             consent_required: !personalized_consent,
-            payload_ready: true,
+            // Open-source Community builds ship with no live sponsor payload.
+            payload_ready: false,
         }
     }
 }

@@ -6,6 +6,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zgy520/omniview/actions/workflows/ci.yml">
+    <img src="https://github.com/zgy520/omniview/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
+  </a>
   <a href="https://github.com/zgy520/omniview/releases/latest">
     <img src="https://img.shields.io/github/v/release/zgy520/omniview?style=flat-square&label=Release" alt="Latest Release" />
   </a>
@@ -158,11 +161,17 @@ python tests/scripts/check_architecture.py
 
 ---
 
-## 🤝 Contributing / 参与贡献
+## 🤝 Contributing & Open-Core Model / 开源定位与贡献
 
-欢迎提交 Issue 与 Pull Request！
+OmniView 采用透明的 **Open-Core（开源核心）** 演进模式：
+
+- **OmniView Core / Free 免费版永久开源（MIT）**：本仓库包含全部多格式阅读引擎（PDF / EPUB / Office / 图片 / 大文本与日志）、多标签工作区、护眼主题、系统级全局截图标注、系统级视图适应与 7 语种国际化，无广告打扰、无遥测、离线完整可用。
+- **未来可选增值扩展**：后续阶段规划的托管云中继同步、官方托管 AI 额度等云端或重型扩展将作为可选插件/服务独立提供，绝不收回或锁死开源核心功能。
+
+欢迎提交 Issue、参与 [Discussions](https://github.com/zgy520/omniview/discussions) 或贡献 Pull Request！
 
 - **新增语言支持**：只需在 `locales/<bcp47>/common.json` 添加词典并在 `locales/manifest.json` 注册，运行 `pnpm --dir apps/desktop test` 与 `python tests/scripts/check_architecture.py` 校验 Key 完整性即可，无需修改任何业务代码。
+- **安全反馈**：请参阅 [`SECURITY.md`](SECURITY.md)。
 - **提交代码前**：请确保上述 Rust 与前端测试、Clippy 和架构检查全部通过。
 
 ---
