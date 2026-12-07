@@ -9,6 +9,12 @@ async function start() {
   const isSnapshotOverlay =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('mode') === 'snapshot-overlay';
+  if (isSnapshotOverlay && typeof document !== 'undefined') {
+    document.documentElement.style.backgroundColor = 'transparent';
+    document.body.style.backgroundColor = 'transparent';
+    const rootEl = document.getElementById('root');
+    if (rootEl) rootEl.style.backgroundColor = 'transparent';
+  }
   const RootComponent = isSnapshotOverlay
     ? (await import('./components/SnapshotOverlayApp')).SnapshotOverlayApp
     : (await import('./App')).App;

@@ -20,6 +20,7 @@ pub(crate) struct AppState {
     pub(crate) allow_close: AtomicBool,
     pub(crate) attachment_temp_dirs: Mutex<HashMap<u64, Vec<PathBuf>>>,
     pub(crate) pending_screen_snapshot: Mutex<Option<PendingScreenSnapshot>>,
+    pub(crate) snapshot_overlay_bounds: Mutex<Option<(i32, i32, u32, u32)>>,
     pub(crate) snapshot_overlay_active: AtomicBool,
     pub(crate) snapshot_seq: AtomicU64,
     pub(crate) hotkey_manager: Arc<GlobalHotkeyManager>,

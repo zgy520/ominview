@@ -146,6 +146,8 @@ mod win32 {
     const SM_CYSCREEN: c_int = 1;
     const HWND_TOPMOST: isize = -1;
     const SWP_SHOWWINDOW: u32 = 0x0040;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_HIDEWINDOW: u32 = 0x0080;
 
     #[link(name = "user32")]
     extern "system" {
@@ -493,11 +495,17 @@ mod win32 {
         y: i32,
         width: u32,
         height: u32,
+        show: bool,
     ) {
         if hwnd.is_null() {
             return;
         }
         unsafe {
+            let flags = if show {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_NOACTIVATE | SWP_HIDEWINDOW
+            };
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST as *mut c_void,
@@ -505,9 +513,11 @@ mod win32 {
                 y as c_int,
                 width as c_int,
                 height as c_int,
-                SWP_SHOWWINDOW,
+                flags,
             );
-            SetForegroundWindow(hwnd);
+            if show {
+                SetForegroundWindow(hwnd);
+            }
         }
     }
 
@@ -585,14 +595,15 @@ pub fn position_topmost_overlay_hwnd(
     y: i32,
     width: u32,
     height: u32,
+    show: bool,
 ) {
     #[cfg(target_os = "windows")]
     {
-        win32::position_topmost_overlay_hwnd(hwnd_ptr, x, y, width, height);
+        win32::position_topmost_overlay_hwnd(hwnd_ptr, x, y, width, height, show);
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (hwnd_ptr, x, y, width, height);
+        let _ = (hwnd_ptr, x, y, width, height, show);
     }
 }
 

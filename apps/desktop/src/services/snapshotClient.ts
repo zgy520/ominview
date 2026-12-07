@@ -30,6 +30,11 @@ export const snapshotClient = {
     return decodeRgbaBinaryPayload(raw);
   },
 
+  async showSnapshotOverlay(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('show_snapshot_overlay');
+  },
+
   async closeSnapshotOverlay(): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke('close_snapshot_overlay');

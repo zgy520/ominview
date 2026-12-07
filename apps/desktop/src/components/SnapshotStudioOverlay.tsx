@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../services/engineClient';
 import {
@@ -52,6 +52,7 @@ interface EditingTextState {
 
 export interface SnapshotStudioOverlayProps {
   capture: SnapshotCapture | null;
+  onFramePainted?: () => void;
   onClose: () => void;
   onCopied: () => void;
   onSaved: () => void;
@@ -127,6 +128,7 @@ function findClosestSizeIdx(fontSizePx: number, scaleY: number): number {
 
 export const SnapshotStudioOverlay: React.FC<SnapshotStudioOverlayProps> = ({
   capture,
+  onFramePainted,
   onClose,
   onCopied,
   onSaved,
@@ -184,8 +186,11 @@ export const SnapshotStudioOverlay: React.FC<SnapshotStudioOverlayProps> = ({
     return () => window.removeEventListener('resize', updateSize);
   }, [capture]);
 
-  // Keep frozen background canvas painted with live mosaic previews.
-  useEffect(() => {
+  const onFramePaintedRef = useRef(onFramePainted);
+  onFramePaintedRef.current = onFramePainted;
+
+  // Paint the frozen background canvas synchronously before browser composite.
+  useLayoutEffect(() => {
     if (!capture) return;
     const canvas = bgCanvasRef.current;
     if (!canvas) return;
@@ -212,6 +217,23 @@ export const SnapshotStudioOverlay: React.FC<SnapshotStudioOverlayProps> = ({
     imgData.data.set(previewRgba);
     ctx.putImageData(imgData, 0, 0);
   }, [capture, annotations]);
+
+  // Reveal the native overlay window only after the initial frozen capture frame commits.
+  useEffect(() => {
+    if (!capture || !onFramePaintedRef.current) return;
+    let rafId: number | null = null;
+    const notify = () => onFramePaintedRef.current?.();
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(notify);
+    } else {
+      notify();
+    }
+    return () => {
+      if (rafId !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [capture]);
 
   const focusTextEditor = useCallback((moveCaretToEnd = false) => {
     const apply = () => {

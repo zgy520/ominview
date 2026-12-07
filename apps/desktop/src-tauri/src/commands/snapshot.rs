@@ -47,6 +47,13 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
             payload: captured.payload,
         });
     }
+    {
+        let mut bounds_guard = state
+            .snapshot_overlay_bounds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *bounds_guard = Some((cap_x, cap_y, cap_w, cap_h));
+    }
 
     let app_handle = app.clone();
     let app_for_ui = app.clone();
@@ -63,24 +70,27 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
                     )
                     .title("OmniView Snapshot")
                     .decorations(false)
+                    .transparent(true)
                     .shadow(false)
                     .skip_taskbar(true)
                     .always_on_top(true)
                     .resizable(false)
                     .visible(false)
-                    .focused(true)
+                    .focused(false)
                     .build()
                 };
 
             match win_res {
                 Ok(win) => {
                     let _ = win.set_always_on_top(true);
+                    // Position the overlay while keeping it hidden until the frontend paints the
+                    // captured frame onto <canvas>, eliminating the blank white flash on launch.
                     #[cfg(target_os = "windows")]
                     if let Ok(hwnd) = win.hwnd() {
-                        snapshot::position_topmost_overlay_hwnd(hwnd.0, cap_x, cap_y, cap_w, cap_h);
+                        snapshot::position_topmost_overlay_hwnd(
+                            hwnd.0, cap_x, cap_y, cap_w, cap_h, false,
+                        );
                     }
-                    let _ = win.show();
-                    let _ = win.set_focus();
                     let _ = app_for_ui.emit_to(
                         SNAPSHOT_OVERLAY_LABEL,
                         "omniview://screen-snapshot-ready",
@@ -95,6 +105,11 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
                     *guard = None;
+                    let mut bounds_guard = st
+                        .snapshot_overlay_bounds
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    *bounds_guard = None;
                 }
             }
         })
@@ -107,6 +122,11 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         *guard = None;
+        let mut bounds_guard = st
+            .snapshot_overlay_bounds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *bounds_guard = None;
         return Err(AppError::internal(
             "failed to schedule snapshot overlay on main thread",
         ));
@@ -138,6 +158,33 @@ pub(crate) fn take_pending_screen_snapshot(
     Ok(tauri::ipc::Response::new(payload))
 }
 
+/// Reveals and focuses the topmost snapshot overlay once the frontend has painted the frame.
+#[tauri::command]
+pub(crate) fn show_snapshot_overlay(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    if !state.snapshot_overlay_active.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let bounds = {
+        *state
+            .snapshot_overlay_bounds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    };
+    if let Some(win) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
+        let _ = win.set_always_on_top(true);
+        #[cfg(target_os = "windows")]
+        if let (Some((x, y, w, h)), Ok(hwnd)) = (bounds, win.hwnd()) {
+            snapshot::position_topmost_overlay_hwnd(hwnd.0, x, y, w, h, true);
+        }
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
 /// Hides the system snapshot overlay and immediately frees any retained pixel buffer.
 #[tauri::command]
 pub(crate) fn close_snapshot_overlay(
@@ -150,6 +197,13 @@ pub(crate) fn close_snapshot_overlay(
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         *guard = None;
+    }
+    {
+        let mut bounds_guard = state
+            .snapshot_overlay_bounds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *bounds_guard = None;
     }
     state.snapshot_overlay_active.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {

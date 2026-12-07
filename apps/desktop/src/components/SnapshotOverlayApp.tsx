@@ -89,6 +89,10 @@ export function SnapshotOverlayApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [capture, dismissOverlay]);
 
+  const handleFramePainted = useCallback(() => {
+    void engineClient.showSnapshotOverlay();
+  }, []);
+
   return (
     <div
       data-testid="system-snapshot-overlay-root"
@@ -96,6 +100,7 @@ export function SnapshotOverlayApp() {
     >
       <SnapshotStudioOverlay
         capture={capture}
+        onFramePainted={handleFramePainted}
         onClose={dismissOverlay}
         onCopied={dismissOverlay}
         onSaved={dismissOverlay}

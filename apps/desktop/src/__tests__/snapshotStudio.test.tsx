@@ -352,6 +352,9 @@ describe('Universal Snapshot Studio (Snipaste / WeChat style)', () => {
     const takeSpy = vi
       .spyOn(engineClient, 'takePendingScreenSnapshot')
       .mockResolvedValue(mockFrame);
+    const showSpy = vi
+      .spyOn(engineClient, 'showSnapshotOverlay')
+      .mockResolvedValue(undefined);
     const closeSpy = vi
       .spyOn(engineClient, 'closeSnapshotOverlay')
       .mockResolvedValue(undefined);
@@ -363,8 +366,12 @@ describe('Universal Snapshot Studio (Snipaste / WeChat style)', () => {
       </I18nextProvider>,
     );
 
+    expect(showSpy).not.toHaveBeenCalled();
     expect(await screen.findByTestId('snapshot-studio-overlay')).toBeInTheDocument();
     expect(takeSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(showSpy).toHaveBeenCalledTimes(1);
+    });
 
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => {
