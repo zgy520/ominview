@@ -180,8 +180,8 @@ python tests/scripts/check_architecture.py
 
 OmniView 采用透明的 **Open-Core（开源核心）** 演进模式：
 
-- **OmniView Core / Free 免费版永久开源（MIT）**：本仓库包含全部多格式阅读引擎（PDF / EPUB / Office / 图片 / 大文本与日志）、多标签工作区、护眼主题、系统级全局截图标注、系统级视图适应与 7 语种国际化，无广告打扰、无遥测、离线完整可用。
-- **未来可选增值扩展**：后续阶段规划的托管云中继同步、官方托管 AI 额度等云端或重型扩展将作为可选插件/服务独立提供，绝不收回或锁死开源核心功能。
+- **OmniView Core / Free 免费版永久开源（MIT）**：本仓库包含全部多格式阅读引擎（PDF / EPUB / Office / 图片 / 大文本与日志）、多标签工作区、护眼主题、系统级全局截图标注、系统级视图适应与 7 语种国际化，无遥测、离线完整可用。
+- **未来增值服务**：后续会增加付费功能，但基础使用永久免费，绝不收回或锁死开源核心功能。
 
 欢迎提交 Issue、参与 [Discussions](https://github.com/zgy520/omniview/discussions) 或贡献 Pull Request！
 
