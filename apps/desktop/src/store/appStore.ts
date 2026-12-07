@@ -10,6 +10,7 @@ import type {
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type DefaultViewportFitMode = 'auto' | 'fit_width' | 'fit_page' | 'actual_size';
+export type TocSide = 'left' | 'right';
 
 export interface AppState {
   tabs: DocOpenResponse[];
@@ -19,6 +20,8 @@ export interface AppState {
   theme: ThemeId;
   locale: string;
   defaultFitMode: DefaultViewportFitMode;
+  tocSide: TocSide;
+  setTocSide: (side: TocSide) => void;
   entitlement: EntitlementStatus;
   adConfig: AdSlotConfig;
   adDelayElapsed: boolean;
@@ -57,6 +60,8 @@ export const useAppStore = create<AppState>((set) => ({
   theme: 'light',
   locale: 'en',
   defaultFitMode: 'auto',
+  tocSide: 'left',
+  setTocSide: (tocSide) => set({ tocSide }),
   entitlement: { tier: 'free', offline_grace_active: false },
   adConfig: { enabled: true, delay_ms: 1500, consent_required: false, payload_ready: true },
   adDelayElapsed: false,

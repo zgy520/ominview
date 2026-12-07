@@ -29,8 +29,8 @@ export interface TextRichViewStageProps {
   richRawText: string | null;
   richLoading: boolean;
   richTooLarge: boolean;
-  onCloseMdToc: () => void;
-  onMdTocCountChange: (count: number) => void;
+  onMdTocChange: (open: boolean) => void;
+  onAdjustFontSize: (step: -1 | 1) => void;
   onMdReaderSearchCountChange: (count: number) => void;
   onSwitchToSource: () => void;
   onJumpToSourceLine: (lineNum: number) => void;
@@ -76,8 +76,8 @@ export function TextRichViewStage({
   richRawText,
   richLoading,
   richTooLarge,
-  onCloseMdToc,
-  onMdTocCountChange,
+  onMdTocChange,
+  onAdjustFontSize,
   onMdReaderSearchCountChange,
   onSwitchToSource,
   onJumpToSourceLine,
@@ -95,9 +95,9 @@ export function TextRichViewStage({
           caseSensitive={caseSensitive}
           useRegex={useRegex}
           readerHitIndex={mdReaderHitIdx}
-          onCloseToc={onCloseMdToc}
+          onTocChange={onMdTocChange}
+          onAdjustFontSize={onAdjustFontSize}
           onSwitchToSource={onSwitchToSource}
-          onTocCountChange={onMdTocCountChange}
           onReaderSearchCountChange={onMdReaderSearchCountChange}
         />
       );

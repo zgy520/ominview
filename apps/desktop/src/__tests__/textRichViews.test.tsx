@@ -6,6 +6,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { TextViewer } from '../components/TextViewer';
+import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 
 afterEach(() => {
@@ -50,6 +51,16 @@ function mockClipboard() {
 }
 
 describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header, Markdown TOC', () => {
+  it('does not show an empty outline for Markdown without headings, even with saved open state', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    render(<I18nextProvider i18n={i18n}>
+      <MarkdownViewerPane docId={810} html="<p>Just a paragraph.</p>" fontSize={14}
+        widthMode="standard" tocOpen onTocChange={vi.fn()} onAdjustFontSize={vi.fn()} />
+    </I18nextProvider>);
+    expect(screen.getByText('Just a paragraph.')).toBeVisible();
+    expect(screen.queryByTestId('md-toc-toggle-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('markdown-toc-panel')).not.toBeInTheDocument();
+  });
   it('tokenizes code languages cleanly and highlights Rust viewport lines in TextViewer', async () => {
     expect(resolveSyntaxLanguage('rs', 'main.rs')).toBe('rust');
     expect(resolveSyntaxLanguage('json', 'pkg.json')).toBe('json');
@@ -311,16 +322,29 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
       </I18nextProvider>,
     );
 
-    // Opens directly in Reader View by default for Markdown files
+    const toggle = await screen.findByRole('button', { name: 'Show table of contents' });
+    fireEvent.mouseOver(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('markdown-toc-panel')).not.toBeInTheDocument();
+    fireEvent.click(toggle);
     expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
     expect(screen.getByTestId('md-toc-item-ov-md-h-0')).toHaveTextContent('Architecture');
     expect(screen.getByTestId('md-toc-item-ov-md-h-1')).toHaveTextContent('Storage');
+    const heading = screen.getByRole('heading', { name: 'Storage' });
+    heading.scrollIntoView = vi.fn();
+    fireEvent.click(screen.getByTestId('md-toc-item-ov-md-h-1'));
+    expect(heading.scrollIntoView).toHaveBeenCalledOnce();
+    expect(toggle).toHaveAccessibleName('Hide table of contents');
 
     // Toggle TOC closed and back open
     fireEvent.click(screen.getByTestId('md-toc-toggle-btn'));
     expect(screen.queryByTestId('markdown-toc-panel')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('md-toc-toggle-btn'));
     expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
+
+    fireEvent.keyDown(screen.getByTestId('md-toc-item-ov-md-h-1'), { key: 'Escape' });
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
 
     // Code block header shows language badge and copy button copies raw fenced code
     await waitFor(() => {
@@ -408,19 +432,23 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
 
     // Reading width mode cycles Standard -> Wide -> Full -> Standard
     const widthBtn = screen.getByTestId('md-width-toggle-btn');
-    expect(widthBtn).toHaveTextContent('Standard');
+    expect(widthBtn).toHaveAccessibleName('Reading width: Standard (switch to Wide)');
     fireEvent.click(widthBtn);
-    expect(widthBtn).toHaveTextContent('Wide');
+    expect(article).toHaveClass('max-w-5xl');
+    expect(widthBtn).toHaveAccessibleName('Reading width: Wide (switch to Full)');
     fireEvent.click(widthBtn);
-    expect(widthBtn).toHaveTextContent('Full');
+    expect(article).toHaveClass('max-w-none');
+    expect(widthBtn).toHaveAccessibleName('Reading width: Full (switch to Standard)');
     fireEvent.click(widthBtn);
-    expect(widthBtn).toHaveTextContent('Standard');
+    expect(article).toHaveClass('max-w-3xl');
 
     // Print / PDF button invokes window.print()
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByTestId('md-print-btn'));
     expect(printSpy).toHaveBeenCalledTimes(1);
 
     // TOC filter appears for >= 4 headings and filters items live
+    fireEvent.click(screen.getByRole('button', { name: 'Show table of contents' }));
     const tocFilter = screen.getByTestId('md-toc-filter-input');
     fireEvent.change(tocFilter, { target: { value: 'Secur' } });
     expect(screen.getByTestId('md-toc-item-ov-md-h-3')).toBeInTheDocument();
@@ -428,7 +456,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     fireEvent.change(tocFilter, { target: { value: '' } });
 
     // In-reader search highlights matches without leaving Reader View and steps hits on Enter
-    fireEvent.click(screen.getByText('Find'));
+    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
     const searchInput = await screen.findByPlaceholderText('Find in document...');
     fireEvent.change(searchInput, { target: { value: 'OmniView' } });
     await waitFor(() => {

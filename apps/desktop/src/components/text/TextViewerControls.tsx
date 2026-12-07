@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IconReset, IconSearch, IconWrap } from '../Icons';
+import { IconFitWidth, IconMore, IconPreview, IconReset, IconSearch, IconSource, IconWrap } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
 import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
 import type { TextDocumentInfo } from '../../types/engine';
@@ -12,8 +12,6 @@ export interface TextViewerControlsProps {
   wrap: boolean;
   fontSize: number;
   viewMode: TextViewMode;
-  mdTocOpen: boolean;
-  mdTocCount: number;
   mdWidthMode: MarkdownWidthMode;
   isJsonFile: boolean;
   isIgnoreFile: boolean;
@@ -46,8 +44,7 @@ export interface TextViewerControlsProps {
   onDecreaseFont: () => void;
   onIncreaseFont: () => void;
   onToggleMarkdown: () => void;
-  onToggleMdToc: () => void;
-  onCycleMdWidth: () => void;
+  onMdWidthChange: (mode: MarkdownWidthMode) => void;
   onPrintMarkdown: () => void;
   onToggleCsvTable: () => void;
   onToggleJsonTree: () => void;
@@ -73,8 +70,6 @@ export function TextViewerControls({
   wrap,
   fontSize,
   viewMode,
-  mdTocOpen,
-  mdTocCount,
   mdWidthMode,
   isJsonFile,
   isIgnoreFile,
@@ -107,8 +102,7 @@ export function TextViewerControls({
   onDecreaseFont,
   onIncreaseFont,
   onToggleMarkdown,
-  onToggleMdToc,
-  onCycleMdWidth,
+  onMdWidthChange,
   onPrintMarkdown,
   onToggleCsvTable,
   onToggleJsonTree,
@@ -129,10 +123,39 @@ export function TextViewerControls({
   onEncodingChange,
 }: TextViewerControlsProps) {
   const { t } = useTranslation('common');
+  const markdown = info?.is_markdown ?? (adaptiveCaps.profile === 'markdown');
+  const reader = viewMode === 'markdown';
+  const nextWidth = mdWidthMode === 'standard' ? 'wide' : mdWidthMode === 'wide' ? 'full' : 'standard';
+
+  const runMenuAction = (action: () => void) => {
+    onToggleToolsMenu();
+    toolsMenuWrapRef.current?.querySelector('button')?.focus();
+    action();
+  };
 
   return (
     <>
       <ViewerMenuControls>
+        {markdown ? (
+          <>
+            <button type="button" className="ov-btn-ghost ov-md-tool" onClick={onToggleMarkdown}
+              aria-label={t(reader ? 'text_viewer.md_show_source' : 'text_viewer.md_show_reader')}>
+              {reader ? <IconSource /> : <IconPreview />}
+            </button>
+            {reader && (
+              <button type="button" data-testid="md-width-toggle-btn" className="ov-btn-ghost ov-md-tool"
+                aria-label={t('text_viewer.md_width_hint', {
+                  current: t(`text_viewer.md_width_${mdWidthMode}`), next: t(`text_viewer.md_width_${nextWidth}`),
+                })} onClick={() => onMdWidthChange(nextWidth)}>
+                <IconFitWidth />
+              </button>
+            )}
+            <button type="button" className={`ov-btn-ghost ov-md-tool ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
+              aria-label={t('text_viewer.search_toggle')} aria-pressed={searchOpen} onClick={onToggleSearch}>
+              <IconSearch />
+            </button>
+          </>
+        ) : (<>
         <button
           type="button"
           onClick={onToggleWrap}
@@ -163,50 +186,6 @@ export function TextViewerControls({
             A+
           </button>
         </div>
-
-        {info?.is_markdown && (
-          <>
-            <button
-              type="button"
-              onClick={onToggleMarkdown}
-              className={`ov-btn-ghost ${viewMode === 'markdown' ? 'ov-btn-ghost-active' : ''}`}
-            >
-              {viewMode === 'markdown'
-                ? t('text_viewer.mode_source')
-                : t('text_viewer.mode_markdown')}
-            </button>
-            {viewMode === 'markdown' && mdTocCount > 0 && (
-              <button
-                type="button"
-                data-testid="md-toc-toggle-btn"
-                onClick={onToggleMdToc}
-                className={`ov-btn-ghost ${mdTocOpen ? 'ov-btn-ghost-active' : ''}`}
-              >
-                {t('text_viewer.md_toc_toggle')}
-              </button>
-            )}
-            {viewMode === 'markdown' && (
-              <>
-                <button
-                  type="button"
-                  data-testid="md-width-toggle-btn"
-                  onClick={onCycleMdWidth}
-                  className={`ov-btn-ghost ${mdWidthMode !== 'standard' ? 'ov-btn-ghost-active' : ''}`}
-                >
-                  {t(`text_viewer.md_width_${mdWidthMode}`)}
-                </button>
-                <button
-                  type="button"
-                  data-testid="md-print-btn"
-                  onClick={onPrintMarkdown}
-                  className="ov-btn-ghost"
-                >
-                  {t('text_viewer.md_print')}
-                </button>
-              </>
-            )}
-          </>
-        )}
 
         {info?.is_csv && (
           <button
@@ -334,14 +313,16 @@ export function TextViewerControls({
           </button>
         )}
 
+        </>)}
         <div ref={toolsMenuWrapRef} className="relative">
           <button
             type="button"
             data-testid="log-tools-menu-btn"
             aria-haspopup="menu"
             aria-expanded={toolsMenuOpen}
+            aria-label={markdown ? t('text_viewer.md_more') : undefined}
             onClick={onToggleToolsMenu}
-            className={`ov-btn-ghost ${
+            className={`ov-btn-ghost ${markdown ? 'ov-md-tool' : ''} ${
               toolsMenuOpen ||
               foldAllStacks ||
               histogramOpen ||
@@ -353,14 +334,14 @@ export function TextViewerControls({
                 : ''
             }`}
           >
-            <span>{t('text_viewer.tools_menu')}</span>
+            {markdown ? <IconMore /> : <span>{t('text_viewer.tools_menu')}</span>}
             {(foldAllStacks || histogramOpen || hasSelectedTimeRange || forceLogMode) && (
               <span
                 data-testid="log-tools-active-dot"
                 className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--ov-log-info)]"
               />
             )}
-            <span className="text-[10px] opacity-70">▾</span>
+            {!markdown && <span className="text-[10px] opacity-70">▾</span>}
           </button>
 
           {toolsMenuOpen && (
@@ -369,6 +350,29 @@ export function TextViewerControls({
               role="menu"
               className="ov-popover absolute end-0 top-full z-40 mt-1 flex min-w-44 flex-col gap-0.5 rounded-lg p-1 text-xs"
             >
+              {markdown && (
+                <>
+                  <button type="button" role="menuitem" className="ov-menu-item" onClick={onDecreaseFont} disabled={fontSize <= 11}>
+                    {t('text_viewer.font_smaller')} <span className="ov-num ms-auto">{fontSize}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="ov-menu-item" onClick={onIncreaseFont} disabled={fontSize >= 26}>
+                    {t('text_viewer.font_larger')}
+                  </button>
+                  {!reader && <button type="button" role="menuitemcheckbox" aria-checked={wrap} className="ov-menu-item" onClick={onToggleWrap}>
+                    {t(wrap ? 'text_viewer.wrap_on' : 'text_viewer.wrap_off')}
+                  </button>}
+                  <button type="button" role="menuitemcheckbox" aria-checked={bookmarksOpen} className="ov-menu-item" onClick={() => runMenuAction(onToggleBookmarks)}>
+                    {t('text_viewer.bookmarks_toggle')}{bookmarkCount > 0 && ` (${bookmarkCount})`}
+                  </button>
+                  {reader && <button type="button" role="menuitem" data-testid="md-print-btn" className="ov-menu-item" onClick={() => runMenuAction(onPrintMarkdown)}>
+                    {t('text_viewer.md_print')}
+                  </button>}
+                  {adaptiveCaps.showTail && <button type="button" role="menuitemcheckbox" aria-checked={tailEnabled} className="ov-menu-item" onClick={() => runMenuAction(onToggleTail)}>
+                    {t('text_viewer.tail_toggle')}
+                  </button>}
+                  <div className="my-0.5 border-t border-[var(--ov-border-subtle)]" />
+                </>
+              )}
               <button
                 type="button"
                 role="menuitem"

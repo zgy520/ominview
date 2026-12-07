@@ -99,6 +99,8 @@ export function App() {
     theme,
     locale,
     defaultFitMode,
+    tocSide,
+    setTocSide,
     entitlement,
     adConfig,
     adDelayElapsed,
@@ -192,6 +194,7 @@ export function App() {
         savedSession,
         hotkeyStatus,
         savedDefaultFit,
+        savedTocSide,
       ] = await Promise.all([
         engineClient.docListRecent(12),
         engineClient.entitlementStatus(),
@@ -203,12 +206,14 @@ export function App() {
         engineClient.prefsGet<WorkspaceSessionState>('workspace_session'),
         engineClient.getSnapshotHotkeyStatus(),
         engineClient.prefsGet<DefaultViewportFitMode>('default_fit_mode'),
+        engineClient.prefsGet<string>('reader_toc_side'),
       ]);
       if (cancelled) return;
       setRecentFiles(recent);
       setEntitlement(ent);
       setAdConfig(adCfg);
       setSnapshotHotkey(hotkeyStatus);
+      setTocSide(savedTocSide === 'right' ? 'right' : 'left');
       if (
         savedDefaultFit === 'auto' ||
         savedDefaultFit === 'fit_width' ||
@@ -1428,6 +1433,11 @@ export function App() {
           setSnapshotHotkey(next);
         }}
         defaultFitMode={defaultFitMode}
+        tocSide={tocSide}
+        onChangeTocSide={async (side) => {
+          setTocSide(side);
+          await engineClient.prefsSet('reader_toc_side', side);
+        }}
         onChangeDefaultFitMode={handleDefaultFitChange}
       />
 

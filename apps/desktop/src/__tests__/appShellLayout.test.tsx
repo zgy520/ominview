@@ -132,6 +132,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => key === 'reader_toc_side' ? 'right' : null);
+    const savePref = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     const supportedList = [
       'UTF-8',
@@ -222,11 +224,27 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
 
     // Row 2 contextual menu shows text controls (encoding is in bottom status bar, not menu)
     const menuSlot = screen.getByTestId('contextual-menu-slot');
-    await waitFor(() => {
-      expect(within(menuSlot).getByText('Wrap Off')).toBeInTheDocument();
-    });
+    const source = await within(menuSlot).findByRole('button', { name: 'Switch to source view' });
+    const actions = within(menuSlot).getAllByRole('button');
+    expect(actions).toHaveLength(4);
+    for (const button of actions) {
+      expect(button.querySelector('svg')).not.toBeNull();
+      expect(button.textContent).toBe('');
+      expect(button).toHaveAccessibleName();
+    }
     expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
-    expect(within(menuSlot).getByText('Find')).toBeInTheDocument();
+    expect(within(menuSlot).getByRole('button', { name: 'Find' })).toBeInTheDocument();
+
+    // Restore the global side preference, then change it with this outline open.
+    const edge = screen.getByRole('button', { name: 'Show table of contents' });
+    expect(edge.parentElement).toHaveAttribute('data-side', 'right');
+    fireEvent.click(edge);
+    fireEvent.click(screen.getByRole('button', { name: 'Subscription & Ad Privacy' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Markdown outline position' }), { target: { value: 'left' } });
+    expect(savePref).toHaveBeenCalledWith('reader_toc_side', 'left');
+    expect(edge.parentElement).toHaveAttribute('data-side', 'left');
+    expect(edge).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
 
     // Bottom status bar shows file metrics, live line stats, and globalized encoding switcher
     const statusbar = screen.getByTestId('app-statusbar');
@@ -234,9 +252,11 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(within(statusbar).getByText('2 KB')).toBeInTheDocument();
     expect(await within(statusbar).findByText('12 lines')).toBeInTheDocument();
     // Markdown files open in Reader View by default; switching to Source reveals line indicator
-    expect(within(menuSlot).getByText('Source')).toBeInTheDocument();
-    fireEvent.click(within(menuSlot).getByText('Source'));
+    fireEvent.click(source);
     expect(within(statusbar).getByText('Ln 1')).toBeInTheDocument();
+    fireEvent.click(within(menuSlot).getByRole('button', { name: 'More' }));
+    expect(within(menuSlot).getByRole('menuitemcheckbox', { name: 'Wrap Off' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     const encodingSelect = within(statusbar).getByLabelText('Encoding') as HTMLSelectElement;
     expect(encodingSelect.value).toBe('UTF-8');

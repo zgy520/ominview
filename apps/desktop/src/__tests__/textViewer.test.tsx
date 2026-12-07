@@ -80,9 +80,17 @@ describe('TextViewer component', () => {
     ).toBeInTheDocument();
     expect(engineClient.textRenderMarkdown).toHaveBeenCalledWith(1);
 
+    const article = screen.getByTestId('md-article');
+    const fontWheel = { ctrlKey: true, cancelable: true, deltaY: -120 };
+    expect(fireEvent.wheel(article, { ...fontWheel, ctrlKey: false })).toBe(true);
+    expect(article.style.fontSize).toBe('14px');
+    expect(fireEvent.wheel(article, fontWheel)).toBe(false);
+    expect(article.style.fontSize).toBe('15px');
+
     // Toggle to Source view and verify raw decoded viewport lines
-    fireEvent.click(screen.getByText('Source'));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to source view' }));
     expect(await screen.findByText('# Hello OmniView')).toBeInTheDocument();
+    expect(fireEvent.wheel(screen.getByTestId('text-virtual-scroller'), fontWheel)).toBe(true);
     expect(screen.getByText('Second line')).toBeInTheDocument();
 
     const select = screen.getByLabelText('Encoding');
@@ -91,11 +99,15 @@ describe('TextViewer component', () => {
       expect(engineClient.textSetEncoding).toHaveBeenCalledWith(1, 'GB18030');
     });
 
-    const readerBtn = screen.getByText('Reader View');
+    const readerBtn = screen.getByRole('button', { name: 'Switch to reader view' });
     fireEvent.click(readerBtn);
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1, name: 'Hello OmniView' })).toBeInTheDocument();
     });
+    const reopened = screen.getByTestId('md-article');
+    expect(reopened.style.fontSize).toBe('15px');
+    expect(fireEvent.wheel(reopened, { ...fontWheel, deltaY: 120 })).toBe(false);
+    expect(reopened.style.fontSize).toBe('14px');
   });
 
   it('aligns scrollTop with rendered viewport immediately when opening a restored anchor line', async () => {

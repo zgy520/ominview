@@ -354,7 +354,8 @@ describe('Full-text views past the 500-line viewport cap (no silent truncation)'
           fontSize={14}
           widthMode="standard"
           tocOpen={true}
-          onCloseToc={() => {}}
+          onTocChange={() => {}}
+          onAdjustFontSize={() => {}}
         />
       </I18nextProvider>,
     );

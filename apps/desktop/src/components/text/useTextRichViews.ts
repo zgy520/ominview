@@ -68,8 +68,7 @@ export function useTextRichViews({
   needsScrollSyncRef,
 }: UseTextRichViewsParams) {
   const [markdownHtml, setMarkdownHtml] = useState<string>('');
-  const [mdTocOpen, setMdTocOpen] = useState<boolean>(initialMdTocOpen ?? true);
-  const [mdTocCount, setMdTocCount] = useState<number>(0);
+  const [mdTocOpen, setMdTocOpen] = useState<boolean>(initialMdTocOpen ?? false);
   const [mdWidthMode, setMdWidthMode] = useState<MarkdownWidthMode>(() => {
     if (initialMdWidthMode) return initialMdWidthMode;
     return useAppStore.getState().defaultFitMode === 'fit_width' ? 'full' : 'standard';
@@ -219,7 +218,6 @@ export function useTextRichViews({
     (restoredMdTocOpen: boolean, restoredMdWidthMode: MarkdownWidthMode) => {
       setMarkdownHtml('');
       setMdTocOpen(restoredMdTocOpen);
-      setMdTocCount(0);
       setMdWidthMode(restoredMdWidthMode);
       setMdReaderHitCount(0);
       setMdReaderHitIdx(0);
@@ -401,8 +399,6 @@ export function useTextRichViews({
     markdownHtml,
     mdTocOpen,
     setMdTocOpen,
-    mdTocCount,
-    setMdTocCount,
     mdWidthMode,
     setMdWidthMode,
     mdReaderHitCount,

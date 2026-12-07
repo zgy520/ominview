@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildMarkdownLocalImageUrl } from '../../services/engineClient';
+import { useAppStore } from '../../store/appStore';
+import { IconChevronLeft, IconChevronRight } from '../Icons';
 import type { MarkdownWidthMode } from '../../types/text';
 import {
   resolveSyntaxLanguage,
@@ -25,9 +27,9 @@ interface MarkdownViewerPaneProps {
   caseSensitive?: boolean;
   useRegex?: boolean;
   readerHitIndex?: number;
-  onCloseToc: () => void;
+  onTocChange: (open: boolean) => void;
+  onAdjustFontSize: (step: -1 | 1) => void;
   onSwitchToSource?: () => void;
-  onTocCountChange?: (count: number) => void;
   onReaderSearchCountChange?: (count: number) => void;
 }
 
@@ -134,12 +136,15 @@ export function MarkdownViewerPane({
   caseSensitive = false,
   useRegex = false,
   readerHitIndex = 0,
-  onCloseToc,
+  onTocChange,
+  onAdjustFontSize,
   onSwitchToSource,
-  onTocCountChange,
   onReaderSearchCountChange,
 }: MarkdownViewerPaneProps) {
   const { t } = useTranslation('common');
+  const tocSide = useAppStore((s) => s.tocSide);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
   const searchMarksRef = useRef<HTMLElement[]>([]);
@@ -154,6 +159,33 @@ export function MarkdownViewerPane({
 
   const copyLabel = t('text_viewer.md_copy_code');
   const copiedLabel = t('text_viewer.json_copied');
+
+  useEffect(() => {
+    const viewport = scrollRef.current;
+    if (!viewport) return;
+    let pixels = 0;
+    let lastTime = 0;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey ||
+          Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
+        pixels = 0;
+        return;
+      }
+      // Handle zoom here, including at the size limits, before WebView2 can zoom the shell.
+      event.preventDefault();
+      if (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+        // Smooth wheels may send a burst of tiny deltas for a single notch.
+        if (pixels * event.deltaY < 0 || event.timeStamp - lastTime > 250) pixels = 0;
+        pixels += event.deltaY;
+        lastTime = event.timeStamp;
+        if (Math.abs(pixels) < 24) return;
+      }
+      pixels = 0;
+      onAdjustFontSize(event.deltaY < 0 ? 1 : -1);
+    };
+    viewport.addEventListener('wheel', onWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', onWheel);
+  }, [docId, onAdjustFontSize]);
 
   // Dismiss image lightbox on Escape (capture phase so underlying search bar stays open)
   useEffect(() => {
@@ -174,7 +206,6 @@ export function MarkdownViewerPane({
     const article = articleRef.current;
     if (!article) {
       setTocItems([]);
-      onTocCountChange?.(0);
       return;
     }
 
@@ -201,7 +232,6 @@ export function MarkdownViewerPane({
     setTocItems(nextToc);
     setActiveId(nextToc[0]?.id ?? null);
     setProgressPct(0);
-    onTocCountChange?.(nextToc.length);
 
     // 2. Hydrate local relative images & attach click-to-lightbox
     const cleanups: Array<() => void> = [];
@@ -336,7 +366,7 @@ export function MarkdownViewerPane({
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [docId, html, copyLabel, copiedLabel, onTocCountChange]);
+  }, [docId, html, copyLabel, copiedLabel]);
 
   const onReaderSearchCountChangeRef = useRef(onReaderSearchCountChange);
   onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
@@ -403,6 +433,11 @@ export function MarkdownViewerPane({
     setActiveId(current);
   };
 
+  const closeToc = () => {
+    onTocChange(false);
+    toggleRef.current?.focus({ preventScroll: true });
+  };
+
   const handleJumpHeading = (id: string) => {
     setActiveId(id);
     const article = articleRef.current;
@@ -411,13 +446,14 @@ export function MarkdownViewerPane({
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+    if (panelRef.current && getComputedStyle(panelRef.current).position === 'absolute') closeToc();
   };
 
   const widthClass =
     widthMode === 'full' ? 'max-w-none' : widthMode === 'wide' ? 'max-w-5xl' : 'max-w-3xl';
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {isTruncatedLarge && (
         <div
           data-testid="md-truncated-banner"
@@ -437,28 +473,42 @@ export function MarkdownViewerPane({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          className="min-h-0 flex-1 overflow-auto p-6"
-        >
-          <article
-            ref={articleRef}
-            data-testid="md-article"
-            className={`ov-markdown mx-auto ${widthClass}`}
-            style={{ fontSize: `${fontSize}px` }}
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
-        </div>
-
+      <div
+        className="ov-md-stage relative flex min-h-0 min-w-0 flex-1"
+        data-side={tocSide}
+        data-open={tocOpen && tocItems.length > 0}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && panelRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeToc();
+          }
+        }}
+      >
+        {tocItems.length > 0 && (
+          <button
+            ref={toggleRef}
+            type="button"
+            data-testid="md-toc-toggle-btn"
+            className="ov-md-toc-handle"
+            aria-expanded={tocOpen}
+            aria-controls={tocOpen ? `md-toc-${docId}` : undefined}
+            aria-label={t(tocOpen ? 'text_viewer.md_toc_close' : 'text_viewer.md_toc_open')}
+            title={t(tocOpen ? 'text_viewer.md_toc_close' : 'text_viewer.md_toc_open')}
+            onClick={() => onTocChange(!tocOpen)}
+          >
+            {(tocSide === 'left') !== tocOpen ? <IconChevronRight /> : <IconChevronLeft />}
+          </button>
+        )}
         {tocOpen && tocItems.length > 0 && (
           <aside
+            ref={panelRef}
+            id={`md-toc-${docId}`}
             data-testid="markdown-toc-panel"
             aria-label={t('text_viewer.md_toc_title')}
-            className="flex w-64 shrink-0 flex-col border-s border-[var(--ov-border)] bg-[var(--ov-chrome)] text-xs"
+            className="ov-md-toc-panel flex min-h-0 min-w-0 shrink-0 flex-col bg-[var(--ov-chrome)] text-xs"
           >
-            <div className="flex items-center justify-between border-b border-[var(--ov-border-subtle)] px-3 py-2">
+            <div className="flex items-center border-b border-[var(--ov-border-subtle)] px-8 py-2">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-[var(--ov-fg)]">
                   {t('text_viewer.md_toc_title')}
@@ -467,15 +517,6 @@ export function MarkdownViewerPane({
                   {tocItems.length}
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="md-toc-close-btn"
-                onClick={onCloseToc}
-                aria-label={t('text_viewer.search_close')}
-                className="ov-btn-ghost px-1.5 text-sm leading-none"
-              >
-                ×
-              </button>
             </div>
             {tocItems.length >= 4 && (
               <div className="border-b border-[var(--ov-border-subtle)] px-2 py-1.5">
@@ -499,6 +540,7 @@ export function MarkdownViewerPane({
                       <button
                         type="button"
                         data-testid={`md-toc-item-${item.id}`}
+                        aria-current={isActive ? 'location' : undefined}
                         onClick={() => handleJumpHeading(item.id)}
                         style={{ paddingInlineStart: `${indentPx}px` }}
                         className={`w-full truncate rounded py-1 pe-2 text-start text-[11px] transition-colors ${
@@ -517,6 +559,15 @@ export function MarkdownViewerPane({
             </nav>
           </aside>
         )}
+        <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 min-w-0 flex-1 overflow-auto px-9 py-6">
+          <article
+            ref={articleRef}
+            data-testid="md-article"
+            className={`ov-markdown mx-auto ${widthClass}`}
+            style={{ fontSize: `${fontSize}px` }}
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        </div>
       </div>
 
       {/* Bottom 2px Reading Progress Bar (physically separated from top tab strip) */}

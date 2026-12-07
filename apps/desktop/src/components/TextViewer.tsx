@@ -93,6 +93,9 @@ export function TextViewer({ tab }: TextViewerProps) {
   const [startLine, setStartLine] = useState<number>(initialLine);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? 14);
+  const adjustFontSize = useCallback((step: -1 | 1) => {
+    setFontSize((size) => Math.max(11, Math.min(26, size + step)));
+  }, []);
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
   const [selectedWord, setSelectedWord] = useState<string>('');
   const [viewportHeight, setViewportHeight] = useState<number>(600);
@@ -295,7 +298,7 @@ export function TextViewer({ tab }: TextViewerProps) {
     focusedLineNumber: null as number | null,
     tailEnabled: false,
     forceLogMode: false,
-    mdTocOpen: true,
+    mdTocOpen: false,
     mdWidthMode: 'standard' as MarkdownWidthMode,
   });
   latestStateRef.current = {
@@ -539,7 +542,7 @@ export function TextViewer({ tab }: TextViewerProps) {
     const restoredFocusedLineNum = currentSavedView?.focusedLineNumber ?? null;
     const restoredTailEnabled = currentSavedView?.tailEnabled ?? false;
     const restoredForceLogMode = currentSavedView?.forceLogMode ?? false;
-    const restoredMdTocOpen = currentSavedView?.mdTocOpen ?? true;
+    const restoredMdTocOpen = currentSavedView?.mdTocOpen ?? false;
     const restoredMdWidthMode: MarkdownWidthMode = currentSavedView?.mdWidthMode ?? 'standard';
 
     const restoredSearch: RestoreSearchStateParams = {
@@ -1623,8 +1626,8 @@ export function TextViewer({ tab }: TextViewerProps) {
             richRawText={richViews.richRawText}
             richLoading={richViews.richLoading}
             richTooLarge={richViews.richTooLarge}
-            onCloseMdToc={() => richViews.setMdTocOpen(false)}
-            onMdTocCountChange={richViews.setMdTocCount}
+            onMdTocChange={richViews.setMdTocOpen}
+            onAdjustFontSize={adjustFontSize}
             onMdReaderSearchCountChange={(count) => {
               richViews.setMdReaderHitCount(count);
               richViews.setMdReaderHitIdx(0);
@@ -1908,8 +1911,6 @@ export function TextViewer({ tab }: TextViewerProps) {
         wrap={wrap}
         fontSize={fontSize}
         viewMode={viewMode}
-        mdTocOpen={richViews.mdTocOpen}
-        mdTocCount={richViews.mdTocCount}
         mdWidthMode={richViews.mdWidthMode}
         isJsonFile={richViews.isJsonFile}
         isIgnoreFile={richViews.isIgnoreDoc}
@@ -1943,15 +1944,10 @@ export function TextViewer({ tab }: TextViewerProps) {
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
         onToggleWrap={() => setWrap((w) => !w)}
-        onDecreaseFont={() => setFontSize((s) => Math.max(11, s - 1))}
-        onIncreaseFont={() => setFontSize((s) => Math.min(26, s + 1))}
+        onDecreaseFont={() => adjustFontSize(-1)}
+        onIncreaseFont={() => adjustFontSize(1)}
         onToggleMarkdown={() => void richViews.handleToggleMarkdown()}
-        onToggleMdToc={() => richViews.setMdTocOpen((open) => !open)}
-        onCycleMdWidth={() =>
-          richViews.setMdWidthMode((m) =>
-            m === 'standard' ? 'wide' : m === 'wide' ? 'full' : 'standard',
-          )
-        }
+        onMdWidthChange={richViews.setMdWidthMode}
         onPrintMarkdown={() => window.print()}
         onToggleCsvTable={() => {
           if (viewMode === 'csv_table') {

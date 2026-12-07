@@ -557,6 +557,73 @@ body,
   background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
 
+.ov-md-stage {
+  container-type: inline-size;
+  --toc-width: min(16rem, 75%);
+  --handle-offset: 0.375rem;
+}
+.ov-md-stage[data-open="true"] { --handle-offset: calc(var(--toc-width) - 1.75rem); }
+/* Map a physical side preference to logical layout in either writing direction. */
+.ov-md-stage:is([data-side="left"]:dir(ltr), [data-side="right"]:dir(rtl)) {
+  --panel-start: 0;
+  --panel-end: auto;
+  --panel-order: -1;
+  --handle-start: var(--handle-offset);
+  --handle-end: auto;
+}
+.ov-md-toc-panel {
+  inline-size: var(--toc-width);
+  order: var(--panel-order, 1);
+  border-inline: 1px solid var(--ov-border-subtle);
+}
+.ov-md-toc-panel .ov-input { min-inline-size: 0; }
+.ov-md-toc-handle {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 0.3rem;
+  inset-inline-start: var(--handle-start, auto);
+  inset-inline-end: var(--handle-end, var(--handle-offset));
+  display: grid;
+  place-items: center;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  border: 1px solid var(--ov-border-subtle);
+  border-radius: 0.375rem;
+  background: var(--ov-bg);
+  color: var(--ov-muted);
+  cursor: pointer;
+}
+.ov-md-toc-handle:hover { color: var(--ov-fg); background: var(--ov-surface); }
+@container (max-width: 40rem) {
+  .ov-md-toc-panel {
+    position: absolute;
+    z-index: 1;
+    inset-block: 0;
+    inset-inline-start: var(--panel-start, auto);
+    inset-inline-end: var(--panel-end, 0);
+    box-shadow: var(--ov-shadow);
+  }
+}
+.ov-md-tool { position: relative; }
+.ov-md-tool:is(:hover, :focus-visible):not([aria-expanded="true"])::after {
+  content: attr(aria-label);
+  position: absolute;
+  inset-block-start: calc(100% + 0.25rem);
+  inset-inline-end: 0;
+  z-index: 40;
+  inline-size: max-content;
+  max-inline-size: min(16rem, 55vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--ov-popover-border);
+  border-radius: 0.375rem;
+  background: var(--ov-popover-bg);
+  color: var(--ov-popover-fg);
+  box-shadow: var(--ov-shadow);
+  pointer-events: none;
+}
+
 .ov-markdown {
   color: var(--ov-fg);
   line-height: 1.72;
@@ -774,6 +841,7 @@ body,
   .ov-statusbar,
   .ov-searchbar,
   [data-testid="markdown-toc-panel"],
+  .ov-md-toc-handle,
   [data-testid="md-progress-bar"],
   [data-testid="pdf-progress-bar"],
   [data-testid="prose-progress-bar"],

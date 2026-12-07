@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { DefaultViewportFitMode } from '../store/appStore';
+import type { DefaultViewportFitMode, TocSide } from '../store/appStore';
 import type { EntitlementStatus, GlobalHotkeyStatus } from '../types/engine';
 
 const HOTKEY_PRESETS = ['Ctrl+Shift+A', 'Alt+A', 'Ctrl+Alt+A', 'Ctrl+Shift+S', 'F1', 'off'] as const;
@@ -22,6 +22,8 @@ interface EntitlementModalProps {
   snapshotHotkey?: GlobalHotkeyStatus | null;
   onChangeSnapshotHotkey?: (shortcut: string) => Promise<void>;
   defaultFitMode?: DefaultViewportFitMode;
+  tocSide?: TocSide;
+  onChangeTocSide?: (side: TocSide) => Promise<void>;
   onChangeDefaultFitMode?: (mode: DefaultViewportFitMode) => Promise<void>;
 }
 
@@ -36,6 +38,8 @@ export function EntitlementModal({
   snapshotHotkey,
   onChangeSnapshotHotkey,
   defaultFitMode = 'auto',
+  tocSide = 'left',
+  onChangeTocSide,
   onChangeDefaultFitMode,
 }: EntitlementModalProps) {
   const { t } = useTranslation('common');
@@ -129,6 +133,19 @@ export function EntitlementModal({
             <p className="text-xs text-[var(--ov-muted)]">
               {t('viewport_fit.default_pref_desc')}
             </p>
+            {onChangeTocSide && (
+              <label className="flex items-center justify-between gap-2 text-xs">
+                {t('text_viewer.md_toc_side')}
+                <select
+                  value={tocSide}
+                  onChange={(e) => void onChangeTocSide(e.target.value === 'right' ? 'right' : 'left')}
+                  className="rounded border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 py-1"
+                >
+                  <option value="left">{t('text_viewer.md_side_left')}</option>
+                  <option value="right">{t('text_viewer.md_side_right')}</option>
+                </select>
+              </label>
+            )}
           </div>
         )}
 
