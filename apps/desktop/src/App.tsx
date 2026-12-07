@@ -17,6 +17,7 @@ import {
   IconFolderOpen,
   IconHome,
   IconPlus,
+  IconRotateCw,
   IconSearch,
   IconSettings,
   IconSnapshot,
@@ -158,10 +159,13 @@ export function App() {
   const fileMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const viewMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const tabMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const openUriRef = useRef<(uri: string) => Promise<void>>(async () => {});
   const pickFilesRef = useRef<() => Promise<void>>(async () => {});
   const closeTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
+  const reloadTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
+  const reloadingDocIdRef = useRef<number | null>(null);
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
   const sessionHydratedRef = useRef<boolean>(false);
   const closingWindowRef = useRef<boolean>(false);
@@ -434,6 +438,32 @@ export function App() {
     }
   }
 
+  async function handleReloadTab(docId: number) {
+    setFileContextMenu(null);
+    const target = useAppStore.getState().tabs.find((tb) => tb.doc_id === docId);
+    if (!target || reloadingDocIdRef.current === docId) return;
+    reloadingDocIdRef.current = docId;
+    try {
+      await flushViewerState(docId);
+      const reopened = await engineClient.docOpen(target.uri);
+      replaceTab(docId, reopened);
+      await engineClient.docClose(docId);
+      const recent = await engineClient.docListRecent(12);
+      setRecentFiles(recent);
+    } catch (err) {
+      const payload = (err as AppErrorPayload) ?? {
+        code: 'INTERNAL_ERROR',
+        params: { detail: String(err) },
+        recoverable: true,
+      };
+      setLastError(payload);
+    } finally {
+      if (reloadingDocIdRef.current === docId) {
+        reloadingDocIdRef.current = null;
+      }
+    }
+  }
+
   async function handleCloseTab(docId: number) {
     await flushViewerState(docId);
     await engineClient.docClose(docId);
@@ -476,8 +506,8 @@ export function App() {
   function openFileContextMenu(e: ReactMouseEvent, uri: string, docId: number | null) {
     e.preventDefault();
     e.stopPropagation();
-    const menuWidth = 216;
-    const menuHeight = docId !== null ? 148 : 52;
+    const menuWidth = 224;
+    const menuHeight = docId !== null ? 184 : 52;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
     const x = Math.max(8, Math.min(e.clientX, vw - menuWidth));
@@ -486,6 +516,34 @@ export function App() {
     setViewMenuOpen(false);
     setTabMenuOpen(false);
     setFileContextMenu({ x, y, uri, docId });
+  }
+
+  function handleAppContextMenu(e: ReactMouseEvent<HTMLDivElement>) {
+    if (e.defaultPrevented) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    // Always suppress WebView2's native browser context menu (which exposes page Reload).
+    e.preventDefault();
+    if (
+      activeTab &&
+      !snapshotCapture &&
+      !paletteOpen &&
+      !entitlementOpen &&
+      target &&
+      mainWorkspaceRef.current?.contains(target)
+    ) {
+      openFileContextMenu(e, activeTab.uri, activeTab.doc_id);
+    } else {
+      setFileContextMenu(null);
+    }
   }
 
   async function handleCopyFilePath(fullPath: string) {
@@ -518,6 +576,7 @@ export function App() {
   openUriRef.current = handleOpenUri;
   pickFilesRef.current = handlePickFiles;
   closeTabRef.current = handleCloseTab;
+  reloadTabRef.current = handleReloadTab;
 
   const showShellToast = useCallback((message: string) => {
     setShellToast(message);
@@ -597,6 +656,24 @@ export function App() {
           const step = e.shiftKey ? -1 : 1;
           const nextIdx = (Math.max(0, curIdx) + step + state.tabs.length) % state.tabs.length;
           selectTab(state.tabs[nextIdx].doc_id);
+        }
+      } else if (mod && !e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        const modalOpen = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+        const curActive = useAppStore.getState().activeDocId;
+        if (!modalOpen && curActive !== null) {
+          void reloadTabRef.current(curActive);
+        }
+      } else if (e.key === 'F5' && !mod && !e.altKey) {
+        const state = useAppStore.getState();
+        const curTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
+        // Preserve PdfViewer's F5 presentation shortcut; prevent WebView2 full-app reload elsewhere.
+        if (curTab?.viewer_kind !== 'pdf') {
+          e.preventDefault();
+          const modalOpen = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+          if (!modalOpen && curTab) {
+            void reloadTabRef.current(curTab.doc_id);
+          }
         }
       } else if (mod && e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1;
@@ -700,7 +777,10 @@ export function App() {
 
   return (
     <ShellSlotsProvider menuSlot={menuSlotEl} statusSlot={statusSlotEl}>
-      <div className="relative flex h-full flex-col bg-[var(--ov-bg)] text-[var(--ov-fg)]">
+      <div
+        onContextMenu={handleAppContextMenu}
+        className="relative flex h-full flex-col bg-[var(--ov-bg)] text-[var(--ov-fg)]"
+      >
         {/* Part 1: Top Title & Active File Path Bar (34px; hidden in Zen Mode) */}
         <header
           data-testid="app-titlebar"
@@ -1148,7 +1228,7 @@ export function App() {
       )}
 
       {/* Main Content Workspace */}
-      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <main ref={mainWorkspaceRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {activeTab ? (
           <Suspense
             fallback={
@@ -1452,6 +1532,26 @@ export function App() {
           }}
           className="ov-popover fixed z-50 flex min-w-52 flex-col rounded-lg p-1 text-xs"
         >
+          {fileContextMenu.docId !== null && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="ctx-reload-file-btn"
+              onClick={() => {
+                const targetDocId = fileContextMenu.docId;
+                if (targetDocId !== null) {
+                  void handleReloadTab(targetDocId);
+                }
+              }}
+              className="ov-menu-item justify-between gap-3"
+            >
+              <span className="flex items-center gap-2">
+                <IconRotateCw size={13} className="shrink-0 text-[var(--ov-accent)]" />
+                <span>{t('app_shell.reload_file')}</span>
+              </span>
+              <kbd className="ov-kbd">Ctrl+R</kbd>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"

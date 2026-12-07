@@ -303,4 +303,117 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(screen.getByTestId('contextual-menu-slot')).toBeEmptyDOMElement();
     expect(within(statusbar).getByText('Ready')).toBeInTheDocument();
   });
+
+  it('suppresses WebView2 native context menu and reloads only the targeted file on right-click Reload or Ctrl+R', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 1,
+      indexing_complete: true,
+      is_markdown: true,
+      is_csv: false,
+      file_size: 64,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [{ line_number: 0, byte_offset: 0, text: '# Initial', truncated: false, total_line_bytes: 9 }],
+    });
+    const renderMdSpy = vi
+      .spyOn(engineClient, 'textRenderMarkdown')
+      .mockResolvedValueOnce('<h1>Initial</h1>')
+      .mockResolvedValueOnce('<h1>Updated From Disk</h1>');
+
+    const reloadedTextTab: DocOpenResponse = {
+      ...textTab,
+      doc_id: 201,
+      open_ms: 3,
+    };
+    const keyboardReloadedTextTab: DocOpenResponse = {
+      ...textTab,
+      doc_id: 301,
+      open_ms: 2,
+    };
+    const docOpenSpy = vi
+      .spyOn(engineClient, 'docOpen')
+      .mockResolvedValueOnce(reloadedTextTab)
+      .mockResolvedValueOnce(keyboardReloadedTextTab);
+    const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+
+    useAppStore.setState({
+      tabs: [textTab, imageTab],
+      activeDocId: textTab.doc_id,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Initial' })).toBeInTheDocument();
+
+    // Right-clicking on the app toolbar suppresses native WebView2 menu without opening file menu
+    const toolbar = screen.getByTestId('app-titlebar');
+    const toolbarCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    toolbar.dispatchEvent(toolbarCtx);
+    expect(toolbarCtx.defaultPrevented).toBe(true);
+    expect(screen.queryByTestId('file-context-menu')).not.toBeInTheDocument();
+
+    // Right-clicking inside an active Markdown document opens OmniView's context menu and suppresses browser menu
+    const article = screen.getByTestId('md-article');
+    const docCtx = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 120,
+      clientY: 160,
+    });
+    article.dispatchEvent(docCtx);
+    expect(docCtx.defaultPrevented).toBe(true);
+
+    const ctxMenu = await screen.findByTestId('file-context-menu');
+    fireEvent.click(within(ctxMenu).getByTestId('ctx-reload-file-btn'));
+
+    await waitFor(() => {
+      expect(docOpenSpy).toHaveBeenCalledWith(textTab.uri);
+      expect(docCloseSpy).toHaveBeenCalledWith(textTab.doc_id);
+      expect(screen.getByRole('heading', { level: 1, name: 'Updated From Disk' })).toBeInTheDocument();
+    });
+
+    // Only the targeted tab was replaced; the sibling image tab remains open and untouched
+    expect(useAppStore.getState().tabs.map((t) => t.doc_id)).toEqual([
+      reloadedTextTab.doc_id,
+      imageTab.doc_id,
+    ]);
+    expect(useAppStore.getState().activeDocId).toBe(reloadedTextTab.doc_id);
+    expect(docCloseSpy).not.toHaveBeenCalledWith(imageTab.doc_id);
+    expect(renderMdSpy).toHaveBeenCalledTimes(2);
+
+    // Ctrl+R prevents browser reload and reloads only the active document
+    const ctrlREvent = new KeyboardEvent('keydown', {
+      key: 'r',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlREvent);
+    expect(ctrlREvent.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(docOpenSpy).toHaveBeenCalledTimes(2);
+      expect(docCloseSpy).toHaveBeenCalledWith(reloadedTextTab.doc_id);
+      expect(useAppStore.getState().activeDocId).toBe(keyboardReloadedTextTab.doc_id);
+    });
+
+    // Right-clicking inside an editable input preserves native Cut/Copy/Paste menu
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const findInput = await screen.findByPlaceholderText('Find in document...');
+    const inputCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    findInput.dispatchEvent(inputCtx);
+    expect(inputCtx.defaultPrevented).toBe(false);
+  });
 });

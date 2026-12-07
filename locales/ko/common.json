@@ -26,6 +26,7 @@
     "settings_account": "구독 및 개인정보 설정",
     "open_multi_cta": "파일 열기 (다중 선택)",
     "reveal_in_folder": "파일 위치 열기",
+    "reload_file": "현재 파일 다시 불러오기",
     "window_minimize": "최소화",
     "window_maximize": "최대화 / 복원",
     "window_close": "닫기",

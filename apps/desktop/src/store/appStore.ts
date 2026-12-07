@@ -106,9 +106,13 @@ export const useAppStore = create<AppState>((set) => ({
       const nextTabs =
         idx >= 0 ? state.tabs.map((t, i) => (i === idx ? newDoc : t)) : [...state.tabs, newDoc];
       const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
+      const nextActive =
+        state.activeDocId === oldDocId || state.activeDocId === null
+          ? newDoc.doc_id
+          : state.activeDocId;
       return {
         tabs: nextTabs,
-        activeDocId: newDoc.doc_id,
+        activeDocId: nextActive,
         viewerStates: restViewerStates,
         lastError: null,
       };

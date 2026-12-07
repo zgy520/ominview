@@ -26,6 +26,7 @@
     "settings_account": "订阅与隐私合规",
     "open_multi_cta": "选择文件（支持多选）",
     "reveal_in_folder": "打开文件所在目录",
+    "reload_file": "重新加载当前文件",
     "window_minimize": "最小化",
     "window_maximize": "最大化 / 还原",
     "window_close": "关闭",

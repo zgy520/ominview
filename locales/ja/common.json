@@ -26,6 +26,7 @@
     "settings_account": "プランとプライバシー設定",
     "open_multi_cta": "ファイルを開く（複数可）",
     "reveal_in_folder": "ファイルの保存場所を開く",
+    "reload_file": "現在のファイルを再読み込み",
     "window_minimize": "最小化",
     "window_maximize": "最大化 / 元に戻す",
     "window_close": "閉じる",
