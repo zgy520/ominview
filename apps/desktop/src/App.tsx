@@ -1306,34 +1306,38 @@ export function App() {
                       return (
                         <li
                           key={item.file_id}
-                          className="group flex items-center justify-between gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-[var(--ov-surface)]"
+                          className="group flex items-center rounded-md transition-colors hover:bg-[var(--ov-surface)]"
                         >
                           <button
                             type="button"
                             onClick={() => void handleOpenUri(item.local_uri)}
                             onContextMenu={(e) => openFileContextMenu(e, item.local_uri, null)}
-                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-start"
+                            className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2.5 px-2 py-1.5 text-start"
                           >
-                            <FileTypeBadgeIcon ext={ext} size={15} />
-                            <span className="truncate text-[13px] text-[var(--ov-fg)]">
-                              {item.display_name}
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <FileTypeBadgeIcon ext={ext} size={15} />
+                              <span className="truncate text-[13px] text-[var(--ov-fg)]">
+                                {item.display_name}
+                              </span>
                             </span>
+                            {humanSize && (
+                              <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
+                                {humanSize}
+                              </span>
+                            )}
                           </button>
-                          <div className="flex shrink-0 items-center gap-2.5 text-[11px] text-[var(--ov-muted)]">
-                            {humanSize && <span className="ov-num">{humanSize}</span>}
-                            <button
-                              type="button"
-                              title={t('app_shell.reveal_in_folder')}
-                              aria-label={t('app_shell.reveal_in_folder')}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleRevealInFolder(item.local_uri);
-                              }}
-                              className="cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
-                            >
-                              <IconFolderOpen size={12} />
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            title={t('app_shell.reveal_in_folder')}
+                            aria-label={t('app_shell.reveal_in_folder')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleRevealInFolder(item.local_uri);
+                            }}
+                            className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                          >
+                            <IconFolderOpen size={12} />
+                          </button>
                         </li>
                       );
                     })}

@@ -103,6 +103,16 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
 
     // Count trigger shows total open tabs count
     expect(screen.getByTestId('tab-list-menu-btn')).toHaveTextContent('12');
+
+    // Full-height hitbox & edge click fallback: clicking inner button or outer tab edge switches tab; close button does not trigger switch
+    expect(activeTabBtn).toHaveClass('h-full', 'ps-2.5');
+    fireEvent.click(inactiveTabEl);
+    expect(onSelectTab).toHaveBeenCalledWith(1);
+    onSelectTab.mockClear();
+    const closeBtn = inactiveTabEl.querySelectorAll('button')[1];
+    fireEvent.click(closeBtn);
+    expect(onCloseTab).toHaveBeenCalledWith(1);
+    expect(onSelectTab).not.toHaveBeenCalled();
   });
 
   it('provides searchable All-Tabs popover with directory subtitles, instant selection, and per-tab close', async () => {

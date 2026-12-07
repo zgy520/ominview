@@ -209,6 +209,11 @@ export function OpenTabsBar({
                 }}
                 data-testid={`open-tab-${tab.doc_id}`}
                 data-active={isActive ? 'true' : 'false'}
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    onSelectTab(tab.doc_id);
+                  }
+                }}
                 onContextMenu={(e) => onOpenContextMenu(e, tab.uri, tab.doc_id)}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
@@ -223,7 +228,7 @@ export function OpenTabsBar({
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => onSelectTab(tab.doc_id)}
                   title={tooltip}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-start"
+                  className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 ps-2.5 pe-1.5 text-start"
                 >
                   <span
                     className={`inline-flex shrink-0 transition-opacity ${
@@ -241,8 +246,11 @@ export function OpenTabsBar({
                 <button
                   type="button"
                   aria-label={t('toolbar.close_tab')}
-                  onClick={() => onCloseTab(tab.doc_id)}
-                  className={`cursor-pointer rounded p-0.5 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] ${
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(tab.doc_id);
+                  }}
+                  className={`me-1.5 shrink-0 cursor-pointer rounded p-1 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] ${
                     isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
                   }`}
                 >
@@ -353,7 +361,7 @@ export function OpenTabsBar({
                       <div
                         key={tab.doc_id}
                         data-testid={`tab-list-item-${tab.doc_id}`}
-                        className={`group flex items-center gap-1.5 rounded px-2 py-1 transition-colors ${
+                        className={`group flex items-center rounded transition-colors ${
                           isActive
                             ? 'bg-[var(--ov-accent-soft)] text-[var(--ov-fg)]'
                             : 'hover:bg-[var(--ov-popover-hover)] text-[var(--ov-popover-fg)]'
@@ -365,7 +373,7 @@ export function OpenTabsBar({
                             onSelectTab(tab.doc_id);
                             onCloseTabMenu();
                           }}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start"
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-2 py-1 text-start"
                         >
                           <FileTypeBadgeIcon
                             ext={tab.metadata.mime_or_ext}
@@ -396,7 +404,7 @@ export function OpenTabsBar({
                             e.stopPropagation();
                             onCloseTab(tab.doc_id);
                           }}
-                          className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                          className="me-1.5 shrink-0 cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
                         >
                           <IconClose size={10} />
                         </button>
