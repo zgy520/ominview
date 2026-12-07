@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IconFitWidth, IconMore, IconPreview, IconReset, IconSearch, IconSource, IconWrap } from '../Icons';
+import { IconFitWidth, IconMore, IconPreview, IconReset, IconSearch, IconSource, IconWidthCentered, IconWrap } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
 import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
 import type { TextDocumentInfo } from '../../types/engine';
@@ -43,6 +43,7 @@ export interface TextViewerControlsProps {
   onToggleWrap: () => void;
   onDecreaseFont: () => void;
   onIncreaseFont: () => void;
+  onResetFont: () => void;
   onToggleMarkdown: () => void;
   onMdWidthChange: (mode: MarkdownWidthMode) => void;
   onPrintMarkdown: () => void;
@@ -63,6 +64,57 @@ export interface TextViewerControlsProps {
   onOpenExport: () => void;
   onToggleForceLogMode: () => void;
   onEncodingChange: (encoding: string) => void;
+}
+
+interface FontSizeStepperProps {
+  fontSize: number;
+  onDecrease: () => void;
+  onIncrease: () => void;
+  onReset: () => void;
+}
+
+function FontSizeStepper({ fontSize, onDecrease, onIncrease, onReset }: FontSizeStepperProps) {
+  const { t } = useTranslation('common');
+  const isDefault = fontSize === 14;
+  return (
+    <div className="ov-segmented shrink-0" role="group" aria-label={t('text_viewer.font_size')}>
+      <button
+        type="button"
+        aria-label={t('text_viewer.font_smaller')}
+        title={`${t('text_viewer.font_smaller')} (Ctrl+-)`}
+        onClick={onDecrease}
+        disabled={fontSize <= 11}
+        className="ov-seg-item"
+      >
+        A-
+      </button>
+      <button
+        type="button"
+        data-testid="font-size-reset-btn"
+        aria-label={t('text_viewer.font_reset')}
+        title={t('text_viewer.font_reset')}
+        onClick={onReset}
+        disabled={isDefault}
+        className={`ov-seg-item ov-num px-1.5 font-mono text-[11px] ${
+          isDefault
+            ? 'cursor-default text-[var(--ov-muted)]'
+            : 'ov-seg-item-active text-[var(--ov-fg)]'
+        }`}
+      >
+        {fontSize}
+      </button>
+      <button
+        type="button"
+        aria-label={t('text_viewer.font_larger')}
+        title={`${t('text_viewer.font_larger')} (Ctrl++)`}
+        onClick={onIncrease}
+        disabled={fontSize >= 26}
+        className="ov-seg-item"
+      >
+        A+
+      </button>
+    </div>
+  );
 }
 
 export function TextViewerControls({
@@ -101,6 +153,7 @@ export function TextViewerControls({
   onToggleWrap,
   onDecreaseFont,
   onIncreaseFont,
+  onResetFont,
   onToggleMarkdown,
   onMdWidthChange,
   onPrintMarkdown,
@@ -125,7 +178,8 @@ export function TextViewerControls({
   const { t } = useTranslation('common');
   const markdown = info?.is_markdown ?? (adaptiveCaps.profile === 'markdown');
   const reader = viewMode === 'markdown';
-  const nextWidth = mdWidthMode === 'standard' ? 'wide' : mdWidthMode === 'wide' ? 'full' : 'standard';
+  const isFullWidth = mdWidthMode === 'full';
+  const nextWidth: MarkdownWidthMode = isFullWidth ? 'standard' : 'full';
 
   const runMenuAction = (action: () => void) => {
     onToggleToolsMenu();
@@ -143,11 +197,19 @@ export function TextViewerControls({
               {reader ? <IconSource /> : <IconPreview />}
             </button>
             {reader && (
-              <button type="button" data-testid="md-width-toggle-btn" className="ov-btn-ghost ov-md-tool"
+              <button
+                type="button"
+                data-testid="md-width-toggle-btn"
+                data-width-mode={isFullWidth ? 'full' : 'standard'}
+                aria-pressed={isFullWidth}
+                className={`ov-btn-ghost ov-md-tool ${isFullWidth ? 'ov-btn-ghost-active' : ''}`}
                 aria-label={t('text_viewer.md_width_hint', {
-                  current: t(`text_viewer.md_width_${mdWidthMode}`), next: t(`text_viewer.md_width_${nextWidth}`),
-                })} onClick={() => onMdWidthChange(nextWidth)}>
-                <IconFitWidth />
+                  current: t(`text_viewer.md_width_${isFullWidth ? 'full' : 'standard'}`),
+                  next: t(`text_viewer.md_width_${nextWidth}`),
+                })}
+                onClick={() => onMdWidthChange(nextWidth)}
+              >
+                {isFullWidth ? <IconFitWidth /> : <IconWidthCentered />}
               </button>
             )}
             <button type="button" className={`ov-btn-ghost ov-md-tool ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
@@ -165,27 +227,12 @@ export function TextViewerControls({
           <span>{wrap ? t('text_viewer.wrap_on') : t('text_viewer.wrap_off')}</span>
         </button>
 
-        <div className="ov-segmented">
-          <button
-            type="button"
-            aria-label={t('text_viewer.font_smaller')}
-            onClick={onDecreaseFont}
-            className="ov-seg-item"
-          >
-            A-
-          </button>
-          <span className="ov-num px-1.5 font-mono text-[11px] text-[var(--ov-muted)]">
-            {fontSize}
-          </span>
-          <button
-            type="button"
-            aria-label={t('text_viewer.font_larger')}
-            onClick={onIncreaseFont}
-            className="ov-seg-item"
-          >
-            A+
-          </button>
-        </div>
+        <FontSizeStepper
+          fontSize={fontSize}
+          onDecrease={onDecreaseFont}
+          onIncrease={onIncreaseFont}
+          onReset={onResetFont}
+        />
 
         {info?.is_csv && (
           <button
@@ -348,16 +395,22 @@ export function TextViewerControls({
             <div
               data-testid="log-tools-popover"
               role="menu"
-              className="ov-popover absolute end-0 top-full z-40 mt-1 flex min-w-44 flex-col gap-0.5 rounded-lg p-1 text-xs"
+              className="ov-popover absolute end-0 top-full z-40 mt-1 flex min-w-48 flex-col gap-0.5 rounded-lg p-1 text-xs"
             >
               {markdown && (
                 <>
-                  <button type="button" role="menuitem" className="ov-menu-item" onClick={onDecreaseFont} disabled={fontSize <= 11}>
-                    {t('text_viewer.font_smaller')} <span className="ov-num ms-auto">{fontSize}</span>
-                  </button>
-                  <button type="button" role="menuitem" className="ov-menu-item" onClick={onIncreaseFont} disabled={fontSize >= 26}>
-                    {t('text_viewer.font_larger')}
-                  </button>
+                  <div
+                    data-testid="md-font-stepper-row"
+                    className="flex items-center justify-between gap-3 px-2.5 py-1 text-[var(--ov-popover-fg)]"
+                  >
+                    <span>{t('text_viewer.font_size')}</span>
+                    <FontSizeStepper
+                      fontSize={fontSize}
+                      onDecrease={onDecreaseFont}
+                      onIncrease={onIncreaseFont}
+                      onReset={onResetFont}
+                    />
+                  </div>
                   {!reader && <button type="button" role="menuitemcheckbox" aria-checked={wrap} className="ov-menu-item" onClick={onToggleWrap}>
                     {t(wrap ? 'text_viewer.wrap_on' : 'text_viewer.wrap_off')}
                   </button>}

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
@@ -101,6 +101,110 @@ describe('TextViewer component', () => {
     await waitFor(() => {
       expect(article.style.fontSize).toBe('14px');
     });
+
+    // Ctrl+= / Ctrl+Shift+= (+) / Ctrl+NumpadAdd increase font size; Ctrl+- / NumpadSubtract decrease it
+    const ctrlEqual = new KeyboardEvent('keydown', {
+      key: '=',
+      code: 'Equal',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlEqual);
+    expect(ctrlEqual.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('15px');
+    });
+
+    const ctrlShiftPlus = new KeyboardEvent('keydown', {
+      key: '+',
+      code: 'Equal',
+      ctrlKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlShiftPlus);
+    expect(ctrlShiftPlus.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('16px');
+    });
+
+    const ctrlNumpadAdd = new KeyboardEvent('keydown', {
+      key: '+',
+      code: 'NumpadAdd',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlNumpadAdd);
+    expect(ctrlNumpadAdd.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('17px');
+    });
+
+    const ctrlMinus = new KeyboardEvent('keydown', {
+      key: '-',
+      code: 'Minus',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlMinus);
+    expect(ctrlMinus.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('16px');
+    });
+
+    const ctrlNumpadSub = new KeyboardEvent('keydown', {
+      key: '-',
+      code: 'NumpadSubtract',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlNumpadSub);
+    expect(ctrlNumpadSub.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('15px');
+    });
+
+    // Reset back to 14px before testing shrinking below default
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '0', code: 'Digit0', ctrlKey: true, cancelable: true }),
+    );
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('14px');
+    });
+
+    // Markdown More menu combines Decrease/Increase Font into a single inline stepper row with clickable reset
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    const popover = await screen.findByTestId('log-tools-popover');
+    const stepperRow = within(popover).getByTestId('md-font-stepper-row');
+    expect(within(stepperRow).getByText('Font Size')).toBeInTheDocument();
+    expect(within(popover).queryByRole('menuitem', { name: /Decrease Font/i })).not.toBeInTheDocument();
+    expect(within(popover).queryByRole('menuitem', { name: /Increase Font/i })).not.toBeInTheDocument();
+
+    const incBtn = within(stepperRow).getByRole('button', { name: 'Increase Font' });
+    const decBtn = within(stepperRow).getByRole('button', { name: 'Decrease Font' });
+    const resetBtn = within(stepperRow).getByTestId('font-size-reset-btn');
+    expect(resetBtn).toBeDisabled();
+    expect(resetBtn).toHaveTextContent('14');
+
+    // Multiple clicks stay open in the popover and update article fontSize immediately
+    fireEvent.click(incBtn);
+    fireEvent.click(incBtn);
+    expect(screen.getByTestId('log-tools-popover')).toBeInTheDocument();
+    expect(article.style.fontSize).toBe('16px');
+    expect(resetBtn).toBeEnabled();
+    expect(resetBtn).toHaveTextContent('16');
+
+    fireEvent.click(decBtn);
+    expect(article.style.fontSize).toBe('15px');
+    expect(resetBtn).toHaveTextContent('15');
+
+    // Clicking the numeric readout resets back to 14px
+    fireEvent.click(resetBtn);
+    expect(article.style.fontSize).toBe('14px');
+    expect(resetBtn).toBeDisabled();
+    expect(resetBtn).toHaveTextContent('14');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     // Shrink below default, then reset via Ctrl+Numpad0
     expect(fireEvent.wheel(article, { ...fontWheel, deltaY: 120 })).toBe(false);

@@ -449,8 +449,7 @@ export function MarkdownViewerPane({
     if (panelRef.current && getComputedStyle(panelRef.current).position === 'absolute') closeToc();
   };
 
-  const widthClass =
-    widthMode === 'full' ? 'max-w-none' : widthMode === 'wide' ? 'max-w-5xl' : 'max-w-3xl';
+  const widthClass = widthMode === 'full' ? 'max-w-none' : 'max-w-3xl';
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">

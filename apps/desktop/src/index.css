@@ -487,6 +487,16 @@ body,
   color: var(--ov-fg);
 }
 
+.ov-seg-item:disabled:not(.ov-num) {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.ov-seg-item:focus-visible {
+  outline: 1.5px solid var(--ov-accent);
+  outline-offset: 1px;
+}
+
 .ov-seg-item-active {
   background-color: var(--ov-bg);
   color: var(--ov-fg);

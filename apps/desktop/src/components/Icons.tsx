@@ -266,6 +266,16 @@ export function IconFitWidth({ size = 14, className = '' }: IconProps) {
   );
 }
 
+export function IconWidthCentered({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2 3v10M14 3v10" opacity="0.45" />
+      <rect x="4.75" y="3.75" width="6.5" height="8.5" rx="1" />
+      <path d="M6.5 6.5h3M6.5 9.5h3" />
+    </svg>
+  );
+}
+
 export function IconFitPage({ size = 14, className = '' }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">

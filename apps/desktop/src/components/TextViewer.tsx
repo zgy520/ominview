@@ -564,7 +564,10 @@ export function TextViewer({ tab }: TextViewerProps) {
     const restoredTailEnabled = currentSavedView?.tailEnabled ?? false;
     const restoredForceLogMode = currentSavedView?.forceLogMode ?? false;
     const restoredMdTocOpen = currentSavedView?.mdTocOpen ?? false;
-    const restoredMdWidthMode: MarkdownWidthMode = currentSavedView?.mdWidthMode ?? 'standard';
+    const restoredMdWidthMode: MarkdownWidthMode =
+      currentSavedView?.mdWidthMode === 'full' || currentSavedView?.mdWidthMode === 'wide'
+        ? 'full'
+        : 'standard';
 
     const restoredSearch: RestoreSearchStateParams = {
       searchOpen: currentSavedView?.searchOpen ?? false,
@@ -793,14 +796,8 @@ export function TextViewer({ tab }: TextViewerProps) {
     if (viewMode === 'markdown') {
       return registerViewportFitController(tab.doc_id, {
         fitWidth: () => richViews.setMdWidthMode('full'),
-        fitPage: () => richViews.setMdWidthMode('wide'),
         actualSize: () => richViews.setMdWidthMode('standard'),
-        getActiveMode: () =>
-          richViews.mdWidthMode === 'full'
-            ? 'fit_width'
-            : richViews.mdWidthMode === 'wide'
-              ? 'fit_page'
-              : 'actual_size',
+        getActiveMode: () => (richViews.mdWidthMode === 'full' ? 'fit_width' : 'actual_size'),
       });
     }
     return registerViewportFitController(tab.doc_id, {
@@ -1084,16 +1081,28 @@ export function TextViewer({ tab }: TextViewerProps) {
       } else if (
         (e.ctrlKey || e.metaKey) &&
         !e.altKey &&
-        !e.shiftKey &&
-        (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') &&
         !gotoOpen &&
         !bookmarkSuite.exportOpen &&
         !isModalDialogOpen() &&
         !isEditableKeyboardTarget(e)
       ) {
-        e.preventDefault();
-        resetFontSize();
-      } else if (viewMode === 'source' && !gotoOpen && !bookmarkSuite.exportOpen && !contextMenu) {
+        if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          adjustFontSize(1);
+          return;
+        }
+        if (!e.shiftKey && (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+          e.preventDefault();
+          adjustFontSize(-1);
+          return;
+        }
+        if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+          e.preventDefault();
+          resetFontSize();
+          return;
+        }
+      }
+      if (viewMode === 'source' && !gotoOpen && !bookmarkSuite.exportOpen && !contextMenu) {
         if (!isEditableKeyboardTarget(e)) {
           const ws = wheelStateRef.current;
           const noMod = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
@@ -1136,6 +1145,7 @@ export function TextViewer({ tab }: TextViewerProps) {
     lines,
     viewMode,
     scrollByLines,
+    adjustFontSize,
     resetFontSize,
   ]);
 
@@ -1971,6 +1981,7 @@ export function TextViewer({ tab }: TextViewerProps) {
         onToggleWrap={() => setWrap((w) => !w)}
         onDecreaseFont={() => adjustFontSize(-1)}
         onIncreaseFont={() => adjustFontSize(1)}
+        onResetFont={resetFontSize}
         onToggleMarkdown={() => void richViews.handleToggleMarkdown()}
         onMdWidthChange={richViews.setMdWidthMode}
         onPrintMarkdown={() => window.print()}

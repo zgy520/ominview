@@ -1,5 +1,5 @@
 import type { LogBookmarkItem } from '../../../components/text/LogBookmarksPanel';
-import type { MarkdownWidthMode, TabViewState, TextViewMode } from '../../../types/text';
+import type { TabViewState, TextViewMode } from '../../../types/text';
 import type { DocBookmarkItem } from '../../../types/engine';
 import type { HighlightRule, HighlightSlot } from './logHighlight';
 import { extractJsTimestampMs } from './logTime';
@@ -184,9 +184,11 @@ export function parsePersistedTextViewState(
     forceLogMode: typeof raw.forceLogMode === 'boolean' ? raw.forceLogMode : false,
     mdTocOpen: typeof raw.mdTocOpen === 'boolean' ? raw.mdTocOpen : undefined,
     mdWidthMode:
-      raw.mdWidthMode === 'standard' || raw.mdWidthMode === 'wide' || raw.mdWidthMode === 'full'
-        ? (raw.mdWidthMode as MarkdownWidthMode)
-        : undefined,
+      raw.mdWidthMode === 'full' || raw.mdWidthMode === 'wide'
+        ? 'full'
+        : raw.mdWidthMode === 'standard'
+          ? 'standard'
+          : undefined,
   };
 }
 

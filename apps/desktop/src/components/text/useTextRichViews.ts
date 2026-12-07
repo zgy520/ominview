@@ -70,7 +70,9 @@ export function useTextRichViews({
   const [markdownHtml, setMarkdownHtml] = useState<string>('');
   const [mdTocOpen, setMdTocOpen] = useState<boolean>(initialMdTocOpen ?? false);
   const [mdWidthMode, setMdWidthMode] = useState<MarkdownWidthMode>(() => {
-    if (initialMdWidthMode) return initialMdWidthMode;
+    if (initialMdWidthMode) {
+      return initialMdWidthMode === 'full' || initialMdWidthMode === 'wide' ? 'full' : 'standard';
+    }
     return useAppStore.getState().defaultFitMode === 'fit_width' ? 'full' : 'standard';
   });
   const [mdReaderHitCount, setMdReaderHitCount] = useState<number>(0);

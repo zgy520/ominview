@@ -430,17 +430,26 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     fireEvent.click(lightbox);
     expect(screen.queryByTestId('md-image-lightbox')).not.toBeInTheDocument();
 
-    // Reading width mode cycles Standard -> Wide -> Full -> Standard
+    // Reading width mode toggles cleanly between Standard (768px centered) and Full (100%) with distinct state icons
     const widthBtn = screen.getByTestId('md-width-toggle-btn');
-    expect(widthBtn).toHaveAccessibleName('Reading width: Standard (switch to Wide)');
-    fireEvent.click(widthBtn);
-    expect(article).toHaveClass('max-w-5xl');
-    expect(widthBtn).toHaveAccessibleName('Reading width: Wide (switch to Full)');
+    expect(widthBtn).toHaveAccessibleName('Reading width: Standard (switch to Full)');
+    expect(widthBtn).toHaveAttribute('data-width-mode', 'standard');
+    expect(widthBtn).toHaveAttribute('aria-pressed', 'false');
+    const standardSvgHtml = widthBtn.innerHTML;
+    expect(article).toHaveClass('max-w-3xl');
+
     fireEvent.click(widthBtn);
     expect(article).toHaveClass('max-w-none');
     expect(widthBtn).toHaveAccessibleName('Reading width: Full (switch to Standard)');
+    expect(widthBtn).toHaveAttribute('data-width-mode', 'full');
+    expect(widthBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(widthBtn.innerHTML).not.toBe(standardSvgHtml);
+
     fireEvent.click(widthBtn);
     expect(article).toHaveClass('max-w-3xl');
+    expect(widthBtn).toHaveAttribute('data-width-mode', 'standard');
+    expect(widthBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(widthBtn.innerHTML).toBe(standardSvgHtml);
 
     // Print / PDF button invokes window.print()
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
