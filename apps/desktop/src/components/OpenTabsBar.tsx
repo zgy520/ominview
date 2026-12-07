@@ -223,7 +223,7 @@ export function OpenTabsBar({
                   aria-current={isActive ? 'page' : undefined}
                   onClick={() => onSelectTab(tab.doc_id)}
                   title={tooltip}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-start"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-start"
                 >
                   <span
                     className={`inline-flex shrink-0 transition-opacity ${
@@ -242,7 +242,7 @@ export function OpenTabsBar({
                   type="button"
                   aria-label={t('toolbar.close_tab')}
                   onClick={() => onCloseTab(tab.doc_id)}
-                  className={`rounded p-0.5 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] ${
+                  className={`cursor-pointer rounded p-0.5 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] ${
                     isActive ? 'opacity-80' : 'opacity-0 group-hover:opacity-75'
                   }`}
                 >
@@ -365,7 +365,7 @@ export function OpenTabsBar({
                             onSelectTab(tab.doc_id);
                             onCloseTabMenu();
                           }}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-start"
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start"
                         >
                           <FileTypeBadgeIcon
                             ext={tab.metadata.mime_or_ext}
@@ -396,7 +396,7 @@ export function OpenTabsBar({
                             e.stopPropagation();
                             onCloseTab(tab.doc_id);
                           }}
-                          className="shrink-0 rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                          className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
                         >
                           <IconClose size={10} />
                         </button>

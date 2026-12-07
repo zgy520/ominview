@@ -265,7 +265,7 @@ export function CommandPalette({
                 <button
                   type="button"
                   onClick={() => executeItem(item)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-md px-3 py-1.5 text-start transition-colors ${
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-1.5 text-start transition-colors ${
                     idx === clampedIdx
                       ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
                       : 'text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'

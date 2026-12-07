@@ -253,6 +253,7 @@ body,
   padding-inline: 0.625rem;
   text-align: start;
   color: var(--ov-popover-fg);
+  cursor: pointer;
   transition: background-color 100ms ease, color 100ms ease;
 }
 
@@ -294,6 +295,7 @@ body,
   border-block-start: 2px solid transparent;
   font-size: 0.75rem;
   color: var(--ov-muted);
+  cursor: pointer;
   transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
 }
 

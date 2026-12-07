@@ -101,13 +101,25 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
 
   it('shows only common menus on Home without file path or format-specific controls, and displays status bar', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([
+      {
+        file_id: 'f-recent',
+        local_uri: 'file:///D:/docs/recent.md',
+        display_name: 'recent.md',
+        mime_or_ext: 'md',
+        file_size: 1024,
+        last_opened_at: 1700000000,
+      },
+    ]);
 
     render(
       <I18nextProvider i18n={i18n}>
         <App />
       </I18nextProvider>,
     );
+
+    const recentBtn = (await screen.findByText('recent.md')).closest('button');
+    expect(recentBtn).toHaveClass('cursor-pointer');
 
     const titlebar = await screen.findByTestId('app-titlebar');
     expect(within(titlebar).getByText('OmniView')).toBeInTheDocument();
@@ -286,6 +298,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     });
 
     // 2. Switch to Image tab -> title/path, Row 2 menu, and bottom status swap cleanly
+    const imageTabBtn = screen.getByText('hero shot.png').closest('button');
+    expect(imageTabBtn).toHaveClass('cursor-pointer');
     fireEvent.click(screen.getByText('hero shot.png'));
 
     expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent('hero shot.png');

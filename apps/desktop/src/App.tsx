@@ -1273,7 +1273,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => void handlePickFiles()}
-                    className="inline-flex h-8 items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
+                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md bg-[var(--ov-surface)] px-3 text-xs font-medium text-[var(--ov-fg)] transition-colors hover:bg-[var(--ov-surface-hover)]"
                   >
                     <IconPlus size={13} />
                     <span>{t('app_shell.open_multi_cta')}</span>
@@ -1282,7 +1282,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setPaletteOpen(true)}
-                    className="inline-flex h-8 items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+                    className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
                   >
                     <IconSearch size={13} />
                     <kbd className="ov-kbd">Ctrl+K</kbd>
@@ -1312,7 +1312,7 @@ export function App() {
                             type="button"
                             onClick={() => void handleOpenUri(item.local_uri)}
                             onContextMenu={(e) => openFileContextMenu(e, item.local_uri, null)}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-start"
                           >
                             <FileTypeBadgeIcon ext={ext} size={15} />
                             <span className="truncate text-[13px] text-[var(--ov-fg)]">
@@ -1329,7 +1329,7 @@ export function App() {
                                 e.stopPropagation();
                                 void handleRevealInFolder(item.local_uri);
                               }}
-                              className="rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
+                              className="cursor-pointer rounded p-1 text-[var(--ov-muted)] opacity-0 transition-opacity hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] group-hover:opacity-100"
                             >
                               <IconFolderOpen size={12} />
                             </button>
