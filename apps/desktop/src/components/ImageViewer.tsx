@@ -4,84 +4,70 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent,
   type WheelEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconFilmstrip,
+  IconFitPage,
+  IconFitWidth,
+  IconInfo,
+  IconRotateCcw,
+  IconRotateCw,
+} from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
+import { ImageExifSidebar } from './image/ImageExifSidebar';
+import { ImageFilmstrip } from './image/ImageFilmstrip';
+import { ImageMinimap } from './image/ImageMinimap';
+import { ImageViewMenu } from './image/ImageViewMenu';
+import {
+  MAX_IMAGE_SCALE,
+  MIN_IMAGE_SCALE,
+  ZOOM_PRESETS,
+  canImagePan,
+  clampImagePan,
+  clampImageScale,
+  computeImageFitTransform,
+  computeVisibleImageTiles,
+  computeWheelZoomFactor,
+  parsePersistedImageState,
+  resolveStageBackdropStyle,
+  shouldRenderCheckerboard,
+} from './image/imageGeometry';
 import { buildImageAssetUrl, engineClient } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type {
   DocOpenResponse,
-  ImageBgMode,
+  ImageCheckerMode,
   ImageDocumentInfo,
   ImageFitKind,
   ImageSiblingItem,
   ImageTabViewState,
 } from '../types/engine';
 
-const MIN_SCALE = 0.02;
-const MAX_SCALE = 16;
-const MAX_VISIBLE_TILES = 36;
-
 interface ImageViewerProps {
   tab: DocOpenResponse;
   onNavigateUri: (uri: string, fallbackUris?: string[]) => void;
 }
 
-interface TileCoord {
-  x: number;
-  y: number;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-function clampScale(s: number): number {
-  return Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
-}
-
-function nextBgMode(cur: ImageBgMode): ImageBgMode {
-  if (cur === 'checker') return 'light';
-  if (cur === 'light') return 'dark';
-  return 'checker';
-}
-
-function parsePersistedImageState(
-  raw: Record<string, unknown> | null | undefined,
-): ImageTabViewState | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const num = (v: unknown, def: number) =>
-    typeof v === 'number' && Number.isFinite(v) ? v : def;
-  const bgMode: ImageBgMode =
-    raw.bgMode === 'checker' || raw.bgMode === 'light' || raw.bgMode === 'dark'
-      ? raw.bgMode
-      : 'checker';
-  const parsedFitMode = typeof raw.fitMode === 'boolean' ? raw.fitMode : true;
-  const parsedFitKind: ImageFitKind =
-    raw.fitKind === 'window' || raw.fitKind === 'width' || raw.fitKind === 'custom'
-      ? raw.fitKind
-      : parsedFitMode
-        ? 'window'
-        : 'custom';
-  return {
-    scale: clampScale(num(raw.scale, 1)),
-    tx: num(raw.tx, 450),
-    ty: num(raw.ty, 310),
-    rotation: num(raw.rotation, 0),
-    bgMode,
-    showInfo: typeof raw.showInfo === 'boolean' ? raw.showInfo : false,
-    fitMode: parsedFitKind !== 'custom',
-    fitKind: parsedFitKind,
-  };
+function nextCheckerMode(cur: ImageCheckerMode): ImageCheckerMode {
+  if (cur === 'auto') return 'on';
+  if (cur === 'on') return 'off';
+  return 'auto';
 }
 
 export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const { t, i18n } = useTranslation('common');
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const baseImgRef = useRef<HTMLImageElement | null>(null);
+  const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const inertiaRafRef = useRef<number | null>(null);
   const dragRef = useRef<{
     active: boolean;
@@ -101,8 +87,19 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const [tx, setTx] = useState<number>(savedView?.tx ?? 450);
   const [ty, setTy] = useState<number>(savedView?.ty ?? 310);
   const [rotation, setRotation] = useState<number>(savedView?.rotation ?? 0);
-  const [bgMode, setBgMode] = useState<ImageBgMode>(savedView?.bgMode ?? 'checker');
-  const [showInfo, setShowInfo] = useState<boolean>(savedView?.showInfo ?? false);
+  const [flipH, setFlipH] = useState<boolean>(savedView?.flipH ?? false);
+  const [flipV, setFlipV] = useState<boolean>(savedView?.flipV ?? false);
+  const stageBg = useAppStore((s) => s.imageStageBg);
+  const setStageBg = useAppStore((s) => s.setImageStageBg);
+  const checkerMode = useAppStore((s) => s.imageCheckerMode);
+  const setCheckerMode = useAppStore((s) => s.setImageCheckerMode);
+  const [pixelated, setPixelated] = useState<boolean>(savedView?.pixelated ?? false);
+  const showFilmstrip = useAppStore((s) => s.imageFilmstripOpen);
+  const setShowFilmstrip = useAppStore((s) => s.setImageFilmstripOpen);
+  const showInfo = useAppStore((s) => s.imageInfoOpen);
+  const setShowInfo = useAppStore((s) => s.setImageInfoOpen);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState<boolean>(false);
+
   const initialFitKind: ImageFitKind = savedView?.fitKind
     ? savedView.fitKind
     : savedView
@@ -119,7 +116,12 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     tx,
     ty,
     rotation,
-    bgMode,
+    flipH,
+    flipV,
+    stageBg,
+    checkerMode,
+    pixelated,
+    showFilmstrip,
     showInfo,
     fitMode,
     fitKind,
@@ -130,7 +132,12 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     tx,
     ty,
     rotation,
-    bgMode,
+    flipH,
+    flipV,
+    stageBg,
+    checkerMode,
+    pixelated,
+    showFilmstrip,
     showInfo,
     fitMode,
     fitKind,
@@ -144,41 +151,6 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     }
   }, []);
 
-  const computeFitTransform = useCallback(
-    (
-      docInfo: ImageDocumentInfo,
-      rotDeg: number,
-      stageW: number,
-      stageH: number,
-      kind: 'window' | 'width' = 'window',
-    ) => {
-      const normalized = ((rotDeg % 360) + 360) % 360;
-      const rotatedSideways = normalized === 90 || normalized === 270;
-      const effW = Math.max(1, rotatedSideways ? docInfo.height : docInfo.width);
-      const effH = Math.max(1, rotatedSideways ? docInfo.width : docInfo.height);
-      const pad = 28;
-      const availW = Math.max(64, stageW - pad);
-      const availH = Math.max(64, stageH - pad);
-      if (kind === 'width') {
-        const widthScale = clampScale(Math.min(availW / effW, 8));
-        const scaledH = effH * widthScale;
-        return {
-          scale: widthScale,
-          tx: stageW / 2,
-          // Tall screenshots align cleanly to top; shorter images stay centered
-          ty: scaledH > availH ? scaledH / 2 + pad / 2 : stageH / 2,
-        };
-      }
-      const fitScale = clampScale(Math.min(availW / effW, availH / effH, 8));
-      return {
-        scale: fitScale,
-        tx: stageW / 2,
-        ty: stageH / 2,
-      };
-    },
-    [],
-  );
-
   const persistImageState = useCallback(async () => {
     const s = latestRef.current;
     if (!s.ready) return;
@@ -189,7 +161,12 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       tx: s.tx,
       ty: s.ty,
       rotation: s.rotation,
-      bgMode: s.bgMode,
+      flipH: s.flipH,
+      flipV: s.flipV,
+      stageBg: s.stageBg,
+      checkerMode: s.checkerMode,
+      pixelated: s.pixelated,
+      showFilmstrip: s.showFilmstrip,
       showInfo: s.showInfo,
       fitMode: s.fitMode,
       fitKind: s.fitKind,
@@ -204,7 +181,6 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     );
   }, [tab.doc_id]);
 
-  // Register flusher & persist tab view state cleanly when switching away or closing
   useEffect(() => {
     const unregister = registerViewerFlusher(tab.doc_id, persistImageState);
     return () => {
@@ -214,16 +190,48 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     };
   }, [tab.doc_id, stopInertia, persistImageState]);
 
-  // Debounced image state persistence
   useEffect(() => {
     if (!info) return;
     const timer = window.setTimeout(() => {
       void persistImageState();
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [tab.doc_id, info, scale, tx, ty, rotation, bgMode, showInfo, fitMode, persistImageState]);
+  }, [
+    tab.doc_id,
+    info,
+    scale,
+    tx,
+    ty,
+    rotation,
+    flipH,
+    flipV,
+    stageBg,
+    checkerMode,
+    pixelated,
+    showFilmstrip,
+    showInfo,
+    fitMode,
+    persistImageState,
+  ]);
 
-  // Measure viewport stage
+  useEffect(() => {
+    if (!zoomMenuOpen) return;
+    const onPointerDown = (e: globalThis.PointerEvent) => {
+      if (zoomMenuRef.current && !zoomMenuRef.current.contains(e.target as Node)) {
+        setZoomMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [zoomMenuOpen]);
+
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -241,7 +249,6 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     return undefined;
   }, []);
 
-  // Load metadata and sorted sibling images
   useEffect(() => {
     let cancelled = false;
     async function initImage() {
@@ -270,7 +277,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           setFitKind('custom');
         } else {
           const targetKind: 'window' | 'width' = pref === 'fit_width' ? 'width' : 'window';
-          const fit = computeFitTransform(docInfo, 0, w, h, targetKind);
+          const fit = computeImageFitTransform(docInfo, 0, w, h, targetKind);
           setScale(fit.scale);
           setTx(fit.tx);
           setTy(fit.ty);
@@ -291,16 +298,15 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     return () => {
       cancelled = true;
     };
-  }, [tab.doc_id, tab.uri, i18n.language, computeFitTransform]);
+  }, [tab.doc_id, tab.uri, i18n.language]);
 
-  // Keep fit view aligned on container resize
   useEffect(() => {
     if (!info || fitKind === 'custom') return;
-    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h, fitKind);
+    const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, fitKind);
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
-  }, [info, fitKind, rotation, stageSize.w, stageSize.h, computeFitTransform]);
+  }, [info, fitKind, rotation, stageSize.w, stageSize.h]);
 
   const currentSiblingIndex = useMemo(
     () => siblings.findIndex((s) => s.uri === tab.uri),
@@ -326,38 +332,49 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     [siblings, currentSiblingIndex, onNavigateUri],
   );
 
+  const selectSiblingUri = useCallback(
+    (targetUri: string) => {
+      const others = siblings.filter((s) => s.uri !== targetUri && s.uri !== tab.uri).map((s) => s.uri);
+      onNavigateUri(targetUri, others.slice(0, 3));
+    },
+    [siblings, tab.uri, onNavigateUri],
+  );
+
   const zoomAtPoint = useCallback(
     (nextScaleRaw: number, cx: number, cy: number) => {
       stopInertia();
-      const nextScale = clampScale(nextScaleRaw);
-      const ratio = nextScale / Math.max(MIN_SCALE, scale);
+      const nextScale = clampImageScale(nextScaleRaw);
+      const ratio = nextScale / Math.max(MIN_IMAGE_SCALE, scale);
+      const rawTx = cx - (cx - tx) * ratio;
+      const rawTy = cy - (cy - ty) * ratio;
+      const clamped = clampImagePan(rawTx, rawTy, nextScale, info, rotation, stageSize.w, stageSize.h);
       setFitKind('custom');
-      setTx((prevTx) => cx - (cx - prevTx) * ratio);
-      setTy((prevTy) => cy - (cy - prevTy) * ratio);
+      setTx(clamped.tx);
+      setTy(clamped.ty);
       setScale(nextScale);
     },
-    [scale, stopInertia],
+    [scale, tx, ty, info, rotation, stageSize.w, stageSize.h, stopInertia],
   );
 
   const applyFit = useCallback(() => {
     if (!info) return;
     stopInertia();
-    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h, 'window');
+    const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'window');
     setFitKind('window');
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
-  }, [info, rotation, stageSize.w, stageSize.h, computeFitTransform, stopInertia]);
+  }, [info, rotation, stageSize.w, stageSize.h, stopInertia]);
 
   const applyFitWidth = useCallback(() => {
     if (!info) return;
     stopInertia();
-    const fit = computeFitTransform(info, rotation, stageSize.w, stageSize.h, 'width');
+    const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'width');
     setFitKind('width');
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
-  }, [info, rotation, stageSize.w, stageSize.h, computeFitTransform, stopInertia]);
+  }, [info, rotation, stageSize.w, stageSize.h, stopInertia]);
 
   const applyActualSize = useCallback(() => {
     stopInertia();
@@ -383,7 +400,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       setRotation((r) => {
         const next = r + deltaDeg;
         if (info && fitKind !== 'custom') {
-          const fit = computeFitTransform(info, next, stageSize.w, stageSize.h, fitKind);
+          const fit = computeImageFitTransform(info, next, stageSize.w, stageSize.h, fitKind);
           setScale(fit.scale);
           setTx(fit.tx);
           setTy(fit.ty);
@@ -391,14 +408,13 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
         return next;
       });
     },
-    [info, fitKind, stageSize.w, stageSize.h, computeFitTransform, stopInertia],
+    [info, fitKind, stageSize.w, stageSize.h, stopInertia],
   );
 
-  // Keyboard shortcuts scoped to image viewer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
         return;
       }
       if (e.key === 'ArrowLeft') {
@@ -413,18 +429,38 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       } else if (e.key === '-') {
         e.preventDefault();
         zoomAtPoint(scale / 1.25, stageSize.w / 2, stageSize.h / 2);
-      } else if (e.key === '0') {
+      } else if (e.key === '0' || e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         applyFit();
       } else if (e.key === '1') {
         e.preventDefault();
         applyActualSize();
+      } else if (e.key === 'w' || e.key === 'W') {
+        e.preventDefault();
+        applyFitWidth();
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         rotateBy(e.shiftKey ? -90 : 90);
+      } else if (e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        setFlipH((v) => !v);
+      } else if (e.key === 'v' || e.key === 'V') {
+        e.preventDefault();
+        setFlipV((v) => !v);
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        setCheckerMode(nextCheckerMode(checkerMode));
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        setPixelated((v) => !v);
+      } else if (e.key === 'g' || e.key === 'G') {
+        if (siblings.length > 1) {
+          e.preventDefault();
+          setShowFilmstrip(!showFilmstrip);
+        }
       } else if (e.key === 'i' || e.key === 'I') {
         e.preventDefault();
-        setShowInfo((v) => !v);
+        setShowInfo(!showInfo);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -436,8 +472,16 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     stageSize.w,
     stageSize.h,
     applyFit,
+    applyFitWidth,
     applyActualSize,
     rotateBy,
+    siblings.length,
+    checkerMode,
+    showFilmstrip,
+    showInfo,
+    setCheckerMode,
+    setShowFilmstrip,
+    setShowInfo,
   ]);
 
   function handleWheel(e: WheelEvent<HTMLDivElement>) {
@@ -445,12 +489,26 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     const rect = stageRef.current?.getBoundingClientRect();
     const cx = rect ? e.clientX - rect.left : stageSize.w / 2;
     const cy = rect ? e.clientY - rect.top : stageSize.h / 2;
-    const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
+    const factor = computeWheelZoomFactor(e.deltaY, e.ctrlKey);
     zoomAtPoint(scale * factor, cx, cy);
   }
 
+  function handleDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
+    if (!info) return;
+    if (fitKind === 'window') {
+      const rect = stageRef.current?.getBoundingClientRect();
+      const cx = rect ? e.clientX - rect.left : stageSize.w / 2;
+      const cy = rect ? e.clientY - rect.top : stageSize.h / 2;
+      if (Math.abs(scale - 1) > 0.05) {
+        zoomAtPoint(1, cx, cy);
+        return;
+      }
+    }
+    applyFit();
+  }
+
   function handlePointerDown(e: PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !panCaps.any) return;
     stopInertia();
     dragRef.current = {
       active: true,
@@ -463,21 +521,28 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   }
 
   function handlePointerMove(e: PointerEvent<HTMLDivElement>) {
-    if (!dragRef.current.active) return;
-    const dx = e.clientX - dragRef.current.lastX;
-    const dy = e.clientY - dragRef.current.lastY;
+    if (!dragRef.current.active || !panCaps.any) return;
+    const dx = panCaps.x ? e.clientX - dragRef.current.lastX : 0;
+    const dy = panCaps.y ? e.clientY - dragRef.current.lastY : 0;
     dragRef.current.lastX = e.clientX;
     dragRef.current.lastY = e.clientY;
     dragRef.current.vx = dx;
     dragRef.current.vy = dy;
     setFitKind('custom');
-    setTx((prev) => prev + dx);
-    setTy((prev) => prev + dy);
+    setTx((prevTx) => {
+      const next = prevTx + dx;
+      return clampImagePan(next, ty, scale, info, rotation, stageSize.w, stageSize.h).tx;
+    });
+    setTy((prevTy) => {
+      const next = prevTy + dy;
+      return clampImagePan(tx, next, scale, info, rotation, stageSize.w, stageSize.h).ty;
+    });
   }
 
   function handlePointerUp() {
     if (!dragRef.current.active) return;
     dragRef.current.active = false;
+    if (!panCaps.any) return;
     let vx = dragRef.current.vx;
     let vy = dragRef.current.vy;
     if (Math.hypot(vx, vy) < 1.8) return;
@@ -489,96 +554,29 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
         inertiaRafRef.current = null;
         return;
       }
-      setTx((prev) => prev + vx);
-      setTy((prev) => prev + vy);
+      setTx((prevTx) =>
+        clampImagePan(prevTx + vx, latestRef.current.ty, latestRef.current.scale, info, latestRef.current.rotation, stageSize.w, stageSize.h).tx,
+      );
+      setTy((prevTy) =>
+        clampImagePan(latestRef.current.tx, prevTy + vy, latestRef.current.scale, info, latestRef.current.rotation, stageSize.w, stageSize.h).ty,
+      );
       inertiaRafRef.current = window.requestAnimationFrame(tick);
     };
     inertiaRafRef.current = window.requestAnimationFrame(tick);
   }
 
-  const visibleTiles = useMemo<TileCoord[]>(() => {
-    if (!info || !info.is_tiled) return [];
-    const previewRatio = info.preview_width / Math.max(1, info.width);
-    if (scale <= previewRatio * 1.15) {
-      return [];
-    }
-    const rad = (-rotation * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    const corners: [number, number][] = [
-      [0, 0],
-      [stageSize.w, 0],
-      [0, stageSize.h],
-      [stageSize.w, stageSize.h],
-    ];
-    let minLx = Infinity;
-    let maxLx = -Infinity;
-    let minLy = Infinity;
-    let maxLy = -Infinity;
-    for (const [cx, cy] of corners) {
-      const vx = (cx - tx) / Math.max(MIN_SCALE, scale);
-      const vy = (cy - ty) / Math.max(MIN_SCALE, scale);
-      const lx = vx * cos - vy * sin + info.width / 2;
-      const ly = vx * sin + vy * cos + info.height / 2;
-      minLx = Math.min(minLx, lx);
-      maxLx = Math.max(maxLx, lx);
-      minLy = Math.min(minLy, ly);
-      maxLy = Math.max(maxLy, ly);
-    }
+  const panCaps = canImagePan(info, scale, rotation, stageSize.w, stageSize.h);
 
-    const clampedMinX = Math.max(0, Math.min(info.width - 1, minLx));
-    const clampedMaxX = Math.max(0, Math.min(info.width, maxLx));
-    const clampedMinY = Math.max(0, Math.min(info.height - 1, minLy));
-    const clampedMaxY = Math.max(0, Math.min(info.height, maxLy));
-    if (clampedMaxX <= clampedMinX || clampedMaxY <= clampedMinY) return [];
+  const visibleTiles = useMemo(
+    () => computeVisibleImageTiles(info, scale, tx, ty, rotation, stageSize.w, stageSize.h),
+    [info, scale, tx, ty, rotation, stageSize.w, stageSize.h],
+  );
 
-    const ts = Math.max(1, info.tile_size);
-    const tx0 = Math.max(0, Math.floor(clampedMinX / ts));
-    const tx1 = Math.min(info.tile_cols - 1, Math.floor(Math.max(0, clampedMaxX - 1) / ts));
-    const ty0 = Math.max(0, Math.floor(clampedMinY / ts));
-    const ty1 = Math.min(info.tile_rows - 1, Math.floor(Math.max(0, clampedMaxY - 1) / ts));
-
-    const cols = Math.max(0, tx1 - tx0 + 1);
-    const rows = Math.max(0, ty1 - ty0 + 1);
-    if (cols * rows > MAX_VISIBLE_TILES) return [];
-
-    const out: TileCoord[] = [];
-    for (let y = ty0; y <= ty1; y += 1) {
-      for (let x = tx0; x <= tx1; x += 1) {
-        const left = x * ts;
-        const top = y * ts;
-        out.push({
-          x,
-          y,
-          left,
-          top,
-          width: Math.min(ts, info.width - left),
-          height: Math.min(ts, info.height - top),
-        });
-      }
-    }
-    return out;
-  }, [info, scale, tx, ty, rotation, stageSize.w, stageSize.h]);
-
-  const bgClass =
-    bgMode === 'checker'
-      ? 'ov-checkerboard'
-      : bgMode === 'light'
-        ? 'bg-neutral-100'
-        : 'bg-neutral-900';
-
-  const bgLabelKey =
-    bgMode === 'checker'
-      ? 'image_viewer.bg_checker'
-      : bgMode === 'light'
-        ? 'image_viewer.bg_light'
-        : 'image_viewer.bg_dark';
+  const backdropStyle = resolveStageBackdropStyle(stageBg);
+  const showChecker = shouldRenderCheckerboard(checkerMode, info);
+  const screenConstantCheckerPx = Math.max(2, 14 / Math.max(MIN_IMAGE_SCALE, scale));
 
   const zoomPercent = Math.round(scale * 100);
-  const formattedSize = info ? new Intl.NumberFormat(i18n.language).format(info.file_size) : '—';
-  const cameraSummary = info
-    ? [info.exif.camera_make, info.exif.camera_model].filter(Boolean).join(' ')
-    : '';
   const exposureSummary = info
     ? [
         info.exif.focal_length,
@@ -594,6 +592,30 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     ? buildImageAssetUrl(tab.doc_id, info.is_tiled ? 'preview' : 'raw')
     : '';
 
+  const svgRasterFactor =
+    info?.is_svg && scale > 1
+      ? Math.min(8, Math.max(1, Math.ceil(scale * (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1))))
+      : 1;
+
+  const imgStyle: CSSProperties = {
+    imageOrientation: 'from-image',
+    imageRendering: pixelated ? 'pixelated' : 'auto',
+  };
+
+  const layerStyle: CSSProperties & { '--ov-checker-size'?: string } = {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    width: info ? `${info.width}px` : undefined,
+    height: info ? `${info.height}px` : undefined,
+    transformOrigin: 'center center',
+    transform: info
+      ? `translate3d(${tx - info.width / 2}px, ${ty - info.height / 2}px, 0) scale(${scale}) rotate(${rotation}deg) scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1})`
+      : undefined,
+    willChange: 'transform',
+    '--ov-checker-size': `${screenConstantCheckerPx}px`,
+  };
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Main Viewport + Collapsible EXIF Drawer */}
@@ -606,8 +628,11 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          onDoubleClick={applyFit}
-          className={`relative min-h-0 flex-1 cursor-grab overflow-hidden select-none active:cursor-grabbing ${bgClass}`}
+          onDoubleClick={handleDoubleClick}
+          style={{ backgroundColor: backdropStyle.backgroundColor }}
+          className={`group relative min-h-0 flex-1 overflow-hidden select-none transition-colors duration-150 ${
+            panCaps.any ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+          }`}
         >
           {!info ? (
             <div className="flex h-full items-center justify-center text-sm text-[var(--ov-muted)]">
@@ -616,24 +641,39 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           ) : (
             <div
               data-testid="image-transform-layer"
-              style={{
-                position: 'absolute',
-                left: 0,
-                top: 0,
-                width: `${info.width}px`,
-                height: `${info.height}px`,
-                transformOrigin: 'center center',
-                transform: `translate3d(${tx - info.width / 2}px, ${ty - info.height / 2}px, 0) scale(${scale}) rotate(${rotation}deg)`,
-                willChange: 'transform',
-              }}
+              className={`ov-image-frame ${showChecker ? 'ov-checkerboard' : ''}`}
+              style={layerStyle}
             >
-              <img
-                src={baseSrc}
-                alt={tab.metadata.title}
-                draggable={false}
-                className="block h-full w-full select-none object-fill"
-                style={info.is_tiled ? { imageRendering: 'auto' } : undefined}
-              />
+              {svgRasterFactor > 1 ? (
+                <div
+                  style={{
+                    width: `${info.width * svgRasterFactor}px`,
+                    height: `${info.height * svgRasterFactor}px`,
+                    transform: `scale(${1 / svgRasterFactor})`,
+                    transformOrigin: '0 0',
+                  }}
+                >
+                  <img
+                    ref={baseImgRef}
+                    src={baseSrc}
+                    alt={tab.metadata.title}
+                    crossOrigin="anonymous"
+                    draggable={false}
+                    className="block h-full w-full select-none object-contain"
+                    style={imgStyle}
+                  />
+                </div>
+              ) : (
+                <img
+                  ref={baseImgRef}
+                  src={baseSrc}
+                  alt={tab.metadata.title}
+                  crossOrigin="anonymous"
+                  draggable={false}
+                  className="block h-full w-full select-none object-contain"
+                  style={imgStyle}
+                />
+              )}
               {visibleTiles.map((tile) => (
                 <img
                   key={`${tile.x}-${tile.y}`}
@@ -647,161 +687,323 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
                     top: `${tile.top}px`,
                     width: `${tile.width}px`,
                     height: `${tile.height}px`,
+                    imageRendering: pixelated ? 'pixelated' : 'auto',
                   }}
                 />
               ))}
             </div>
           )}
+
+          {info && siblings.length > 1 && (
+            <>
+              <button
+                type="button"
+                data-testid="image-stage-prev"
+                aria-label={t('image_viewer.prev')}
+                title={`${t('image_viewer.prev')} (←)`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={() => stepSibling(-1)}
+                className="absolute start-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white opacity-0 shadow-md backdrop-blur-sm transition-opacity duration-150 hover:bg-black/65 focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <IconChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                data-testid="image-stage-next"
+                aria-label={t('image_viewer.next')}
+                title={`${t('image_viewer.next')} (→)`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={() => stepSibling(1)}
+                className="absolute end-3 top-1/2 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white opacity-0 shadow-md backdrop-blur-sm transition-opacity duration-150 hover:bg-black/65 focus-visible:opacity-100 group-hover:opacity-100"
+              >
+                <IconChevronRight size={16} />
+              </button>
+            </>
+          )}
+
+          {info && (
+            <ImageMinimap
+              src={baseSrc}
+              info={info}
+              scale={scale}
+              tx={tx}
+              ty={ty}
+              rotation={rotation}
+              flipH={flipH}
+              flipV={flipV}
+              stageW={stageSize.w}
+              stageH={stageSize.h}
+              onPanToImagePoint={(nextTx, nextTy) => {
+                stopInertia();
+                const clamped = clampImagePan(
+                  nextTx,
+                  nextTy,
+                  scale,
+                  info,
+                  rotation,
+                  stageSize.w,
+                  stageSize.h,
+                );
+                setFitKind('custom');
+                setTx(clamped.tx);
+                setTy(clamped.ty);
+              }}
+            />
+          )}
         </div>
 
         {showInfo && info && (
-          <aside
-            data-testid="image-exif-sidebar"
-            className="w-72 shrink-0 overflow-auto border-s border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-4 text-xs"
-          >
-            <h2 className="mb-3 text-xs font-medium text-[var(--ov-muted)]">
-              {t('image_viewer.meta_heading')}
-            </h2>
-            <dl className="flex flex-col divide-y divide-[var(--ov-border-subtle)]">
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_dimensions')}</dt>
-                <dd className="ov-num font-mono text-end">
-                  {info.width} × {info.height}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_format')}</dt>
-                <dd className="font-mono text-end">{info.format}</dd>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_color')}</dt>
-                <dd className="font-mono text-end">{info.color_space}</dd>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_size')}</dt>
-                <dd className="ov-num font-mono text-end">{formattedSize}</dd>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_orientation')}</dt>
-                <dd className="ov-num font-mono text-end">{info.exif.orientation}</dd>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_camera')}</dt>
-                <dd className="text-end">{cameraSummary || t('image_viewer.meta_none')}</dd>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_date')}</dt>
-                <dd className="ov-num font-mono text-end">
-                  {info.exif.date_time ?? t('image_viewer.meta_none')}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-2 py-2">
-                <dt className="text-[var(--ov-muted)]">{t('image_viewer.meta_exposure')}</dt>
-                <dd className="ov-num font-mono text-end">
-                  {exposureSummary || t('image_viewer.meta_none')}
-                </dd>
-              </div>
-            </dl>
-          </aside>
+          <ImageExifSidebar
+            info={info}
+            imageElement={baseImgRef.current}
+            imageSrc={baseSrc}
+          />
         )}
       </div>
 
-      {/* Document-Specific Menu Bar Controls */}
+      {showFilmstrip && siblings.length > 1 && (
+        <ImageFilmstrip
+          docId={tab.doc_id}
+          currentUri={tab.uri}
+          siblings={siblings}
+          onSelectUri={selectSiblingUri}
+        />
+      )}
+
+      {/* Document-Specific Menu Bar Controls (Classic Icon-Driven Layout) */}
       <ViewerMenuControls>
-        <div className="ov-segmented">
-          <button
-            type="button"
-            disabled={siblings.length <= 1}
-            onClick={() => stepSibling(-1)}
-            className="ov-seg-item disabled:opacity-40"
-          >
-            {t('image_viewer.prev')}
-          </button>
-          <span className="ov-num px-1.5 font-mono text-[11px] text-[var(--ov-muted)]">
-            {siblings.length > 0 && currentSiblingIndex >= 0
-              ? t('image_viewer.sibling_counter', {
-                  current: currentSiblingIndex + 1,
-                  total: siblings.length,
-                })
-              : '—'}
-          </span>
-          <button
-            type="button"
-            disabled={siblings.length <= 1}
-            onClick={() => stepSibling(1)}
-            className="ov-seg-item disabled:opacity-40"
-          >
-            {t('image_viewer.next')}
-          </button>
+        {siblings.length > 1 && (
+          <>
+            <div className="ov-segmented shrink-0">
+              <button
+                type="button"
+                aria-label={t('image_viewer.prev')}
+                title={`${t('image_viewer.prev')} (←)`}
+                onClick={() => stepSibling(-1)}
+                className="ov-seg-item px-1.5"
+              >
+                <IconChevronLeft size={13} />
+              </button>
+              <span className="ov-num px-1.5 font-mono text-[11px] text-[var(--ov-muted)]">
+                {currentSiblingIndex >= 0
+                  ? t('image_viewer.sibling_counter', {
+                      current: currentSiblingIndex + 1,
+                      total: siblings.length,
+                    })
+                  : '—'}
+              </span>
+              <button
+                type="button"
+                aria-label={t('image_viewer.next')}
+                title={`${t('image_viewer.next')} (→)`}
+                onClick={() => stepSibling(1)}
+                className="ov-seg-item px-1.5"
+              >
+                <IconChevronRight size={13} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="image-filmstrip-toggle"
+              aria-label={t('image_viewer.filmstrip_toggle')}
+              title={`${t('image_viewer.filmstrip_toggle')} (G)`}
+              onClick={() => setShowFilmstrip(!showFilmstrip)}
+              className={`ov-btn-ghost shrink-0 px-2 ${showFilmstrip ? 'ov-btn-ghost-active' : ''}`}
+            >
+              <IconFilmstrip size={14} />
+            </button>
+
+            <div className="ov-divider shrink-0" />
+          </>
+        )}
+
+        {/* Zoom Stepper + Unified Fit/Preset Popover */}
+        <div ref={zoomMenuRef} className="relative inline-flex shrink-0 items-center">
+          <div className="ov-segmented">
+            <button
+              type="button"
+              aria-label={t('image_viewer.zoom_out')}
+              title={`${t('image_viewer.zoom_out')} (-)`}
+              onClick={() => zoomAtPoint(scale / 1.25, stageSize.w / 2, stageSize.h / 2)}
+              className="ov-seg-item"
+            >
+              -
+            </button>
+            <button
+              type="button"
+              data-testid="image-zoom-preset-btn"
+              aria-expanded={zoomMenuOpen}
+              onClick={() => setZoomMenuOpen((v) => !v)}
+              className="ov-seg-item ov-num min-w-13 justify-center gap-0.5 font-mono text-[11px] text-[var(--ov-fg)]"
+            >
+              <span>{t('image_viewer.zoom_percent', { zoom: zoomPercent })}</span>
+              <span aria-hidden="true" className="text-[9px] text-[var(--ov-muted)]">
+                ▾
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label={t('image_viewer.zoom_in')}
+              title={`${t('image_viewer.zoom_in')} (+)`}
+              onClick={() => zoomAtPoint(scale * 1.25, stageSize.w / 2, stageSize.h / 2)}
+              className="ov-seg-item"
+            >
+              +
+            </button>
+          </div>
+
+          {zoomMenuOpen && (
+            <div
+              role="menu"
+              data-testid="image-zoom-preset-menu"
+              className="ov-popover absolute end-0 top-full z-40 mt-1.5 flex w-44 flex-col gap-0.5 rounded-lg p-1 text-xs text-[var(--ov-popover-fg)]"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  applyFit();
+                  setZoomMenuOpen(false);
+                }}
+                className={`flex items-center justify-between rounded-md px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] ${
+                  fitKind === 'window' ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
+                }`}
+              >
+                <span>{t('image_viewer.fit_window')}</span>
+                <kbd className="ov-kbd">F</kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  applyFitWidth();
+                  setZoomMenuOpen(false);
+                }}
+                className={`flex items-center justify-between rounded-md px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] ${
+                  fitKind === 'width' ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
+                }`}
+              >
+                <span>{t('image_viewer.fit_width')}</span>
+                <kbd className="ov-kbd">W</kbd>
+              </button>
+              <button
+                type="button"
+                data-testid="image-actual-size-menu-btn"
+                onClick={() => {
+                  applyActualSize();
+                  setZoomMenuOpen(false);
+                }}
+                className={`flex items-center justify-between rounded-md px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] ${
+                  fitKind === 'custom' && Math.abs(scale - 1) < 0.02
+                    ? 'bg-[var(--ov-accent-soft)] font-medium'
+                    : ''
+                }`}
+              >
+                <span>{t('image_viewer.actual_size')}</span>
+                <kbd className="ov-kbd">1</kbd>
+              </button>
+              <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+              <div className="grid grid-cols-3 gap-0.5 p-0.5">
+                {ZOOM_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      zoomAtPoint(
+                        Math.min(MAX_IMAGE_SCALE, preset),
+                        stageSize.w / 2,
+                        stageSize.h / 2,
+                      );
+                      setZoomMenuOpen(false);
+                    }}
+                    className={`ov-num rounded px-1.5 py-1 text-center font-mono text-[11px] hover:bg-[var(--ov-popover-hover)] ${
+                      Math.abs(scale - preset) < 0.03 ? 'bg-[var(--ov-accent-soft)] font-semibold' : ''
+                    }`}
+                  >
+                    {t('image_viewer.zoom_percent', { zoom: Math.round(preset * 100) })}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="ov-divider" />
-
-        <div className="ov-segmented">
-          <button
-            type="button"
-            aria-label={t('image_viewer.zoom_out')}
-            onClick={() => zoomAtPoint(scale / 1.25, stageSize.w / 2, stageSize.h / 2)}
-            className="ov-seg-item"
-          >
-            -
-          </button>
-          <span className="ov-num min-w-11 text-center font-mono text-[11px] text-[var(--ov-fg)]">
-            {t('image_viewer.zoom_percent', { zoom: zoomPercent })}
-          </span>
-          <button
-            type="button"
-            aria-label={t('image_viewer.zoom_in')}
-            onClick={() => zoomAtPoint(scale * 1.25, stageSize.w / 2, stageSize.h / 2)}
-            className="ov-seg-item"
-          >
-            +
-          </button>
-        </div>
-
-        <button type="button" onClick={applyActualSize} className="ov-btn-ghost">
-          {t('image_viewer.actual_size')}
-        </button>
+        {/* Single Quick-Fit Toggle (matches PdfViewer: Fit Width <-> Fit Window; presets inside 100% menu) */}
         <button
           type="button"
           data-testid="image-fit-width-btn"
-          onClick={applyFitWidth}
-          className={`ov-btn-ghost ${fitKind === 'width' ? 'ov-btn-ghost-active' : ''}`}
+          aria-label={
+            fitKind === 'window'
+              ? t('image_viewer.fit_width')
+              : t('image_viewer.fit_window')
+          }
+          title={
+            fitKind === 'window'
+              ? `${t('image_viewer.fit_width')} (W)`
+              : `${t('image_viewer.fit_window')} (0 / F)`
+          }
+          onClick={() => {
+            if (fitKind === 'window') {
+              applyFitWidth();
+            } else {
+              applyFit();
+            }
+          }}
+          className={`ov-btn-ghost shrink-0 px-2 ${
+            fitKind === 'width' ? 'ov-btn-ghost-active' : ''
+          }`}
         >
-          {t('image_viewer.fit_width')}
+          {fitKind === 'custom' ? <IconFitPage size={14} /> : <IconFitWidth size={14} />}
+        </button>
+
+        <div className="ov-divider shrink-0" />
+
+        {/* Icon-Only Rotate Pair */}
+        <button
+          type="button"
+          aria-label={t('image_viewer.rotate_ccw')}
+          title={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
+          onClick={() => rotateBy(-90)}
+          className="ov-btn-ghost shrink-0 px-2"
+        >
+          <IconRotateCcw size={14} />
         </button>
         <button
           type="button"
-          onClick={applyFit}
-          className={`ov-btn-ghost ${fitKind === 'window' ? 'ov-btn-ghost-active' : ''}`}
+          aria-label={t('image_viewer.rotate_cw')}
+          title={`${t('image_viewer.rotate_cw')} (R)`}
+          onClick={() => rotateBy(90)}
+          className="ov-btn-ghost shrink-0 px-2"
         >
-          {t('image_viewer.fit_window')}
+          <IconRotateCw size={14} />
         </button>
 
-        <div className="ov-divider" />
+        <div className="ov-divider shrink-0" />
 
-        <button type="button" onClick={() => rotateBy(-90)} className="ov-btn-ghost">
-          {t('image_viewer.rotate_ccw')}
-        </button>
-        <button type="button" onClick={() => rotateBy(90)} className="ov-btn-ghost">
-          {t('image_viewer.rotate_cw')}
-        </button>
+        {/* Unified Backdrop / Transparency / Adjustments Menu + Info Inspector */}
+        <ImageViewMenu
+          stageBg={stageBg}
+          checkerMode={checkerMode}
+          hasAlpha={Boolean(info?.has_alpha || info?.is_svg)}
+          flipH={flipH}
+          flipV={flipV}
+          pixelated={pixelated}
+          onChangeStageBg={setStageBg}
+          onChangeCheckerMode={setCheckerMode}
+          onToggleFlipH={() => setFlipH((v) => !v)}
+          onToggleFlipV={() => setFlipV((v) => !v)}
+          onTogglePixelated={() => setPixelated((v) => !v)}
+        />
+
         <button
           type="button"
-          onClick={() => setBgMode((m) => nextBgMode(m))}
-          className="ov-btn-ghost"
+          aria-label={t('image_viewer.info_toggle')}
+          title={`${t('image_viewer.info_toggle')} (I)`}
+          onClick={() => setShowInfo(!showInfo)}
+          className={`ov-btn-ghost shrink-0 px-2 ${showInfo ? 'ov-btn-ghost-active' : ''}`}
         >
-          {t(bgLabelKey)}
-        </button>
-
-        <div className="ov-divider" />
-
-        <button
-          type="button"
-          onClick={() => setShowInfo((v) => !v)}
-          className={`ov-btn-ghost ${showInfo ? 'ov-btn-ghost-active' : ''}`}
-        >
-          {t('image_viewer.info_toggle')}
+          <IconInfo size={14} />
         </button>
       </ViewerMenuControls>
 
@@ -820,6 +1022,16 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
         {info?.is_svg && (
           <span className="rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px]">
             {t('image_viewer.svg_badge')}
+          </span>
+        )}
+        {info?.has_alpha && !info.is_svg && (
+          <span className="rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px]">
+            {t('image_viewer.alpha_badge')}
+          </span>
+        )}
+        {exposureSummary && (
+          <span className="ov-num hidden font-mono text-[11px] text-[var(--ov-muted)] sm:inline">
+            {exposureSummary}
           </span>
         )}
         {info && (

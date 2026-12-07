@@ -306,7 +306,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(screen.getByTestId('titlebar-filepath')).toHaveTextContent('E:\\photos\\2026');
 
     await waitFor(() => {
-      expect(within(menuSlot).getByText('Rotate Right')).toBeInTheDocument();
+      expect(within(menuSlot).getByLabelText('Rotate Right')).toBeInTheDocument();
     });
     expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
     expect(await within(statusbar).findByText('1600 × 1200 · PNG')).toBeInTheDocument();

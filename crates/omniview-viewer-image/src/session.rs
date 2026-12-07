@@ -1,21 +1,25 @@
 use crate::exif_meta::{extract_exif, orientation_swaps_axes, ImageExifMetadata};
+use crate::provider::is_supported_image_name;
 use crate::svg_sanitize::sanitize_svg;
 use crate::tile_pyramid::{
-    apply_exif_orientation, build_decode_limits, decode_with_limits, encode_png, TilePyramid,
-    PREVIEW_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
+    apply_exif_orientation, build_decode_limits, decode_with_limits, encode_png, resize_max_edge,
+    ByteLruCache, TilePyramid, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE, TILE_SIZE,
+    TILE_THRESHOLD,
 };
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader};
 use omniview_core::{
     AppError, AssetPayload, AssetProvider, DocumentCapabilities, DocumentMetadata, DocumentSession,
-    InvokeContext, OutlineNode, ResourceHandle, TextChunk, VfsAccessor,
+    InvokeContext, OutlineNode, ResourceHandle, ResourceUri, TextChunk, VfsAccessor,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Cursor, Read};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const SMALL_IMAGE_THRESHOLD: u64 = 4 * 1024 * 1024;
 const HEADER_SAMPLE_BYTES: usize = 256 * 1024;
 const MAX_SVG_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(crate) type SharedThumbCache = Arc<Mutex<ByteLruCache<String>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageDocumentInfo {
@@ -23,6 +27,7 @@ pub struct ImageDocumentInfo {
     pub height: u32,
     pub format: String,
     pub color_space: String,
+    pub has_alpha: bool,
     pub file_size: u64,
     pub is_animated: bool,
     pub is_svg: bool,
@@ -39,6 +44,7 @@ pub struct ImageDocumentInfo {
 pub enum ImageAssetKind {
     Raw,
     Preview,
+    Thumb,
     Tile { z: u32, x: u32, y: u32 },
 }
 
@@ -65,12 +71,18 @@ pub struct ImageViewerSession {
     info: ImageDocumentInfo,
     payload: ImagePayload,
     vfs: Option<Arc<dyn VfsAccessor>>,
+    thumb_cache: SharedThumbCache,
 }
 
 impl ImageViewerSession {
     pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn VfsAccessor>) {
         self.vfs = Some(vfs);
     }
+
+    pub(crate) fn set_thumb_cache(&mut self, cache: SharedThumbCache) {
+        self.thumb_cache = cache;
+    }
+
     pub fn open(handle: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
         let ext_lower = mime_or_ext.to_ascii_lowercase();
         let title = handle
@@ -81,6 +93,7 @@ impl ImageViewerSession {
             .unwrap_or("image")
             .to_string();
         let file_size_hint = handle.size_bytes();
+        let thumb_cache = Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES)));
 
         if ext_lower == "svg" {
             if let Some(sz) = file_size_hint {
@@ -96,6 +109,7 @@ impl ImageViewerSession {
                 height: h,
                 format: "SVG".to_string(),
                 color_space: "Vector".to_string(),
+                has_alpha: true,
                 file_size: actual_size,
                 is_animated: false,
                 is_svg: true,
@@ -115,6 +129,7 @@ impl ImageViewerSession {
                     mime: "image/svg+xml",
                 },
                 vfs: None,
+                thumb_cache,
             });
         }
 
@@ -143,8 +158,19 @@ impl ImageViewerSession {
         let exif = extract_exif(exif_bytes);
 
         let format_hint = format_from_ext(&ext_lower);
-        let (raw_w, raw_h, color_space, detected_fmt, is_animated) =
-            probe_raster_metadata(handle.as_ref(), small_bytes.as_deref(), format_hint)?;
+        let RasterMetadata {
+            width: raw_w,
+            height: raw_h,
+            color_space,
+            has_alpha,
+            format: detected_fmt,
+            is_animated,
+        } = probe_raster_metadata(
+            handle.as_ref(),
+            small_bytes.as_deref(),
+            exif_bytes,
+            format_hint,
+        )?;
 
         let (width, height) = if orientation_swaps_axes(exif.orientation) {
             (raw_h, raw_w)
@@ -176,6 +202,7 @@ impl ImageViewerSession {
             height,
             format: format_label.to_string(),
             color_space,
+            has_alpha,
             file_size: actual_size,
             is_animated,
             is_svg: false,
@@ -198,6 +225,7 @@ impl ImageViewerSession {
                     detected_fmt,
                 )),
                 vfs: None,
+                thumb_cache,
             });
         }
 
@@ -223,6 +251,7 @@ impl ImageViewerSession {
                     mime: "image/png",
                 },
                 vfs: None,
+                thumb_cache,
             });
         }
 
@@ -236,6 +265,7 @@ impl ImageViewerSession {
             info,
             payload,
             vfs: None,
+            thumb_cache,
         })
     }
 
@@ -256,6 +286,21 @@ impl ImageViewerSession {
                 let bytes = read_all(handle.as_ref(), handle.size_bytes())?;
                 Ok((bytes, *mime))
             }
+            (ImagePayload::InMemory { bytes, mime }, ImageAssetKind::Thumb) => {
+                if self.info.is_svg {
+                    return Ok((bytes.clone(), *mime));
+                }
+                generate_thumb_from_bytes(bytes, self.info.exif.orientation, None)
+            }
+            (ImagePayload::StreamHandle { handle, .. }, ImageAssetKind::Thumb) => {
+                let decoded = decode_with_limits(handle.as_ref(), None)?;
+                let oriented = apply_exif_orientation(decoded, self.info.exif.orientation);
+                let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
+                Ok((encode_png(&thumb)?, "image/png"))
+            }
+            (ImagePayload::Tiled(pyramid), ImageAssetKind::Thumb) => {
+                Ok((pyramid.thumb_png()?, "image/png"))
+            }
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Preview) => {
                 Ok((pyramid.preview_png()?, "image/png"))
             }
@@ -270,19 +315,136 @@ impl ImageViewerSession {
             }
         }
     }
+
+    fn read_sibling_thumb(
+        &self,
+        target_uri_raw: &str,
+        doc_uri: &ResourceUri,
+    ) -> Result<(Vec<u8>, &'static str), AppError> {
+        let target_uri = ResourceUri::parse(target_uri_raw)?;
+        if target_uri.as_str() == doc_uri.as_str() {
+            return self.read_asset(ImageAssetKind::Thumb);
+        }
+
+        let cache_key = format!("thumb:{}", target_uri.as_str());
+        {
+            let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(&cache_key) {
+                let mime = if hit.lstrip_svg_like() {
+                    "image/svg+xml"
+                } else {
+                    "image/png"
+                };
+                return Ok((hit, mime));
+            }
+        }
+
+        let vfs = self
+            .vfs
+            .as_ref()
+            .ok_or_else(|| AppError::invalid_uri("sibling thumbnail requires VFS"))?;
+
+        let current_entry = vfs.stat(doc_uri)?;
+        let target_entry = vfs.stat(&target_uri)?;
+        if current_entry.parent_uri != target_entry.parent_uri
+            || current_entry.parent_uri.is_none()
+            || !is_supported_image_name(&target_entry.name)
+        {
+            return Err(AppError::invalid_uri("target is not a sibling image"));
+        }
+
+        let handle = vfs.open_read(&target_uri)?;
+        let ext_lower = target_entry
+            .name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let (bytes, mime) = if ext_lower == "svg" {
+            let size_hint = handle.size_bytes();
+            if let Some(sz) = size_hint {
+                if sz > MAX_SVG_BYTES {
+                    return Err(AppError::corrupted_document("SVG exceeds 32 MB limit"));
+                }
+            }
+            let raw = read_all(handle.as_ref(), size_hint)?;
+            let (sanitized, _, _) = sanitize_svg(&raw)?;
+            (sanitized, "image/svg+xml")
+        } else {
+            let header = read_up_to(handle.as_ref(), HEADER_SAMPLE_BYTES)?;
+            let exif = extract_exif(&header);
+            let format_hint = format_from_ext(&ext_lower);
+            let decoded = decode_with_limits(handle.as_ref(), format_hint)?;
+            let oriented = apply_exif_orientation(decoded, exif.orientation);
+            let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
+            (encode_png(&thumb)?, "image/png")
+        };
+
+        {
+            let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
+            cache.insert(cache_key, bytes.clone());
+        }
+        Ok((bytes, mime))
+    }
+}
+
+trait BytesSvgHint {
+    fn lstrip_svg_like(&self) -> bool;
+}
+
+impl BytesSvgHint for Vec<u8> {
+    fn lstrip_svg_like(&self) -> bool {
+        let head = &self[..self.len().min(64)];
+        let text = String::from_utf8_lossy(head);
+        let trimmed = text.trim_start();
+        trimmed.starts_with("<svg") || trimmed.starts_with("<?xml")
+    }
+}
+
+fn generate_thumb_from_bytes(
+    bytes: &[u8],
+    orientation: u32,
+    format_hint: Option<ImageFormat>,
+) -> Result<(Vec<u8>, &'static str), AppError> {
+    let mut r = ImageReader::new(Cursor::new(bytes));
+    if let Some(fmt) = format_hint {
+        r.set_format(fmt);
+    } else {
+        r = r
+            .with_guessed_format()
+            .map_err(|e| AppError::corrupted_document(format!("guess thumb format: {e}")))?;
+    }
+    r.limits(build_decode_limits());
+    let decoded = r
+        .decode()
+        .map_err(|e| AppError::corrupted_document(format!("decode thumb: {e}")))?;
+    let oriented = apply_exif_orientation(decoded, orientation);
+    let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
+    Ok((encode_png(&thumb)?, "image/png"))
+}
+
+struct RasterMetadata {
+    width: u32,
+    height: u32,
+    color_space: String,
+    has_alpha: bool,
+    format: Option<ImageFormat>,
+    is_animated: bool,
 }
 
 fn probe_raster_metadata(
     handle: &dyn ResourceHandle,
     small_bytes: Option<&[u8]>,
+    header_sample: &[u8],
     format_hint: Option<ImageFormat>,
-) -> Result<(u32, u32, String, Option<ImageFormat>, bool), AppError> {
+) -> Result<RasterMetadata, AppError> {
     match small_bytes {
-        Some(bytes) => inspect_reader(Cursor::new(bytes), format_hint, Some(bytes)),
+        Some(bytes) => inspect_reader(Cursor::new(bytes), format_hint, Some(bytes), header_sample),
         None => inspect_reader(
             BufReader::new(handle.open_seekable_reader()?),
             format_hint,
             None,
+            header_sample,
         ),
     }
 }
@@ -291,17 +453,33 @@ impl AssetProvider for ImageViewerSession {
     fn read_asset(
         &self,
         sub_path: &str,
-        _query: Option<&str>,
-        _ctx: &InvokeContext<'_>,
+        query: Option<&str>,
+        ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let parts: Vec<&str> = sub_path
             .trim_start_matches('/')
             .split('/')
             .filter(|s| !s.is_empty())
             .collect();
-        let kind = match parts.as_slice() {
-            ["raw"] => ImageAssetKind::Raw,
-            ["preview"] => ImageAssetKind::Preview,
+        match parts.as_slice() {
+            ["raw"] => {
+                let (bytes, mime) = self.read_asset(ImageAssetKind::Raw)?;
+                Ok(AssetPayload::from_vec(bytes, mime))
+            }
+            ["preview"] => {
+                let (bytes, mime) = self.read_asset(ImageAssetKind::Preview)?;
+                Ok(AssetPayload::from_vec(bytes, mime))
+            }
+            ["thumb"] => {
+                let (bytes, mime) = self.read_asset(ImageAssetKind::Thumb)?;
+                Ok(AssetPayload::from_vec(bytes, mime))
+            }
+            ["sibling-thumb"] => {
+                let raw_uri = extract_query_param(query, "uri")
+                    .ok_or_else(|| AppError::invalid_uri("missing sibling-thumb uri"))?;
+                let (bytes, mime) = self.read_sibling_thumb(&raw_uri, ctx.doc_uri)?;
+                Ok(AssetPayload::from_vec(bytes, mime))
+            }
             ["tile", z, x, y] => {
                 let z = z
                     .parse::<u32>()
@@ -312,12 +490,11 @@ impl AssetProvider for ImageViewerSession {
                 let y = y
                     .parse::<u32>()
                     .map_err(|_| AppError::invalid_uri(sub_path))?;
-                ImageAssetKind::Tile { z, x, y }
+                let (bytes, mime) = self.read_asset(ImageAssetKind::Tile { z, x, y })?;
+                Ok(AssetPayload::from_vec(bytes, mime))
             }
-            _ => return Err(AppError::invalid_uri(sub_path)),
-        };
-        let (bytes, mime) = self.read_asset(kind)?;
-        Ok(AssetPayload::from_vec(bytes, mime))
+            _ => Err(AppError::invalid_uri(sub_path)),
+        }
     }
 }
 
@@ -390,7 +567,8 @@ fn inspect_reader<R: std::io::BufRead + std::io::Seek>(
     reader: R,
     format_hint: Option<ImageFormat>,
     small_bytes: Option<&[u8]>,
-) -> Result<(u32, u32, String, Option<ImageFormat>, bool), AppError> {
+    header_sample: &[u8],
+) -> Result<RasterMetadata, AppError> {
     let mut configured = ImageReader::new(reader)
         .with_guessed_format()
         .map_err(|e| AppError::corrupted_document(format!("guess image format: {e}")))?;
@@ -410,7 +588,24 @@ fn inspect_reader<R: std::io::BufRead + std::io::Seek>(
             "invalid image dimensions {w}x{h}"
         )));
     }
-    let color = format!("{:?}", decoder.color_type());
+    let color_type = decoder.color_type();
+    let color = format!("{color_type:?}");
+    let mut has_alpha = color_type.has_alpha();
+    if !has_alpha
+        && detected == Some(ImageFormat::Png)
+        && header_sample.windows(4).any(|w| w == b"tRNS")
+    {
+        has_alpha = true;
+    }
+    if !has_alpha && detected == Some(ImageFormat::Gif) {
+        // GIF89a graphic control extension often marks a transparent color index.
+        if header_sample
+            .windows(4)
+            .any(|w| w[0] == 0x21 && w[1] == 0xF9 && (w[3] & 0x01) != 0)
+        {
+            has_alpha = true;
+        }
+    }
     let is_animated = if detected == Some(ImageFormat::Gif) {
         if let Some(bytes) = small_bytes {
             image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
@@ -422,7 +617,51 @@ fn inspect_reader<R: std::io::BufRead + std::io::Seek>(
     } else {
         false
     };
-    Ok((w, h, color, detected, is_animated))
+    Ok(RasterMetadata {
+        width: w,
+        height: h,
+        color_space: color,
+        has_alpha,
+        format: detected,
+        is_animated,
+    })
+}
+
+fn extract_query_param(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return percent_decode(v);
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+                let val = u8::from_str_radix(hex, 16).ok()?;
+                out.push(val);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn read_all(handle: &dyn ResourceHandle, size_hint: Option<u64>) -> Result<Vec<u8>, AppError> {
@@ -578,5 +817,27 @@ mod tests {
             .expect("tile");
         assert_eq!(mime_t, "image/png");
         assert!(tile.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(!info.has_alpha);
+
+        let (thumb, mime_thumb) = session.read_asset(ImageAssetKind::Thumb).expect("thumb");
+        assert_eq!(mime_thumb, "image/png");
+        assert!(thumb.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn detects_alpha_channel_for_rgba_png_and_svg() {
+        let rgba = image::DynamicImage::new_rgba8(64, 48);
+        let mut raw = Vec::new();
+        rgba.write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .expect("encode rgba png");
+        let rgba_session =
+            ImageViewerSession::open(handle_for("alpha.png", raw), "png").expect("open rgba");
+        assert!(rgba_session.info().has_alpha);
+
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"></svg>"#;
+        let svg_session = ImageViewerSession::open(handle_for("icon.svg", svg.to_vec()), "svg")
+            .expect("open svg");
+        assert!(svg_session.info().has_alpha);
+        assert!(svg_session.info().is_svg);
     }
 }

@@ -1,4 +1,6 @@
 export type ImageBgMode = 'checker' | 'light' | 'dark';
+export type ImageStageBackdrop = 'auto' | 'neutral' | 'light' | 'dark' | 'black';
+export type ImageCheckerMode = 'auto' | 'on' | 'off';
 export type ImageFitKind = 'window' | 'width' | 'custom';
 
 export interface ImageTabViewState {
@@ -6,7 +8,14 @@ export interface ImageTabViewState {
   tx: number;
   ty: number;
   rotation: number;
-  bgMode: ImageBgMode;
+  flipH?: boolean;
+  flipV?: boolean;
+  stageBg?: ImageStageBackdrop;
+  checkerMode?: ImageCheckerMode;
+  /** Legacy persisted field kept for seamless upgrade from earlier saved tab states. */
+  bgMode?: ImageBgMode;
+  pixelated?: boolean;
+  showFilmstrip?: boolean;
   showInfo: boolean;
   fitMode: boolean;
   fitKind?: ImageFitKind;
@@ -28,6 +37,7 @@ export interface ImageDocumentInfo {
   height: number;
   format: string;
   color_space: string;
+  has_alpha?: boolean;
   file_size: number;
   is_animated: boolean;
   is_svg: boolean;

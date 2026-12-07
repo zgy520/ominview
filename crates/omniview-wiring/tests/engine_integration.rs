@@ -176,6 +176,7 @@ impl TestEngineExt for OmniViewEngine {
         let sub = match kind {
             ImageAssetKind::Raw => "raw".to_string(),
             ImageAssetKind::Preview => "preview".to_string(),
+            ImageAssetKind::Thumb => "thumb".to_string(),
             ImageAssetKind::Tile { z, x, y } => format!("tile/{z}/{x}/{y}"),
         };
         let asset = self.read_doc_asset(doc_id, &sub, None, 0)?;

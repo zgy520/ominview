@@ -285,6 +285,46 @@ export function IconFitPage({ size = 14, className = '' }: IconProps) {
   );
 }
 
+export function IconFilmstrip({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="8" rx="1.2" />
+      <rect x="2.2" y="12.2" width="3" height="2" rx="0.4" />
+      <rect x="6.5" y="12.2" width="3" height="2" rx="0.4" />
+      <rect x="10.8" y="12.2" width="3" height="2" rx="0.4" />
+    </svg>
+  );
+}
+
+export function IconFlipH({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M8 2.5v11" strokeDasharray="1.5 1.5" />
+      <path d="M2.5 12 6 4v8H2.5z" />
+      <path d="M13.5 12 10 4v8h3.5z" fill="currentColor" fillOpacity="0.2" />
+    </svg>
+  );
+}
+
+export function IconFlipV({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2.5 8h11" strokeDasharray="1.5 1.5" />
+      <path d="M4 2.5 12 6H4V2.5z" />
+      <path d="M4 13.5 12 10H4v3.5z" fill="currentColor" fillOpacity="0.2" />
+    </svg>
+  );
+}
+
+export function IconPixelGrid({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="2.5" y="2.5" width="11" height="11" rx="1.2" />
+      <path d="M6.2 2.5v11M9.8 2.5v11M2.5 6.2h11M2.5 9.8h11" />
+    </svg>
+  );
+}
+
 export function IconWinMin({ size = 11, className = '' }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" className={className} aria-hidden="true">

@@ -7,6 +7,7 @@ import type {
   EntitlementStatus,
   RecentFileSummary,
 } from '../types/core';
+import type { ImageCheckerMode, ImageStageBackdrop } from '../types/image';
 
 export type ThemeId = 'light' | 'paper' | 'sepia' | 'dark';
 export type DefaultViewportFitMode = 'auto' | 'fit_width' | 'fit_page' | 'actual_size';
@@ -28,6 +29,14 @@ export interface AppState {
   lastError: AppErrorPayload | null;
   zenMode: boolean;
   snapshotTriggerSeq: number;
+  imageFilmstripOpen: boolean;
+  imageInfoOpen: boolean;
+  imageStageBg: ImageStageBackdrop;
+  imageCheckerMode: ImageCheckerMode;
+  setImageFilmstripOpen: (open: boolean) => void;
+  setImageInfoOpen: (open: boolean) => void;
+  setImageStageBg: (bg: ImageStageBackdrop) => void;
+  setImageCheckerMode: (mode: ImageCheckerMode) => void;
   setLocale: (locale: string) => void;
   setTheme: (theme: ThemeId) => void;
   setDefaultFitMode: (mode: DefaultViewportFitMode) => void;
@@ -68,7 +77,15 @@ export const useAppStore = create<AppState>((set) => ({
   lastError: null,
   zenMode: false,
   snapshotTriggerSeq: 0,
+  imageFilmstripOpen: false,
+  imageInfoOpen: false,
+  imageStageBg: 'auto',
+  imageCheckerMode: 'auto',
 
+  setImageFilmstripOpen: (imageFilmstripOpen) => set({ imageFilmstripOpen }),
+  setImageInfoOpen: (imageInfoOpen) => set({ imageInfoOpen }),
+  setImageStageBg: (imageStageBg) => set({ imageStageBg }),
+  setImageCheckerMode: (imageCheckerMode) => set({ imageCheckerMode }),
   setLocale: (locale) => set({ locale }),
   setTheme: (theme) => {
     if (typeof document !== 'undefined') {

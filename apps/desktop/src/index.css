@@ -43,6 +43,9 @@
   --ov-syn-number: #c2410c;
   --ov-syn-type: #0369a1;
   --ov-syn-attr: #9a3412;
+  --ov-img-stage-bg: #eef0f3;
+  --ov-checker-a: #f5f6f8;
+  --ov-checker-b: #e5e8ed;
   --ov-shadow: 0 12px 32px rgba(15, 23, 42, 0.18), 0 4px 10px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(15, 23, 42, 0.06);
 }
 
@@ -89,6 +92,9 @@
   --ov-syn-number: #b45309;
   --ov-syn-type: #075985;
   --ov-syn-attr: #9a3412;
+  --ov-img-stage-bg: #ebe7de;
+  --ov-checker-a: #f4f1ea;
+  --ov-checker-b: #e4dfd4;
   --ov-shadow: 0 12px 32px rgba(31, 28, 23, 0.18), 0 4px 10px rgba(31, 28, 23, 0.10);
 }
 
@@ -135,6 +141,9 @@
   --ov-syn-number: #9a3412;
   --ov-syn-type: #1e40af;
   --ov-syn-attr: #92400e;
+  --ov-img-stage-bg: #dfd7c7;
+  --ov-checker-a: #ece7dc;
+  --ov-checker-b: #dcd4c4;
   --ov-shadow: 0 12px 32px rgba(43, 33, 21, 0.22), 0 4px 10px rgba(43, 33, 21, 0.12);
 }
 
@@ -181,6 +190,9 @@
   --ov-syn-number: #fdba74;
   --ov-syn-type: #7dd3fc;
   --ov-syn-attr: #fca5a5;
+  --ov-img-stage-bg: #181a1f;
+  --ov-checker-a: #24272f;
+  --ov-checker-b: #1c1f26;
   --ov-shadow: 0 16px 40px rgba(0, 0, 0, 0.68), 0 4px 12px rgba(0, 0, 0, 0.45);
 }
 
@@ -559,14 +571,28 @@ body,
 }
 
 .ov-checkerboard {
-  background-color: #e5e7eb;
-  background-image:
-    linear-gradient(45deg, #cbd5e1 25%, transparent 25%),
-    linear-gradient(-45deg, #cbd5e1 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #cbd5e1 75%),
-    linear-gradient(-45deg, transparent 75%, #cbd5e1 75%);
-  background-size: 20px 20px;
-  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+  background-color: var(--ov-checker-a);
+  background-image: conic-gradient(
+    var(--ov-checker-b) 0 25%,
+    var(--ov-checker-a) 0 50%,
+    var(--ov-checker-b) 0 75%,
+    var(--ov-checker-a) 0
+  );
+  background-size: var(--ov-checker-size, 14px) var(--ov-checker-size, 14px);
+}
+
+.ov-image-frame {
+  box-shadow:
+    0 0 0 1px var(--ov-border-subtle),
+    0 10px 28px rgba(0, 0, 0, 0.16),
+    0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .ov-image-frame {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 14px 36px rgba(0, 0, 0, 0.56),
+    0 3px 10px rgba(0, 0, 0, 0.35);
 }
 
 .ov-md-stage {

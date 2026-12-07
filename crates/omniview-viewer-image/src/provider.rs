@@ -1,3 +1,5 @@
+use crate::session::SharedThumbCache;
+use crate::tile_pyramid::{ByteLruCache, MAX_THUMB_CACHE_BYTES};
 use crate::{ImageSiblingItem, ImageViewerSession};
 use omniview_core::{
     AppError, CancelToken, DocumentProvider, DocumentSession, OpenRequest, ProviderInvokeContext,
@@ -14,6 +16,7 @@ pub struct ImageViewerProvider {
     vfs: Option<Arc<dyn VfsAccessor>>,
     prefetch_cache: ImagePrefetchQueue,
     prefetch_cancel: Mutex<CancelToken>,
+    thumb_cache: SharedThumbCache,
 }
 
 impl ImageViewerProvider {
@@ -22,6 +25,7 @@ impl ImageViewerProvider {
             vfs,
             prefetch_cache: Arc::new(Mutex::new(VecDeque::with_capacity(4))),
             prefetch_cancel: Mutex::new(CancelToken::new()),
+            thumb_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES))),
         }
     }
 
@@ -40,6 +44,7 @@ impl ImageViewerProvider {
             next
         };
         let cache = Arc::clone(&self.prefetch_cache);
+        let thumb_cache = Arc::clone(&self.thumb_cache);
         std::thread::spawn(move || {
             for raw in uris.into_iter().take(4) {
                 if cancel.is_cancelled() {
@@ -63,6 +68,7 @@ impl ImageViewerProvider {
                 let handle_arc: Arc<dyn ResourceHandle> = Arc::from(handle);
                 if let Ok(mut session) = ImageViewerSession::open(handle_arc, &mime_or_ext) {
                     session.set_vfs(Arc::clone(&vfs));
+                    session.set_thumb_cache(Arc::clone(&thumb_cache));
                     let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
                     if !guard.iter().any(|(u, _)| u == uri.as_str()) {
                         if guard.len() >= 4 {
@@ -118,6 +124,7 @@ impl DocumentProvider for ImageViewerProvider {
                 if let Some(vfs) = &self.vfs {
                     opened.set_vfs(Arc::clone(vfs));
                 }
+                opened.set_thumb_cache(Arc::clone(&self.thumb_cache));
                 Arc::new(opened)
             }
         };

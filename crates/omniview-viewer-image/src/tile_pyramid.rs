@@ -2,13 +2,16 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use omniview_core::{AppError, ResourceHandle};
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::io::{BufReader, Cursor};
 use std::sync::{Arc, Mutex};
 
 pub const TILE_THRESHOLD: u32 = 4096;
 pub const PREVIEW_MAX_EDGE: u32 = 1600;
+pub const THUMB_MAX_EDGE: u32 = 180;
 pub const TILE_SIZE: u32 = 512;
 pub const MAX_TILE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_THUMB_CACHE_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_DECODE_DIMENSION: u32 = 24_000;
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -75,43 +78,45 @@ pub fn decode_with_limits(
         .map_err(|e| AppError::corrupted_document(format!("decode image: {e}")))
 }
 
-struct TileLruCache {
-    map: HashMap<(u32, u32, u32), Vec<u8>>,
-    order: VecDeque<(u32, u32, u32)>,
+pub struct ByteLruCache<K> {
+    map: HashMap<K, Vec<u8>>,
+    order: VecDeque<K>,
     total_bytes: usize,
+    max_bytes: usize,
 }
 
-impl TileLruCache {
-    fn new() -> Self {
+impl<K: Eq + Hash + Clone> ByteLruCache<K> {
+    pub fn new(max_bytes: usize) -> Self {
         Self {
             map: HashMap::new(),
             order: VecDeque::new(),
             total_bytes: 0,
+            max_bytes,
         }
     }
 
-    fn get(&mut self, key: (u32, u32, u32)) -> Option<Vec<u8>> {
-        if let Some(val) = self.map.get(&key).cloned() {
-            if let Some(pos) = self.order.iter().position(|&k| k == key) {
+    pub fn get(&mut self, key: &K) -> Option<Vec<u8>> {
+        if let Some(val) = self.map.get(key).cloned() {
+            if let Some(pos) = self.order.iter().position(|k| k == key) {
                 self.order.remove(pos);
             }
-            self.order.push_back(key);
+            self.order.push_back(key.clone());
             return Some(val);
         }
         None
     }
 
-    fn insert(&mut self, key: (u32, u32, u32), bytes: Vec<u8>) {
-        if bytes.len() > MAX_TILE_CACHE_BYTES {
+    pub fn insert(&mut self, key: K, bytes: Vec<u8>) {
+        if bytes.len() > self.max_bytes {
             return;
         }
         if let Some(old) = self.map.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old.len());
-            if let Some(pos) = self.order.iter().position(|&k| k == key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
                 self.order.remove(pos);
             }
         }
-        while self.total_bytes + bytes.len() > MAX_TILE_CACHE_BYTES {
+        while self.total_bytes + bytes.len() > self.max_bytes {
             let Some(evict_key) = self.order.pop_front() else {
                 break;
             };
@@ -120,9 +125,21 @@ impl TileLruCache {
             }
         }
         self.total_bytes += bytes.len();
-        self.map.insert(key, bytes);
+        self.map.insert(key.clone(), bytes);
         self.order.push_back(key);
     }
+}
+
+pub fn resize_max_edge(img: &DynamicImage, max_edge: u32) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let cur_max = w.max(h);
+    if cur_max <= max_edge {
+        return img.clone();
+    }
+    let scale = f64::from(max_edge) / f64::from(cur_max);
+    let tw = (f64::from(w) * scale).round().max(1.0) as u32;
+    let th = (f64::from(h) * scale).round().max(1.0) as u32;
+    img.resize(tw, th, FilterType::Triangle)
 }
 
 pub struct TilePyramid {
@@ -131,7 +148,7 @@ pub struct TilePyramid {
     format_hint: Option<ImageFormat>,
     decoded: Mutex<Option<Arc<DynamicImage>>>,
     preview_cache: Mutex<Option<Vec<u8>>>,
-    tile_cache: Mutex<TileLruCache>,
+    tile_cache: Mutex<ByteLruCache<(u32, u32, u32)>>,
 }
 
 impl TilePyramid {
@@ -146,7 +163,7 @@ impl TilePyramid {
             format_hint,
             decoded: Mutex::new(None),
             preview_cache: Mutex::new(None),
-            tile_cache: Mutex::new(TileLruCache::new()),
+            tile_cache: Mutex::new(ByteLruCache::new(MAX_TILE_CACHE_BYTES)),
         }
     }
 
@@ -172,20 +189,17 @@ impl TilePyramid {
             }
         }
         let img = self.ensure_decoded()?;
-        let (w, h) = (img.width(), img.height());
-        let max_edge = w.max(h);
-        let preview = if max_edge > PREVIEW_MAX_EDGE {
-            let scale = f64::from(PREVIEW_MAX_EDGE) / f64::from(max_edge);
-            let pw = (f64::from(w) * scale).round().max(1.0) as u32;
-            let ph = (f64::from(h) * scale).round().max(1.0) as u32;
-            img.resize(pw, ph, FilterType::Triangle)
-        } else {
-            (*img).clone()
-        };
+        let preview = resize_max_edge(&img, PREVIEW_MAX_EDGE);
         let encoded = encode_png(&preview)?;
         let mut guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
         *guard = Some(encoded.clone());
         Ok(encoded)
+    }
+
+    pub fn thumb_png(&self) -> Result<Vec<u8>, AppError> {
+        let img = self.ensure_decoded()?;
+        let thumb = resize_max_edge(&img, THUMB_MAX_EDGE);
+        encode_png(&thumb)
     }
 
     pub fn tile_png(&self, z: u32, x: u32, y: u32) -> Result<Vec<u8>, AppError> {
@@ -194,7 +208,7 @@ impl TilePyramid {
         }
         {
             let mut cache = self.tile_cache.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(hit) = cache.get((z, x, y)) {
+            if let Some(hit) = cache.get(&(z, x, y)) {
                 return Ok(hit);
             }
         }
