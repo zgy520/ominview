@@ -930,6 +930,11 @@ body,
 .ov-office-slide img { max-width: 100%; max-height: 280px; border-radius: 0.35rem; margin-top: 0.75rem; }
 
 /* Native translucent PDF text selection overlay (prevents double-vision ghost text over raster glyphs) */
+.ov-pdf-text-layer[data-selecting="true"] .ov-pdf-text-end {
+  pointer-events: auto;
+  user-select: text;
+}
+
 .ov-pdf-text-layer span::selection,
 .ov-pdf-text-layer::selection {
   color: transparent;

@@ -2645,21 +2645,21 @@ fn extract_text_spans_per_char(
         }
         let final_text = trimmed_end.to_string();
 
-        // Compute crisp vertical span bounds: use tight glyph union + small padding so adjacent
-        // lines never overlap vertically, while expanding short lowercase/digit runs up to font
-        // height so words like `flask` or `127.0.0.1` remain easy to select.
+        // Compute crisp vertical span bounds: use tight glyph union + generous padding clamped to
+        // PDFium's loose font ascent/descent box so adjacent lines bridge cleanly for drag
+        // selection without bleeding into unrelated lines.
         let (bot_pt, top_pt) = if acc.has_tight && acc.tight_top > acc.tight_bottom {
             let tight_h = acc.tight_top - acc.tight_bottom;
             let fs = acc.max_font_size.max(6.0);
             if tight_h >= fs * 0.82 {
-                let pad = fs * 0.08;
+                let pad = fs * 0.22;
                 (
                     (acc.tight_bottom - pad).max(acc.loose_bottom),
                     (acc.tight_top + pad).min(acc.loose_top),
                 )
             } else {
                 let mid = (acc.tight_top + acc.tight_bottom) * 0.5;
-                let half = (fs * 0.54).max(tight_h * 0.55);
+                let half = (fs * 0.62).max(tight_h * 0.65);
                 (
                     (mid - half).max(acc.loose_bottom),
                     (mid + half).min(acc.loose_top),

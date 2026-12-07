@@ -1742,4 +1742,74 @@ describe('PdfViewer component', () => {
     fireEvent.click(modeToggle);
     expect(img.getAttribute('src')).toContain('ch=0.7200');
   });
+
+  it('keeps PDF text layer pointer-events-auto with text cursor, vertical hit-padding, selecting stabilizer, drag-safe link hover, and dblclick guard', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      page_count: 2,
+      title: 'selection.pdf',
+      outline: [],
+      pages: [
+        { page_index: 0, width_pt: 600, height_pt: 800 },
+        { page_index: 1, width_pt: 600, height_pt: 800 },
+      ],
+      plugin_installed: true,
+      password_required: false,
+      metadata: { encrypted: false },
+      attachments: [],
+    });
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
+      { text: 'First selectable line', x: 0.1, y: 0.2, w: 0.4, h: 0.02, angle_deg: 0 },
+      { text: 'LinkSpan', x: 0.1, y: 0.3, w: 0.2, h: 0.02, angle_deg: 0 },
+    ]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([
+      {
+        x: 0.1,
+        y: 0.3,
+        w: 0.2,
+        h: 0.025,
+        target: { target_kind: 'internal_page', page_index: 1, target_y: 0.1 },
+        label: 'See p.2',
+      },
+    ]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 99 }} />
+      </I18nextProvider>,
+    );
+
+    const firstSpan = await screen.findByText('First selectable line');
+    const textLayer = screen.getByTestId('pdf-text-layer-0');
+    expect(textLayer).toHaveClass('pointer-events-auto', 'cursor-text', 'select-none');
+    expect(firstSpan).toHaveClass('pointer-events-auto', 'select-text', 'cursor-text');
+    expect(firstSpan.style.paddingBlock).toBeTruthy();
+    expect(firstSpan.style.marginTop).toBeTruthy();
+
+    // Starting drag selection on a span activates data-selecting="true" until mouseup
+    fireEvent.mouseDown(firstSpan, { button: 0 });
+    expect(textLayer).toHaveAttribute('data-selecting', 'true');
+    fireEvent.mouseUp(window);
+    expect(textLayer).not.toHaveAttribute('data-selecting');
+
+    // Dragging across an internal link (buttons: 1) must NOT open a link peek popover
+    const linkSpan = screen.getByText('LinkSpan');
+    fireEvent.mouseEnter(linkSpan, { buttons: 1, clientX: 150, clientY: 250 });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 260));
+    });
+    expect(screen.queryByTestId('pdf-link-peek')).not.toBeInTheDocument();
+
+    // Double-clicking a gap inside the text layer in Select mode must NOT trigger 200% zoom
+    const zoomTrigger = screen.getByTestId('pdf-zoom-trigger');
+    expect(zoomTrigger).toHaveTextContent('100%');
+    fireEvent.doubleClick(textLayer);
+    expect(zoomTrigger).toHaveTextContent('100%');
+  });
 });

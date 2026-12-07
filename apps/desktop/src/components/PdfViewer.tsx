@@ -1430,7 +1430,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     const targetEl = e.target instanceof HTMLElement ? e.target : null;
     if (targetEl?.closest('button, a, input, select, textarea')) return;
     if (!effectiveHandMode) {
-      if (targetEl?.closest('[data-pdf-span="1"]')) return;
+      if (targetEl?.closest('[data-pdf-span="1"], .ov-pdf-text-layer')) return;
       const sel = window.getSelection()?.toString();
       if (sel && sel.trim().length > 0) return;
     }

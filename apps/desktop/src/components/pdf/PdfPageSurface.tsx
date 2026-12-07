@@ -169,6 +169,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   } | null>(null);
   const hoveredTextLinkIdxRef = useRef<number | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
   // Reset committed frames only when document, page index, or rotation changes (NOT on zoom!).
@@ -559,8 +560,22 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
         {/* Transparent selectable text overlay with rotation-aware CSS geometry & Canvas-measured scaleX alignment */}
         <div
+          ref={textLayerRef}
+          data-testid={`pdf-text-layer-${metric.page_index}`}
+          onMouseDown={(e) => {
+            if (e.button !== 0 || textSelectionDisabled) return;
+            const target = e.target as HTMLElement | null;
+            const layer = textLayerRef.current;
+            if (!layer || !target?.closest('[data-pdf-span="1"]')) return;
+            layer.dataset.selecting = 'true';
+            const endSelecting = () => {
+              delete layer.dataset.selecting;
+            };
+            window.addEventListener('mouseup', endSelecting, { once: true });
+            window.addEventListener('blur', endSelecting, { once: true });
+          }}
           onMouseMove={(e) => {
-            if (handMode || rotatedLinks.length === 0) return;
+            if (handMode || rotatedLinks.length === 0 || e.buttons !== 0) return;
             const frame = frameRef.current;
             if (!frame) return;
             const fr = frame.getBoundingClientRect();
@@ -604,10 +619,19 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               onInternalLinkLeave?.();
             }
           }}
-          className={`ov-pdf-text-layer pointer-events-none absolute inset-0 overflow-hidden ${
+          className={`ov-pdf-text-layer select-none absolute inset-0 overflow-hidden ${
             paperVisual.isDarkSurface ? 'ov-pdf-text-layer-dark' : ''
-          } ${textSelectionDisabled ? 'select-none' : 'select-text'}`}
+          } ${
+            textSelectionDisabled
+              ? 'pointer-events-none'
+              : `pointer-events-auto ${hoveredTextLink ? 'cursor-pointer' : 'cursor-text'}`
+          }`}
         >
+          <div
+            data-testid={`pdf-text-end-${metric.page_index}`}
+            aria-hidden="true"
+            className="ov-pdf-text-end pointer-events-none absolute inset-0 z-[1] select-none"
+          />
           {spans.map((sp, idx) => {
             const tr = transformRectForRotation(sp, rotation);
             const intrinsicAngle = normalizeRotation(sp.angle_deg);
@@ -641,7 +665,9 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                       cy <= rect.y + Math.max(0.01, rect.h),
                   )
                 : undefined;
-            const spanHasPointerLink = Boolean(overlappingLink || hoveredTextLink);
+            const hitPadY =
+              effectiveAngle === 0 ? Math.max(1, Math.min(4, Math.round(linePx * 0.16))) : 0;
+            const spanHasPointerLink = Boolean(overlappingLink);
 
             return (
               <span
@@ -654,6 +680,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 data-pdf-h={tr.h.toFixed(5)}
                 title={hoveredTextLink?.title ?? overlappingLink?.title}
                 onMouseEnter={(e) => {
+                  if (e.buttons !== 0) return;
                   if (overlappingLink?.link.target.target_kind === 'internal_page') {
                     onInternalLinkHover?.(
                       overlappingLink.link.target.page_index,
@@ -669,14 +696,20 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                     onInternalLinkLeave?.();
                   }
                 }}
-                className={`${textSelectionDisabled ? 'pointer-events-none' : 'pointer-events-auto'} ${
-                  spanHasPointerLink ? 'cursor-pointer' : ''
+                className={`${
+                  textSelectionDisabled
+                    ? 'pointer-events-none select-none'
+                    : `pointer-events-auto select-text ${spanHasPointerLink ? 'cursor-pointer' : 'cursor-text'}`
                 }`}
                 style={{
                   position: 'absolute',
+                  zIndex: 2,
                   left: `${leftPct}%`,
                   top: `${topPct}%`,
                   height: `${Math.max(1, linePx)}px`,
+                  paddingBlock: hitPadY > 0 ? `${hitPadY}px` : undefined,
+                  marginTop: hitPadY > 0 ? `-${hitPadY}px` : undefined,
+                  boxSizing: hitPadY > 0 ? 'content-box' : undefined,
                   color: 'transparent',
                   fontSize: `${fontPx}px`,
                   fontFamily: 'sans-serif',
