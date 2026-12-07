@@ -86,12 +86,79 @@ describe('TextViewer component', () => {
     expect(article.style.fontSize).toBe('14px');
     expect(fireEvent.wheel(article, fontWheel)).toBe(false);
     expect(article.style.fontSize).toBe('15px');
+    expect(fireEvent.wheel(article, fontWheel)).toBe(false);
+    expect(article.style.fontSize).toBe('16px');
+
+    // Ctrl+0 resets enlarged Markdown reader font size back to 14px and prevents WebView2 zoom
+    const ctrlZero = new KeyboardEvent('keydown', {
+      key: '0',
+      code: 'Digit0',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlZero);
+    expect(ctrlZero.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('14px');
+    });
+
+    // Shrink below default, then reset via Ctrl+Numpad0
+    expect(fireEvent.wheel(article, { ...fontWheel, deltaY: 120 })).toBe(false);
+    expect(article.style.fontSize).toBe('13px');
+    const ctrlNumpadZero = new KeyboardEvent('keydown', {
+      key: '0',
+      code: 'Numpad0',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(ctrlNumpadZero);
+    expect(ctrlNumpadZero.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(article.style.fontSize).toBe('14px');
+    });
+
+    // Raise again before toggling to Source view to verify shared font size + Source Ctrl+0 reset
+    expect(fireEvent.wheel(article, fontWheel)).toBe(false);
+    expect(article.style.fontSize).toBe('15px');
 
     // Toggle to Source view and verify raw decoded viewport lines
     fireEvent.click(screen.getByRole('button', { name: 'Switch to source view' }));
     expect(await screen.findByText('# Hello OmniView')).toBeInTheDocument();
     expect(fireEvent.wheel(screen.getByTestId('text-virtual-scroller'), fontWheel)).toBe(true);
     expect(screen.getByText('Second line')).toBeInTheDocument();
+
+    // Ctrl+0 inside an editable input or foreign modal must NOT hijack/reset fontSize
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = await screen.findByPlaceholderText('Find in document...');
+    const inputCtrlZero = new KeyboardEvent('keydown', {
+      key: '0',
+      code: 'Digit0',
+      ctrlKey: true,
+      cancelable: true,
+      bubbles: true,
+    });
+    searchInput.dispatchEvent(inputCtrlZero);
+    expect(inputCtrlZero.defaultPrevented).toBe(false);
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    const foreignModal = document.createElement('div');
+    foreignModal.setAttribute('role', 'dialog');
+    foreignModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(foreignModal);
+    const modalCtrlZero = new KeyboardEvent('keydown', {
+      key: '0',
+      code: 'Digit0',
+      ctrlKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(modalCtrlZero);
+    expect(modalCtrlZero.defaultPrevented).toBe(false);
+    document.body.removeChild(foreignModal);
+
+    // Ctrl+0 in Source view resets shared font size back to 14px
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '0', code: 'Digit0', ctrlKey: true, cancelable: true }),
+    );
 
     const select = screen.getByLabelText('Encoding');
     fireEvent.change(select, { target: { value: 'GB18030' } });
@@ -105,6 +172,8 @@ describe('TextViewer component', () => {
       expect(screen.getByRole('heading', { level: 1, name: 'Hello OmniView' })).toBeInTheDocument();
     });
     const reopened = screen.getByTestId('md-article');
+    expect(reopened.style.fontSize).toBe('14px');
+    expect(fireEvent.wheel(reopened, fontWheel)).toBe(false);
     expect(reopened.style.fontSize).toBe('15px');
     expect(fireEvent.wheel(reopened, { ...fontWheel, deltaY: 120 })).toBe(false);
     expect(reopened.style.fontSize).toBe('14px');

@@ -59,6 +59,24 @@ const DEFAULT_VISIBLE_ROWS = 45;
 const OVERSCAN_ROWS = 15;
 const MAX_COLS = 8192;
 const MAX_SEARCH_HITS = 10_000;
+const DEFAULT_FONT_SIZE = 14;
+
+function isEditableKeyboardTarget(e: KeyboardEvent): boolean {
+  if (e.defaultPrevented) return true;
+  const targetEl =
+    (e.target as HTMLElement | null) ?? (document.activeElement as HTMLElement | null);
+  const tag = targetEl?.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    Boolean(targetEl?.isContentEditable)
+  );
+}
+
+function isModalDialogOpen(): boolean {
+  return typeof document !== 'undefined' && Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+}
 
 interface TextViewerProps {
   tab: DocOpenResponse;
@@ -92,9 +110,12 @@ export function TextViewer({ tab }: TextViewerProps) {
   const [lines, setLines] = useState<TextLineSlice[]>([]);
   const [startLine, setStartLine] = useState<number>(initialLine);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
-  const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? 14);
+  const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_FONT_SIZE);
   const adjustFontSize = useCallback((step: -1 | 1) => {
     setFontSize((size) => Math.max(11, Math.min(26, size + step)));
+  }, []);
+  const resetFontSize = useCallback(() => {
+    setFontSize(DEFAULT_FONT_SIZE);
   }, []);
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
   const [selectedWord, setSelectedWord] = useState<string>('');
@@ -530,7 +551,7 @@ export function TextViewer({ tab }: TextViewerProps) {
         : 0);
     const restoredMode: TextViewMode = currentSavedView?.viewMode ?? 'source';
     const restoredWrap = currentSavedView?.wrap ?? false;
-    const restoredFontSize = currentSavedView?.fontSize ?? 14;
+    const restoredFontSize = currentSavedView?.fontSize ?? DEFAULT_FONT_SIZE;
     const restoredEncodingOverride = currentSavedView?.encodingOverride ?? null;
     const restoredFoldAll = currentSavedView?.foldAllStacks ?? false;
     const restoredCollapsedHeads = currentSavedView?.collapsedStackHeads ?? [];
@@ -747,12 +768,12 @@ export function TextViewer({ tab }: TextViewerProps) {
     store.updateTabViewState(
       docId,
       fullViewState as unknown as Record<string, unknown>,
-      snapshot.fontSize / 14,
+      snapshot.fontSize / DEFAULT_FONT_SIZE,
     );
     await engineClient.docSaveReadingState(
       docId,
       anchor,
-      snapshot.fontSize / 14,
+      snapshot.fontSize / DEFAULT_FONT_SIZE,
       fullViewState as unknown as Record<string, unknown>,
     );
   }, [tab.doc_id]);
@@ -1060,17 +1081,20 @@ export function TextViewer({ tab }: TextViewerProps) {
         } else if (searchFilter.searchOpen) {
           closeSearchBarRef.current();
         }
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') &&
+        !gotoOpen &&
+        !bookmarkSuite.exportOpen &&
+        !isModalDialogOpen() &&
+        !isEditableKeyboardTarget(e)
+      ) {
+        e.preventDefault();
+        resetFontSize();
       } else if (viewMode === 'source' && !gotoOpen && !bookmarkSuite.exportOpen && !contextMenu) {
-        const targetEl =
-          (e.target as HTMLElement | null) ?? (document.activeElement as HTMLElement | null);
-        const tag = targetEl?.tagName;
-        const isEditable =
-          e.defaultPrevented ||
-          tag === 'INPUT' ||
-          tag === 'TEXTAREA' ||
-          tag === 'SELECT' ||
-          Boolean(targetEl?.isContentEditable);
-        if (!isEditable) {
+        if (!isEditableKeyboardTarget(e)) {
           const ws = wheelStateRef.current;
           const noMod = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
           if (noMod && e.key === 'ArrowDown') {
@@ -1112,6 +1136,7 @@ export function TextViewer({ tab }: TextViewerProps) {
     lines,
     viewMode,
     scrollByLines,
+    resetFontSize,
   ]);
 
   // Dismiss Tools dropdown on outside mousedown or Escape
