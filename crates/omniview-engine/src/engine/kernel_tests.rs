@@ -326,6 +326,11 @@ fn domain_event_bus_emits_lifecycle_and_bookmark_events() {
     assert!(events
         .iter()
         .any(|e| matches!(e, DomainEvent::DocumentClosed { .. })));
+    // Release the subscriber's lock before the engine goes away. Dropping the engine joins the
+    // worker pool, and the background hash task started by `doc_open` may still be publishing
+    // `DocumentHashComputed` to this very subscriber: holding the guard across that join
+    // deadlocks (the worker waits for the lock, this thread waits for the worker).
+    drop(events);
 
     drop(engine);
     let _ = fs::remove_dir_all(&root);
