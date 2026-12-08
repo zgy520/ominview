@@ -39,6 +39,7 @@ import {
   resolveStageBackdropStyle,
   shouldRenderCheckerboard,
 } from './image/imageGeometry';
+import { useImageSessionPrefs } from './image/imageSessionPrefs';
 import { buildImageAssetUrl, engineClient } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
@@ -89,15 +90,15 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const [rotation, setRotation] = useState<number>(savedView?.rotation ?? 0);
   const [flipH, setFlipH] = useState<boolean>(savedView?.flipH ?? false);
   const [flipV, setFlipV] = useState<boolean>(savedView?.flipV ?? false);
-  const stageBg = useAppStore((s) => s.imageStageBg);
-  const setStageBg = useAppStore((s) => s.setImageStageBg);
-  const checkerMode = useAppStore((s) => s.imageCheckerMode);
-  const setCheckerMode = useAppStore((s) => s.setImageCheckerMode);
+  const stageBg = useImageSessionPrefs((s) => s.stageBg);
+  const setStageBg = useImageSessionPrefs((s) => s.setStageBg);
+  const checkerMode = useImageSessionPrefs((s) => s.checkerMode);
+  const setCheckerMode = useImageSessionPrefs((s) => s.setCheckerMode);
   const [pixelated, setPixelated] = useState<boolean>(savedView?.pixelated ?? false);
-  const showFilmstrip = useAppStore((s) => s.imageFilmstripOpen);
-  const setShowFilmstrip = useAppStore((s) => s.setImageFilmstripOpen);
-  const showInfo = useAppStore((s) => s.imageInfoOpen);
-  const setShowInfo = useAppStore((s) => s.setImageInfoOpen);
+  const showFilmstrip = useImageSessionPrefs((s) => s.filmstripOpen);
+  const setShowFilmstrip = useImageSessionPrefs((s) => s.setFilmstripOpen);
+  const showInfo = useImageSessionPrefs((s) => s.infoOpen);
+  const setShowInfo = useImageSessionPrefs((s) => s.setInfoOpen);
   const [zoomMenuOpen, setZoomMenuOpen] = useState<boolean>(false);
 
   const initialFitKind: ImageFitKind = savedView?.fitKind

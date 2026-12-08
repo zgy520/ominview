@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageViewer } from '../components/ImageViewer';
+import { useImageSessionPrefs } from '../components/image/imageSessionPrefs';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -34,10 +35,12 @@ describe('ImageViewer component', () => {
       tabs: [],
       activeDocId: null,
       viewerStates: {},
-      imageFilmstripOpen: false,
-      imageInfoOpen: false,
-      imageStageBg: 'auto',
-      imageCheckerMode: 'auto',
+    });
+    useImageSessionPrefs.setState({
+      filmstripOpen: false,
+      infoOpen: false,
+      stageBg: 'auto',
+      checkerMode: 'auto',
     });
   });
 
