@@ -524,7 +524,7 @@ function SpreadsheetCanvasView({
       </div>
 
       {/* Multi-Sheet Bottom Tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto border-t border-[var(--ov-border)] bg-[var(--ov-chrome)] px-2 py-1 text-xs">
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-[var(--ov-border)] bg-[var(--ov-chrome)] px-2 py-1 text-xs">
         {info.sheets.map((sh) => (
           <button
             key={sh.index}
@@ -880,7 +880,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
           <div ref={docxStageRef} className="min-h-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6">
             <article
               data-testid="docx-content-article"
-              className={`ov-office-doc mx-auto ${docxWidthClass} rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 text-sm shadow-sm`}
+              className={`ov-office-doc mx-auto ${docxWidthClass} overflow-x-auto rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 text-sm shadow-sm`}
               dangerouslySetInnerHTML={{ __html: docxHtmlWithMedia }}
             />
           </div>
@@ -948,11 +948,11 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
           </ul>
         </aside>
 
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[var(--ov-surface)] p-6">
+        <div className="flex min-h-0 flex-1 items-center-safe justify-center-safe overflow-auto bg-[var(--ov-surface)] p-6">
           <div
             data-testid="pptx-slide-stage"
             style={{ aspectRatio: String(info.aspect_ratio || 16 / 9) }}
-            className="ov-office-slide flex w-full max-w-4xl flex-col justify-center overflow-auto rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 shadow-md"
+            className="ov-office-slide flex w-full max-w-4xl flex-col justify-center-safe overflow-auto rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 shadow-md"
             dangerouslySetInnerHTML={{ __html: slideHtmlWithMedia }}
           />
         </div>

@@ -51,5 +51,14 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/testSetup.ts'],
+    env: {
+      // testSetup.ts runs the layout guard before cleaning up the rendered DOM itself.
+      RTL_SKIP_AUTO_CLEANUP: 'true',
+    },
+    css: {
+      // Vitest blanks every CSS import by default. The layout guard reads the hand-written
+      // project classes from `index.css?raw`, so let exactly that raw request through.
+      include: [/index\.css\?raw$/],
+    },
   },
 });

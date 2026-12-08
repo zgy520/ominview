@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
@@ -14,7 +14,6 @@ import {
 import { evaluateJsonPath } from '../components/text/utils/jsonPath';
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
 });
 
@@ -245,7 +244,9 @@ describe('JSON Power Suite (P0 Repair/Lossless/Folding/Copy + P1 JSONPath/Embedd
     fireEvent.click(screen.getByTestId('lazy-json-node-$.records'));
     expect(await screen.findByText('"row-zero"')).toBeInTheDocument();
     expect(screen.getByTestId('lazy-json-close-$.records')).toHaveTextContent(']');
-    expect(inspectSpy).toHaveBeenCalledWith(903, 44, 49_999_990, 0, 200);
+    // Rows request previews up to the inline limit (default 2,000 characters).
+    expect(inspectSpy).toHaveBeenCalledWith(903, 0, 0, 0, 200, 2000);
+    expect(inspectSpy).toHaveBeenCalledWith(903, 44, 49_999_990, 0, 200, 2000);
     expect(screen.getByTestId('lazy-load-more-$.records')).toBeInTheDocument();
 
     // Copy lossless 64-bit node via Rust byte-slice IPC

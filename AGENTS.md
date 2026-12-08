@@ -126,6 +126,17 @@ OmniView/
 4. **跨端插件合规约束**：桌面端（Windows/macOS/Linux）支持按需动态下载原生插件库；iPadOS/iOS 等禁止运行时下发可执行二进制的平台须通过 `PlatformHost::plugin_policy()` 自动切换为静态编入或宿主原生能力桥接。
 5. **任务取消与事件推送**：长耗时操作（PDF 光栅化、搜索、后台哈希、索引）必须支持轻量 `CancelToken` 随时取消；引擎通过无头 `EventSink` 单向推送异步进度与通知；非必要不向核心包引入重型异步运行时。
 
+### 前端布局溢出红线 (Layout Overflow Invariants)
+
+用户文档内容（超长行、长 JSON 键值、长文件名/URI、宽表格、长目录标题）**绝不允许撑破窗口、挤出侧栏或令滚动条消失**。jsdom 不做真实布局，以下规则由零依赖布局守卫 `apps/desktop/src/__tests__/support/layoutInvariants.ts` 在**每个前端测试结束时自动审计**（`testSetup.ts` 全局 `afterEach`），违规即测试失败；守卫同时识别 Tailwind 工具类、内联样式，以及从 `src/index.css` 自动解析出的手写 `.ov-*` 类布局语义：
+
+1. **横向 flex 子项**（父容器为 `flex` 且非 `flex-col`）若内部含不换行宽内容（`whitespace-pre/nowrap`、`truncate`、`<pre>`、`w-max`、长不可断单词）或滚动区，自身又不是滚动容器，必须带 `min-w-0`（或 `overflow-hidden`）；需要整块铺满的阅读/视图舞台优先用 `flex-col` 容器包裹（交叉轴拉伸不受内容撑宽）。含宽内容的子项**禁止使用 `0 < flex-shrink < 1`**（如 `shrink-[0.25]`）：小数收缩系数只能吸收部分溢出，`min-w-0 truncate` 也无法生效。
+2. **纵向 `flex-1` 子项**内含纵向滚动区时必须带 `min-h-0`。
+3. **`1fr` 网格轨道**含宽内容时子项必须 `min-w-0` 或改用 `minmax(0,1fr)`。
+4. **滚动容器禁止沿滚动轴普通居中**（`items-center` / `justify-center` + `overflow-auto`），一律改用 `items-center-safe` / `justify-center-safe` 或子元素 `m-auto`，防止溢出部分进入不可滚动区域。
+5. **表格单元格**上的 `max-w-*` / `truncate` 在自动表格布局中无效，须放到单元格内层 `<div>` 或使用 `table-fixed`；长路径/键名/URI 等不可断文本使用 `break-all`（代码/路径）或 `wrap-anywhere`（自然语言）。
+6. 新增或改动任何查看器/面板时，须在 `layoutGuard.test.tsx` 中以**超长真实数据**覆盖其交互状态；禁止为通过守卫而放宽规则或删减断言。
+
 ---
 
 ## 5. 核心契约、本地存储与安全规则

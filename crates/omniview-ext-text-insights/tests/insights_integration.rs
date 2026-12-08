@@ -1431,3 +1431,114 @@ fn excerpt_supports_bookmark_context_span_line_numbers_and_markdown_report() {
     assert!(md_res.content.contains("[REDACTED_TOKEN]"));
     assert!(!md_res.content.contains("tok_abc123456"));
 }
+
+/// The `text.json_inspect_children` action as the frontend calls it: `preview_chars` is an
+/// optional request field. Covers both storage paths (in-memory below 4 MB, streaming above).
+#[test]
+fn json_inspect_children_action_treats_preview_chars_as_optional_on_small_and_large_docs() {
+    let long_text = "t".repeat(3000);
+    let first = format!(
+        "{{\"type\":\"response_item\",\"payload\":{{\"output\":\"line1\\nline2 \\u4e2d {long_text}\",\"ok\":true}}}}"
+    );
+    let second = "{\"type\":\"event_msg\"}";
+
+    let small_doc = format!("{first}\n{second}\n");
+    let mut large_doc = small_doc.clone();
+    while large_doc.len() <= 4 * 1024 * 1024 + 4096 {
+        large_doc.push_str(second);
+        large_doc.push('\n');
+    }
+
+    for (label, doc) in [("small", small_doc), ("large", large_doc)] {
+        let uri = ResourceUri::parse("file:///D:/samples/rollout.jsonl").unwrap();
+        let session = InsightsTestSession::open(
+            Arc::new(MemHandle {
+                uri: uri.clone(),
+                data: Arc::new(doc.into_bytes()),
+            }),
+            "jsonl",
+        )
+        .unwrap();
+        let ctx = InvokeContext {
+            doc_id: 7,
+            doc_uri: &uri,
+            request_id: 1,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        let call = |payload: serde_json::Value| {
+            Arc::clone(&session.session)
+                .invoke("text.json_inspect_children", payload, &ctx)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"))
+        };
+
+        // Omitted (and explicit null): the original fixed previews, no truncation flag at all.
+        for legacy_payload in [
+            serde_json::json!({ "start_byte": 0, "end_byte": 0, "limit": 2 }),
+            serde_json::json!({ "start_byte": 0, "end_byte": 0, "limit": 2, "preview_chars": null }),
+        ] {
+            let legacy = call(legacy_payload);
+            assert_eq!(legacy["is_jsonl"], true, "{label}");
+            let rows = legacy["children"].as_array().unwrap();
+            assert_eq!(rows.len(), 2, "{label}");
+            assert_eq!(rows[0]["preview"], "{…}", "{label}");
+            assert_eq!(rows[1]["preview"], "{…}", "{label}");
+            assert!(rows[0].get("preview_truncated").is_none(), "{label}");
+            assert!(rows[1].get("preview_truncated").is_none(), "{label}");
+        }
+
+        // Opt-in: record rows carry their compact content, cut at exactly N characters.
+        let page = call(
+            serde_json::json!({ "start_byte": 0, "end_byte": 0, "limit": 2, "preview_chars": 40 }),
+        );
+        let rows = page["children"].as_array().unwrap();
+        // The record has no whitespace outside strings, so its compact preview is a prefix of
+        // the raw line.
+        let first_40: String = first.chars().take(40).collect();
+        assert_eq!(first_40, "{\"type\":\"response_item\",\"payload\":{\"outp");
+        assert_eq!(rows[0]["preview"].as_str().unwrap(), first_40, "{label}");
+        assert_eq!(rows[0]["preview_truncated"], true, "{label}");
+        assert_eq!(rows[1]["preview"], second, "{label}");
+        assert_eq!(rows[1]["preview_truncated"], false, "{label}");
+        assert_eq!(page["has_more"], label == "large", "{label}");
+
+        // Drill into the record and its payload with the byte ranges the response returned.
+        let record = call(serde_json::json!({
+            "start_byte": rows[0]["start_byte"],
+            "end_byte": rows[0]["end_byte"],
+            "preview_chars": 2000,
+        }));
+        let payload_row = &record["children"][1];
+        assert_eq!(payload_row["key"], "payload", "{label}");
+        assert_eq!(payload_row["preview_truncated"], true, "{label}");
+        let payload = call(serde_json::json!({
+            "start_byte": payload_row["start_byte"],
+            "end_byte": payload_row["end_byte"],
+            "preview_chars": 2000,
+        }));
+        let output = &payload["children"][0];
+        assert_eq!(output["key"], "output", "{label}");
+        // Strings are unescaped (real newline, decoded \u escape) and cut on a character.
+        let expected: String = format!("line1\nline2 中 {long_text}")
+            .chars()
+            .take(2000)
+            .collect();
+        assert_eq!(output["preview"].as_str().unwrap(), expected, "{label}");
+        assert_eq!(output["preview_truncated"], true, "{label}");
+        assert_eq!(payload["children"][1]["preview"], "true", "{label}");
+        assert_eq!(
+            payload["children"][1]["preview_truncated"], false,
+            "{label}"
+        );
+
+        // A malformed budget is rejected instead of being silently ignored.
+        let err = Arc::clone(&session.session)
+            .invoke(
+                "text.json_inspect_children",
+                serde_json::json!({ "start_byte": 0, "end_byte": 0, "preview_chars": "2000" }),
+                &ctx,
+            )
+            .expect_err("string budget must not deserialize");
+        assert_eq!(err.code, ErrorCode::InternalError, "{label}");
+    }
+}

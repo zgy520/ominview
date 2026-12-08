@@ -736,4 +736,92 @@ describe('TextViewer component', () => {
     expect(shortFile.needsVirtualScroll).toBe(false);
     expect(shortFile.maxStartLine).toBe(0);
   });
+
+  it('keeps over-long JSONL rows inside a min-w-0 flex row so the scroller and line inspector stay in view', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    // Regression: without `min-w-0` on the flex rows wrapping the scroller, a `whitespace-pre`
+    // line of ~8192 chars inflated the row's `min-width: auto` to ~57,000 px. The scroller then
+    // had no horizontal overflow (no scrollbar) and the inspector drawer rendered off-screen.
+    const longJsonlRow = `{"type":"response_item","payload":{"text":"${'a'.repeat(8150)}`;
+
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 2,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 60_000,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 2,
+      indexing_complete: true,
+      lines: [
+        {
+          line_number: 0,
+          byte_offset: 0,
+          text: longJsonlRow,
+          truncated: true,
+          total_line_bytes: 59_000,
+        },
+        {
+          line_number: 1,
+          byte_offset: 59_001,
+          text: '{"type":"event_msg"}',
+          truncated: false,
+          total_line_bytes: 20,
+        },
+      ],
+    });
+    const fullLineSpy = vi.spyOn(engineClient, 'textReadFullLine').mockResolvedValue({
+      line_number: 0,
+      byte_offset: 0,
+      text: '{"type":"response_item","payload":{"role":"assistant"}}',
+      truncated: false,
+      total_line_bytes: 59_000,
+    });
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer
+          tab={{
+            ...baseTab,
+            doc_id: 7,
+            uri: 'file:///D:/sessions/rollout.jsonl',
+            metadata: { title: 'rollout.jsonl', mime_or_ext: 'jsonl', size_bytes: 60_000 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    await screen.findByTestId('log-line-0');
+
+    // 1. Both flex rows between the column layout and the scroller opt out of `min-width: auto`
+    const mainRow = screen.getByTestId('text-main-row');
+    const sourceRow = screen.getByTestId('text-source-row');
+    expect(sourceRow.parentElement).toBe(mainRow);
+    for (const row of [mainRow, sourceRow]) {
+      expect(row).toHaveClass('flex', 'flex-1', 'min-w-0', 'overflow-hidden');
+    }
+    const scroller = screen.getByTestId('text-virtual-scroller');
+    expect(scroller.parentElement).toBe(sourceRow);
+    expect(scroller).toHaveClass('flex-1', 'overflow-auto');
+
+    // 2. "Inspect line" from the context menu mounts the drawer as a sibling of the scroller
+    fireEvent.contextMenu(screen.getByTestId('log-line-0'), { clientX: 40, clientY: 40 });
+    fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
+    await waitFor(() => {
+      expect(fullLineSpy).toHaveBeenCalledWith(7, 0);
+    });
+    const inspector = await screen.findByTestId('log-inspector-drawer');
+    expect(inspector.parentElement).toBe(sourceRow);
+    expect(inspector).toHaveClass('shrink-0');
+    expect(within(inspector).getByTestId('inspector-format-badge')).toHaveTextContent('JSON');
+    expect(within(inspector).getByText('payload.role')).toBeInTheDocument();
+    expect(within(inspector).getByText('assistant')).toBeInTheDocument();
+  });
 });

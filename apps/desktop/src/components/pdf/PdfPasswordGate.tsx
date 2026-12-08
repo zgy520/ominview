@@ -33,7 +33,7 @@ export function PdfPasswordGate({
   }
 
   return (
-    <div className="flex flex-1 items-center justify-center overflow-auto bg-[var(--ov-surface)] p-6">
+    <div className="flex min-h-0 min-w-0 flex-1 items-center-safe justify-center-safe overflow-auto bg-[var(--ov-surface)] p-6">
       <section
         data-testid="pdf-password-gate"
         className="flex w-full max-w-md flex-col gap-4 rounded-lg border border-[var(--ov-border)] bg-[var(--ov-bg)] p-6 shadow-sm"

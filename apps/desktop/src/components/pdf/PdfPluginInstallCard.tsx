@@ -19,7 +19,7 @@ export function PdfPluginInstallCard({
   const formattedBytes = new Intl.NumberFormat(i18n.language).format(receivedBytes);
 
   return (
-    <div className="flex flex-1 items-center justify-center overflow-auto p-6">
+    <div className="flex min-h-0 min-w-0 flex-1 items-center-safe justify-center-safe overflow-auto p-6">
       <section
         data-testid="pdf-plugin-install-card"
         className="flex w-full max-w-lg flex-col gap-4 rounded-lg border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6"
@@ -37,7 +37,7 @@ export function PdfPluginInstallCard({
         )}
 
         {installError && (
-          <div className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-700">
+          <div className="rounded border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-700 wrap-anywhere">
             {installError}
           </div>
         )}

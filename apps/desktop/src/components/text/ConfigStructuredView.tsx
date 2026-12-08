@@ -259,7 +259,7 @@ export function ConfigStructuredView({
                   </div>
 
                   {sec.diagnostics.length > 0 && !isCollapsed && (
-                    <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                    <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 wrap-anywhere dark:text-amber-300">
                       {sec.diagnostics.map((d, idx) => (
                         <div key={idx}>{renderLintMessage(d, t)}</div>
                       ))}
@@ -289,7 +289,7 @@ export function ConfigStructuredView({
                               </button>
 
                               <span
-                                className="font-mono font-medium text-[var(--ov-syn-type)]"
+                                className="min-w-0 break-all font-mono font-medium text-[var(--ov-syn-type)]"
                                 style={{ paddingInlineStart: `${entry.depth * 14}px` }}
                                 title={entry.fullPath}
                               >
@@ -364,7 +364,7 @@ export function ConfigStructuredView({
                                   <div
                                     key={idx}
                                     data-testid={`cfg-lint-${d.code}-${entry.lineNumber}`}
-                                    className={`rounded border px-2 py-0.5 text-[11px] ${
+                                    className={`rounded border px-2 py-0.5 text-[11px] wrap-anywhere ${
                                       d.severity === 'error'
                                         ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
                                         : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'

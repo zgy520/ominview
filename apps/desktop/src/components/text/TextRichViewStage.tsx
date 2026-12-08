@@ -53,8 +53,27 @@ export function isRichTextViewMode(
 /**
  * Renders document-level structured/rich text views (Markdown, JSON Tree, Ignore Rules,
  * Config, XML Tree, Prose Reader) via a unified dispatch stage.
+ *
+ * The stage is a column flex container with `min-w-0 overflow-hidden`: it sits in the
+ * TextViewer's horizontal content row, so without `min-w-0` wide view content (long JSON
+ * strings, Markdown code blocks, tables) would inflate it past the window and push the
+ * bookmarks panel off-screen. As a column container it stretches every view to its width,
+ * keeping each view's own scroll area responsible for overflow.
  */
-export function TextRichViewStage({
+export function TextRichViewStage(props: TextRichViewStageProps) {
+  const view = renderRichView(props);
+  if (!view) return null;
+  return (
+    <div
+      data-testid="text-rich-stage"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+    >
+      {view}
+    </div>
+  );
+}
+
+function renderRichView({
   viewMode,
   docId,
   fileSize,

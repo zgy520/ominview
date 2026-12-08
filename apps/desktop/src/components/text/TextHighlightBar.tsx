@@ -37,6 +37,7 @@ export function TextHighlightBar({
         <div
           key={rule.id}
           data-testid={`highlight-chip-${rule.slot}`}
+          title={rule.pattern}
           style={
             rule.enabled
               ? {
@@ -45,7 +46,7 @@ export function TextHighlightBar({
                 }
               : undefined
           }
-          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${
+          className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${
             rule.enabled
               ? 'border-transparent'
               : 'border-[var(--ov-border)] bg-[var(--ov-surface)] text-[var(--ov-muted)] opacity-60'
@@ -55,7 +56,7 @@ export function TextHighlightBar({
             type="button"
             data-testid={`highlight-toggle-${rule.slot}`}
             onClick={() => onToggleHighlightRule(rule.id)}
-            className="leading-none opacity-80 hover:opacity-100"
+            className="shrink-0 leading-none opacity-80 hover:opacity-100"
           >
             {rule.enabled ? '●' : '○'}
           </button>
@@ -64,7 +65,7 @@ export function TextHighlightBar({
             data-testid={`highlight-next-${rule.slot}`}
             title={t('text_viewer.highlight_next_hit')}
             onClick={() => onJumpHighlightRule(rule, false)}
-            className="cursor-pointer hover:underline"
+            className="min-w-0 max-w-44 cursor-pointer truncate hover:underline"
           >
             {rule.pattern}
           </button>
@@ -74,7 +75,7 @@ export function TextHighlightBar({
             title={t('text_viewer.highlight_prev_hit')}
             aria-label={t('text_viewer.highlight_prev_hit')}
             onClick={() => onJumpHighlightRule(rule, true)}
-            className="leading-none opacity-75 hover:opacity-100"
+            className="shrink-0 leading-none opacity-75 hover:opacity-100"
           >
             ‹
           </button>
@@ -83,7 +84,7 @@ export function TextHighlightBar({
             title={t('text_viewer.highlight_next_hit')}
             aria-label={t('text_viewer.highlight_next_hit')}
             onClick={() => onJumpHighlightRule(rule, false)}
-            className="leading-none opacity-75 hover:opacity-100"
+            className="shrink-0 leading-none opacity-75 hover:opacity-100"
           >
             ›
           </button>
@@ -91,7 +92,7 @@ export function TextHighlightBar({
             type="button"
             aria-label={t('text_viewer.search_close')}
             onClick={() => onRemoveHighlightRule(rule.id)}
-            className="ms-0.5 leading-none opacity-75 hover:opacity-100"
+            className="ms-0.5 shrink-0 leading-none opacity-75 hover:opacity-100"
           >
             ×
           </button>

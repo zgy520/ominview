@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
@@ -9,7 +9,6 @@ import { TextViewer } from '../components/TextViewer';
 import { resolveTextAdaptiveCapabilities } from '../components/text/utils/textDocumentProfile';
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
   useAppStore.setState({
     tabs: [],

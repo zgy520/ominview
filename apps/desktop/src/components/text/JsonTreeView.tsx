@@ -13,8 +13,17 @@ import {
 } from './utils/jsonAst';
 import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
 import { evaluateJsonPath } from './utils/jsonPath';
+import {
+  astSerializedByteLength,
+  compactAstPreview,
+  cutInline,
+  stringLiteralDisplay,
+  type InlineCut,
+} from './utils/jsonValueFormat';
+import { InlineLimitControl, ValueSizeBadge } from './json/InlineLimitControl';
 import { JsonArrayTable } from './json/JsonArrayTable';
 import { LargeJsonTreeView } from './json/LargeJsonTreeView';
+import { useInlineLimit } from './structuredViewPrefs';
 
 interface JsonTreeViewProps {
   docId: number;
@@ -53,6 +62,20 @@ interface NodeContextMenuState {
 
 const INITIAL_PAGE_SIZE = 200;
 const OVERSCAN_ROWS = 12;
+
+/**
+ * Compact one-line previews of collapsed containers, cached per AST node so scrolling the
+ * virtualized tree does not rebuild them on every frame. Nodes are immutable after parsing.
+ */
+const compactPreviewCache = new WeakMap<JsonAstNode, { limit: number; cut: InlineCut }>();
+
+function compactPreviewFor(node: JsonAstNode, limit: number): InlineCut {
+  const cached = compactPreviewCache.get(node);
+  if (cached && cached.limit === limit) return cached.cut;
+  const cut = compactAstPreview(node, limit);
+  compactPreviewCache.set(node, { limit, cut });
+  return cut;
+}
 
 function astMatchesNeedle(
   name: string | number | null,
@@ -128,6 +151,7 @@ export function JsonTreeView({
   onJumpToSourceLine,
 }: JsonTreeViewProps) {
   const { t } = useTranslation('common');
+  const inlineLimit = useInlineLimit();
   const [filterInput, setFilterInput] = useState('');
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set(['$']));
   const [embeddedExpandedPaths, setEmbeddedExpandedPaths] = useState<Set<string>>(() => new Set());
@@ -502,7 +526,7 @@ export function JsonTreeView({
 
   if (loading) {
     return (
-      <div className="flex flex-1 items-center justify-center text-xs text-[var(--ov-muted)]">
+      <div className="flex min-w-0 flex-1 items-center justify-center text-xs text-[var(--ov-muted)]">
         {t('text_viewer.inspector_loading_full')}
       </div>
     );
@@ -513,7 +537,7 @@ export function JsonTreeView({
     return (
       <div
         data-testid="json-tree-invalid"
-        className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--ov-muted)]"
+        className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-[var(--ov-muted)]"
       >
         <span className="font-medium text-[var(--ov-log-error)]">
           {t('text_viewer.json_invalid')}
@@ -521,7 +545,7 @@ export function JsonTreeView({
         {errInfo && (
           <code
             data-testid="json-error-detail"
-            className="max-w-xl rounded bg-[var(--ov-surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ov-fg)]"
+            className="max-w-xl rounded bg-[var(--ov-surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ov-fg)] wrap-anywhere"
           >
             {t('text_viewer.json_error_location', {
               line: errInfo.line,
@@ -686,7 +710,7 @@ export function JsonTreeView({
   const breadcrumbSegments = selectedRow?.segments ?? [];
 
   return (
-    <div data-testid="json-tree-view" className="relative flex min-h-0 flex-1 flex-col">
+    <div data-testid="json-tree-view" className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Repair / JSONL Banner */}
       {(parsed.repairs.length > 0 || parsed.isJsonl) && (
         <div
@@ -934,6 +958,8 @@ export function JsonTreeView({
           </button>
         )}
 
+        <InlineLimitControl />
+
         {copiedNotice && (
           <span
             data-testid="json-copied-toast"
@@ -947,7 +973,7 @@ export function JsonTreeView({
       {/* Interactive Breadcrumb Bar */}
       <div
         data-testid="json-breadcrumb-bar"
-        className="flex items-center gap-1 overflow-x-auto border-b border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-3 py-1 font-mono text-[11px] text-[var(--ov-muted)]"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-3 py-1 font-mono text-[11px] text-[var(--ov-muted)]"
       >
         <button
           type="button"
@@ -995,7 +1021,11 @@ export function JsonTreeView({
         style={{ fontSize: `${fontSize}px`, lineHeight: `${rowHeight}px` }}
       >
         <div style={useVirtual ? { height: `${totalHeight}px`, position: 'relative' } : undefined}>
+          {/* As wide as the widest rendered row, so every row box (selection highlight, pinned
+              copy actions) spans the whole horizontal scroll range. */}
           <div
+            data-testid="json-tree-rows"
+            className="w-max min-w-full"
             style={
               useVirtual ? { transform: `translateY(${startIdx * rowHeight}px)` } : undefined
             }
@@ -1069,6 +1099,19 @@ export function JsonTreeView({
               const isBracketActive =
                 row.isContainer && row.expanded && row.childCount > 0 && activeBracketPath === row.path;
               const hint = detectSemanticHint(row.node);
+              // Inline rule: a value is shown in full on its single row up to `inlineLimit`
+              // characters; beyond that it is cut and the row is flagged with the value's size.
+              const isCollapsedContainer = row.isContainer && !row.expanded && row.childCount > 0;
+              const containerPreview = isCollapsedContainer
+                ? compactPreviewFor(row.node, inlineLimit)
+                : null;
+              const stringCut =
+                row.node.kind === 'string' ? cutInline(row.node.stringValue ?? '', inlineLimit) : null;
+              const cutChars = containerPreview?.truncated
+                ? containerPreview.text.length
+                : stringCut?.truncated
+                  ? stringCut.text.length
+                  : null;
 
               return (
                 <div
@@ -1128,6 +1171,14 @@ export function JsonTreeView({
                     </span>
                   )}
 
+                  {cutChars !== null && (
+                    <ValueSizeBadge
+                      testId={`json-size-${row.path}`}
+                      shownChars={cutChars}
+                      totalBytes={astSerializedByteLength(row.node)}
+                    />
+                  )}
+
                   {row.isContainer ? (
                     <span className="text-[var(--ov-muted)]">
                       <span
@@ -1145,13 +1196,21 @@ export function JsonTreeView({
                                 : t('text_viewer.json_keys_count', { count: row.childCount })}
                             </span>
                           )}
-                          {row.node.kind === 'array' ? ']' : '}'}
+                          {containerPreview && (
+                            <span data-testid={`json-preview-${row.path}`}>
+                              {containerPreview.truncated
+                                ? `${containerPreview.text.slice(1)}…`
+                                : containerPreview.text.slice(1, -1)}
+                            </span>
+                          )}
+                          {!containerPreview?.truncated && (row.node.kind === 'array' ? ']' : '}')}
                         </>
                       )}
                     </span>
-                  ) : row.node.kind === 'string' ? (
-                    <span style={{ color: 'var(--ov-syn-string)' }}>
-                      {JSON.stringify(row.node.stringValue ?? '')}
+                  ) : stringCut ? (
+                    <span data-testid={`json-value-${row.path}`} style={{ color: 'var(--ov-syn-string)' }}>
+                      {stringLiteralDisplay(stringCut)}
+                      {stringCut.truncated && '…'}
                     </span>
                   ) : row.node.kind === 'number' ? (
                     <span style={{ color: 'var(--ov-syn-number)' }}>{row.node.rawNumber}</span>
@@ -1198,8 +1257,12 @@ export function JsonTreeView({
                     </button>
                   )}
 
-                  {/* Hover Quick Copy Actions */}
-                  <span className="ms-2 inline-flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                  {/* Hover Quick Copy Actions: pinned to the visible right edge on rows wider
+                      than the window so they stay reachable without scrolling to the row end. */}
+                  <span
+                    data-testid={`json-actions-${row.path}`}
+                    className="sticky end-0 ms-2 inline-flex shrink-0 items-center gap-1 rounded bg-[var(--ov-bg)] ps-1 opacity-0 transition-opacity group-hover:opacity-100"
+                  >
                     <button
                       type="button"
                       data-testid={`json-copy-path-${row.path}`}

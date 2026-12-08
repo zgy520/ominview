@@ -526,11 +526,17 @@ impl TextInsightsSession {
         end_byte: u64,
         offset: u64,
         limit: usize,
+        preview_chars: Option<usize>,
     ) -> Result<TextJsonChildrenResponse, AppError> {
         let mut small_res: Option<Result<TextJsonChildrenResponse, AppError>> = None;
         let is_small = bridge.with_small_bytes(&mut |bytes, _, _| {
             small_res = Some(inspect_json_children_small(
-                bytes, start_byte, end_byte, offset, limit,
+                bytes,
+                start_byte,
+                end_byte,
+                offset,
+                limit,
+                preview_chars,
             ));
         });
         if is_small {
@@ -544,6 +550,7 @@ impl TextInsightsSession {
             end_byte,
             offset,
             limit,
+            preview_chars,
         )
     }
 
@@ -1147,6 +1154,10 @@ struct JsonInspectChildrenArgs {
     offset: u64,
     #[serde(default = "default_json_limit")]
     limit: usize,
+    /// Optional per-child preview budget in characters. Omitted = legacy previews
+    /// (200-byte strings, `{…}` / `[…]` containers).
+    #[serde(default)]
+    preview_chars: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -1273,6 +1284,7 @@ impl TextInsightsPort for TextInsightsSession {
                     args.end_byte,
                     args.offset,
                     args.limit,
+                    args.preview_chars,
                 )?))
             }
             "text.json_read_node" => {

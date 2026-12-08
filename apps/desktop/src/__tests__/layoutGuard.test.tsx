@@ -1,0 +1,785 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { EpubViewer } from '../components/EpubViewer';
+import { ImageViewer } from '../components/ImageViewer';
+import { OfficeViewer } from '../components/OfficeViewer';
+import { PdfViewer } from '../components/PdfViewer';
+import { PdfPropertiesModal } from '../components/pdf/PdfPropertiesModal';
+import { TextViewer } from '../components/TextViewer';
+import { initI18nWithManifest } from '../i18n';
+import { engineClient } from '../services/engineClient';
+import { useAppStore } from '../store/appStore';
+import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types/engine';
+import { assertNoLayoutViolations } from './support/layoutInvariants';
+
+/**
+ * Real-browser overflow regressions (rows wider than the window, panels pushed off-screen,
+ * truncate not truncating, centered content cut off) cannot be measured in jsdom. These tests
+ * feed every viewer deliberately long, unbreakable real-world data — Codex rollout JSONL rows,
+ * long JSON keys/values, percent-encoded URIs, long sheet/slide/TOC titles — and assert the
+ * structural layout invariants in each interactive state. See support/layoutInvariants.ts.
+ */
+
+const LONG_ID = `rollout-${'01a11e4e944d72b1'.repeat(10)}`;
+const LONG_KEY = `very_long_configuration_key_${'segment_'.repeat(12)}end`;
+const LONG_VALUE = 'v'.repeat(420);
+const LONG_WORDS = Array.from({ length: 40 }, (_, i) => `token${i}`).join(' ');
+const LONG_FILE = `rollout-2026-10-08T18-37-08-${'01a11e4e-944d-72b1-b85b-e108427cd24c-'.repeat(3)}session.jsonl`;
+const LONG_URI = `file:///D:/${'%E6%8A%80%E6%9C%AF%E6%96%87%E6%A1%A3'.repeat(8)}/${LONG_FILE}`;
+
+function textTab(docId: number, title: string, ext: string, sizeBytes = 4096): DocOpenResponse {
+  return {
+    doc_id: docId,
+    file_id: `layout-${docId}`,
+    uri: `file:///D:/samples/${encodeURIComponent(title)}`,
+    viewer_kind: 'text',
+    capabilities: {
+      read: true,
+      search: true,
+      outline: false,
+      text_extract: true,
+      edit: false,
+      export: false,
+    },
+    metadata: { title, mime_or_ext: ext, size_bytes: sizeBytes },
+    fast_fingerprint: `fp-layout-${docId}`,
+    canonical_key: null,
+    last_anchor: null,
+    open_ms: 1,
+  };
+}
+
+function mockTextDocument(
+  lines: Array<string | { text: string; truncated: true; totalBytes: number }>,
+  opts: { fileSize?: number; isMarkdown?: boolean; isCsv?: boolean } = {},
+) {
+  const slices = lines.map((entry, idx) =>
+    typeof entry === 'string'
+      ? { line_number: idx, byte_offset: idx * 1000, text: entry, truncated: false, total_line_bytes: entry.length }
+      : {
+          line_number: idx,
+          byte_offset: idx * 1000,
+          text: entry.text,
+          truncated: true,
+          total_line_bytes: entry.totalBytes,
+        },
+  );
+  vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+  vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+  vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+  vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+    encoding: 'UTF-8',
+    detected_encoding: 'UTF-8',
+    supported_encodings: ['UTF-8'],
+    total_lines: slices.length,
+    indexing_complete: true,
+    is_markdown: Boolean(opts.isMarkdown),
+    is_csv: Boolean(opts.isCsv),
+    file_size: opts.fileSize ?? lines.reduce<number>((n, l) => n + (typeof l === 'string' ? l.length : l.totalBytes) + 1, 0),
+  });
+  vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+    start_line: 0,
+    total_lines: slices.length,
+    indexing_complete: true,
+    lines: slices,
+  });
+  vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
+    total_lines: slices.length,
+    buckets: [{ start_line: 0, error_count: 0, warn_count: 0, match_count: 0 }],
+    sampled: false,
+    level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: slices.length },
+    has_timestamps: false,
+    has_stack_traces: false,
+  });
+}
+
+function presetTextView(docId: number, patch: Partial<TabViewState>) {
+  const base: TabViewState = { startLine: 0, colStart: 0, wrap: false, fontSize: 14, viewMode: 'source' };
+  const state: Record<string, unknown> = { ...base, ...patch };
+  useAppStore.setState({ viewerStates: { [docId]: state } });
+}
+
+async function renderWithI18n(ui: ReactElement) {
+  const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+  return render(<I18nextProvider i18n={i18n}>{ui}</I18nextProvider>);
+}
+
+describe('layout guard: viewers keep over-long real-world content inside the window', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAppStore.setState({ tabs: [], activeDocId: null, viewerStates: {}, lastError: null });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('source view: Codex rollout rows, inspector, highlight chips, bookmarks panel and wrap mode', async () => {
+    const fullRow = JSON.stringify({
+      timestamp: '2026-10-08T10:37:08.799Z',
+      type: 'response_item',
+      payload: { id: LONG_ID, [LONG_KEY]: LONG_VALUE, text: `${LONG_ID}${LONG_VALUE}` },
+    });
+    const viewportRow = `${fullRow}${'x'.repeat(8192)}`.slice(0, 8150);
+    mockTextDocument([
+      { text: viewportRow, truncated: true, totalBytes: 59_000 },
+      '{"type":"event_msg"}',
+    ]);
+    vi.spyOn(engineClient, 'textReadFullLine').mockResolvedValue({
+      line_number: 0,
+      byte_offset: 0,
+      text: fullRow,
+      truncated: false,
+      total_line_bytes: fullRow.length,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([
+      {
+        id: 'bm-long',
+        title: `${LONG_ID} ${LONG_WORDS}`,
+        anchor: { kind: 'text_byte_range', start_byte: 0, end_byte: 40, line_hint: 0 },
+        preview: viewportRow.slice(0, 2000),
+        stale: false,
+        created_at: 1733300000,
+      },
+    ]);
+    vi.spyOn(engineClient, 'docUpsertBookmark').mockImplementation(async (_d, id, title, anchor) => ({
+      id: id ?? 'bm-new',
+      title,
+      anchor,
+      preview: viewportRow.slice(0, 200),
+      stale: false,
+      created_at: 1733300010,
+    }));
+
+    await renderWithI18n(<TextViewer tab={textTab(501, LONG_FILE, 'jsonl', 59_000)} />);
+
+    const row = await screen.findByTestId('log-line-0');
+    expect(row.textContent!.length).toBeGreaterThan(8000);
+    expect(await screen.findByTestId('log-bookmarks-panel')).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 40 });
+    fireEvent.click(await screen.findByTestId('ctx-inspect-line'));
+    const inspector = await screen.findByTestId('log-inspector-drawer');
+    await waitFor(() => {
+      expect(within(inspector).getByTestId('inspector-format-badge')).toHaveTextContent('JSON');
+    });
+    assertNoLayoutViolations();
+
+    fireEvent.click(within(inspector).getByTestId('inspector-highlight-payload.text'));
+    expect(await screen.findByTestId('highlight-chip-0')).toHaveTextContent(LONG_ID);
+    assertNoLayoutViolations();
+
+    fireEvent.click(screen.getByText('Wrap Off'));
+    expect(await screen.findByText('Wrap On')).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
+  it('JSON tree, JSON array table and selected-cell bar with long keys and values', async () => {
+    // Values on both sides of the default 2,000-character inline limit.
+    const overLimit = `${LONG_ID}${'w'.repeat(2600)}`;
+    const records = Array.from({ length: 3 }, (_, i) => ({
+      id: `${LONG_ID}-${i}`,
+      [LONG_KEY]: LONG_VALUE,
+      output: overLimit,
+      nested: { deep: { path: LONG_ID, blob: overLimit } },
+    }));
+    mockTextDocument(JSON.stringify(records, null, 2).split('\n'));
+
+    await renderWithI18n(<TextViewer tab={textTab(502, 'records.json', 'json')} />);
+
+    fireEvent.click(await screen.findByTestId('json-tree-toggle-btn'));
+    const tree = await screen.findByTestId('json-tree-view');
+    // Wait for the record's own rows. The tree text is not a usable signal: a collapsed record
+    // already shows LONG_VALUE in its one-line preview, i.e. before the default depth-2
+    // expansion (applied in an effect after the first render) has produced these rows.
+    const longValueCell = await screen.findByTestId(`json-value-$[0].${LONG_KEY}`);
+    expect(screen.getByTestId('text-rich-stage')).toContainElement(tree);
+    // Within the limit: shown in full. Beyond it: cut, with a size badge.
+    expect(longValueCell.textContent).toBe(`"${LONG_VALUE}"`);
+    expect(screen.getByTestId('json-value-$[0].output').textContent).toBe(
+      `"${overLimit.slice(0, 2000)}…`,
+    );
+    expect(screen.getByTestId('json-size-$[0].output')).toBeInTheDocument();
+    // Collapsed containers carry a one-line content preview that is cut the same way.
+    expect(screen.getByTestId('json-preview-$[0].nested').textContent!.length).toBe(2000);
+    expect(screen.getByTestId('inline-limit-control')).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    fireEvent.click(screen.getByTestId('json-table-toggle-btn'));
+    const table = await screen.findByTestId('json-array-table');
+    // Cells are full-length up to the limit instead of being clipped at a fixed width.
+    expect(within(table).getByTestId(`json-table-cell-0-${LONG_KEY}`).textContent).toBe(LONG_VALUE);
+    expect(within(table).getByTestId('json-table-size-0-output')).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    fireEvent.click(within(table).getByTestId(`json-table-cell-0-${LONG_KEY}`));
+    expect(await screen.findByTestId('json-table-cell-value')).toHaveTextContent(LONG_VALUE);
+    assertNoLayoutViolations();
+  });
+
+  it('streaming large JSON tree with long keys, previews and selected path', async () => {
+    mockTextDocument(['{'], { fileSize: 64 * 1024 * 1024 });
+    const recordsPreview = `[{"id":"${LONG_ID}","text":"${'r'.repeat(2400)}`.slice(0, 2000);
+    vi.spyOn(engineClient, 'textJsonInspectChildren').mockResolvedValue({
+      container_kind: 'object',
+      start_byte: 0,
+      end_byte: 64 * 1024 * 1024,
+      offset: 0,
+      is_jsonl: false,
+      has_more: false,
+      error: null,
+      children: [
+        {
+          key: LONG_KEY,
+          index: 0,
+          kind: 'string',
+          start_byte: 10,
+          end_byte: 500,
+          preview: LONG_VALUE,
+          preview_truncated: false,
+        },
+        {
+          key: `${LONG_ID}_records`,
+          index: 1,
+          kind: 'array',
+          start_byte: 600,
+          end_byte: 9_000_000,
+          preview: recordsPreview,
+          preview_truncated: true,
+        },
+        {
+          key: 'cut_string',
+          index: 2,
+          kind: 'string',
+          start_byte: 9_000_010,
+          end_byte: 9_400_000,
+          preview: `${LONG_ID}${'s'.repeat(2000)}`.slice(0, 2000),
+          preview_truncated: true,
+        },
+      ],
+    });
+
+    await renderWithI18n(<TextViewer tab={textTab(503, 'huge.json', 'json', 64 * 1024 * 1024)} />);
+
+    fireEvent.click(await screen.findByTestId('json-tree-toggle-btn'));
+    expect(await screen.findByTestId('large-json-tree-view')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId(`lazy-json-node-$.${LONG_KEY}`));
+    expect(screen.getByTestId('large-json-selected-path')).toHaveTextContent(LONG_KEY);
+    // Single-line rows: full value within the limit, cut + size badge beyond it.
+    // (A key that is not an identifier is addressed with bracket notation.)
+    const recordsPath = `$[${JSON.stringify(`${LONG_ID}_records`)}]`;
+    expect(screen.getByTestId(`lazy-json-value-$.${LONG_KEY}`).textContent).toBe(`"${LONG_VALUE}"`);
+    expect(screen.getByTestId(`lazy-json-value-${recordsPath}`).textContent).toBe(
+      `${recordsPreview}…`,
+    );
+    expect(screen.getByTestId(`lazy-json-size-${recordsPath}`)).toHaveTextContent('8.6 MB');
+    expect(screen.getByTestId('lazy-json-size-$.cut_string')).toHaveTextContent('391 KB');
+    expect(screen.getByTestId('inline-limit-control')).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
+  it('Markdown reader in full width with TOC, bookmarks panel, long code, wide table and long URLs', async () => {
+    mockTextDocument(['# Release notes'], { isMarkdown: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
+      [
+        '<h1 id="ov-md-h-0">Release notes</h1>',
+        '<h2 id="ov-md-h-1">Payload</h2>',
+        `<pre><code>${LONG_VALUE}${LONG_ID}</code></pre>`,
+        `<table><thead><tr><th>${LONG_KEY}</th></tr></thead><tbody><tr><td>${LONG_ID}</td></tr></tbody></table>`,
+        `<p>See ${LONG_URI}</p>`,
+        `<h2 id="ov-md-h-2">${LONG_KEY}</h2>`,
+      ].join(''),
+    );
+    presetTextView(504, { viewMode: 'markdown', mdTocOpen: true, mdWidthMode: 'full', bookmarksOpen: true });
+
+    await renderWithI18n(<TextViewer tab={textTab(504, 'NOTES.md', 'md')} />);
+
+    expect(await screen.findByTestId('md-article')).toHaveTextContent(LONG_ID);
+    expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('log-bookmarks-panel')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide table of contents' }));
+    expect(screen.queryByTestId('markdown-toc-panel')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(screen.getByRole('menuitem', { name: 'Print / PDF' })).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
+  it('uses Ctrl+wheel for font size only inside the Markdown reading viewport', async () => {
+    mockTextDocument(['# Heading'], { isMarkdown: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(`<h1>${LONG_KEY}</h1><pre>${LONG_ID}</pre>`);
+    presetTextView(524, { viewMode: 'markdown', mdTocOpen: true, fontSize: 25 });
+    await renderWithI18n(<TextViewer tab={textTab(524, 'wheel.md', 'md')} />);
+
+    const article = await screen.findByTestId('md-article');
+    const wheel = (el: Element, deltaY: number, options: WheelEventInit = {}) =>
+      fireEvent.wheel(el, { cancelable: true, ctrlKey: true, deltaY, ...options });
+    expect(wheel(article, 100, { ctrlKey: false })).toBe(true);
+    expect(wheel(article, 0, { deltaX: 100 })).toBe(true);
+    expect(wheel(await screen.findByTestId('markdown-toc-panel'), -100)).toBe(true);
+    expect(article.style.fontSize).toBe('25px');
+
+    expect(wheel(article, -100)).toBe(false);
+    expect(article.style.fontSize).toBe('26px');
+    expect(wheel(article, -100)).toBe(false); // Do not fall through to browser zoom at the limit.
+    expect(article.style.fontSize).toBe('26px');
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    // The More menu hosts the inline font stepper; its increase button is disabled at the limit.
+    expect(
+      within(screen.getByTestId('md-font-stepper-row')).getByRole('button', { name: 'Increase Font' }),
+    ).toBeDisabled();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    for (let i = 0; i < 16; i++) expect(wheel(article, 3, { deltaMode: 1 })).toBe(false);
+    expect(article.style.fontSize).toBe('11px');
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to source view' }));
+    expect(wheel(await screen.findByTestId('text-virtual-scroller'), -100)).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to reader view' }));
+    const reopened = await screen.findByTestId('md-article');
+    expect(reopened.style.fontSize).toBe('11px');
+    // The reader attaches its wheel listener in an effect, which may not have run yet right
+    // after the remount. An unhandled Ctrl+wheel changes nothing, so retry until it is handled.
+    await waitFor(() => expect(wheel(reopened, -100)).toBe(false));
+    expect(reopened.style.fontSize).toBe('12px');
+  });
+
+  it('CSV table view caps cells and pins the toolbar to the scroller width', async () => {
+    const clientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute('data-testid') === 'text-virtual-scroller' ? 900 : 0;
+      },
+    });
+    try {
+      mockTextDocument([`id,${LONG_KEY},note`, `1,${LONG_VALUE},short`, `2,${LONG_ID},tail`], { isCsv: true });
+      vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+
+      await renderWithI18n(<TextViewer tab={textTab(505, 'export.csv', 'csv')} />);
+
+      expect(await screen.findByText(/short/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Table View' }));
+      expect(await screen.findByTestId('csv-table-view')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('csv-cell-1-1'));
+      expect(screen.getByTestId('csv-cell-full-value')).toHaveTextContent(LONG_VALUE);
+      // A long selected value must truncate inside the visible toolbar instead of widening the table.
+      expect(screen.getByTestId('csv-toolbar').style.width).toBe('900px');
+      assertNoLayoutViolations();
+    } finally {
+      if (clientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', clientWidth);
+    }
+  });
+
+  it('config, XML, prose and ignore-rule views with unbreakable keys, values, paths and words', async () => {
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+
+    mockTextDocument([`[${LONG_KEY}]`, `${LONG_KEY} = "${LONG_VALUE}"`, `api_token = "${LONG_ID}"`]);
+    const cfg = await renderWithI18n(<TextViewer tab={textTab(506, 'settings.toml', 'toml')} />);
+    fireEvent.click(await screen.findByTestId('config-view-toggle-btn'));
+    expect(await screen.findByTestId('config-structured-view')).toHaveTextContent(LONG_KEY);
+    assertNoLayoutViolations();
+    cfg.unmount();
+
+    mockTextDocument([
+      '<?xml version="1.0"?>',
+      `<root ${LONG_KEY}="${LONG_VALUE}"><item id="${LONG_ID}">${LONG_VALUE}</item></root>`,
+    ]);
+    const xml = await renderWithI18n(<TextViewer tab={textTab(507, 'feed.xml', 'xml')} />);
+    fireEvent.click(await screen.findByTestId('xml-tree-toggle-btn'));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain(LONG_ID);
+    });
+    assertNoLayoutViolations();
+    xml.unmount();
+
+    mockTextDocument([
+      'Chapter One',
+      '',
+      `The protocol identifier ${LONG_ID} appeared again in the ${LONG_WORDS}.`,
+      '',
+      `Footnote: ${LONG_URI}`,
+    ]);
+    const prose = await renderWithI18n(<TextViewer tab={textTab(508, 'story.txt', 'txt')} />);
+    fireEvent.click(await screen.findByTestId('prose-reader-toggle-btn'));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('Footnote');
+    });
+    assertNoLayoutViolations();
+    prose.unmount();
+
+    mockTextDocument([`# ${LONG_WORDS}`, `/${LONG_ID}/`, `!${LONG_KEY}/keep.txt`, `${LONG_KEY}/`]);
+    await renderWithI18n(<TextViewer tab={textTab(509, '.gitignore', 'gitignore')} />);
+    expect(await screen.findByTestId('ignore-rules-view')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('ignore-tester-input'), {
+      target: { value: `${LONG_KEY}/keep.txt` },
+    });
+    expect(await screen.findByTestId('ignore-tester-verdict')).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
+  it('Office spreadsheet, DOCX and PPTX with long sheet names, outline titles and slide titles', async () => {
+    const officeTab: DocOpenResponse = {
+      ...textTab(510, LONG_FILE.replace('.jsonl', '.xlsx'), 'xlsx'),
+      viewer_kind: 'office',
+    };
+    const officeBase = {
+      title: officeTab.metadata.title,
+      format_ext: 'xlsx',
+      has_complex_elements: false,
+      docx_html: null,
+      docx_outline: [],
+      slide_count: 0,
+      slides: [],
+      aspect_ratio: 16 / 9,
+    };
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
+      ...officeBase,
+      kind: 'spreadsheet',
+      sheets: [
+        { index: 0, name: LONG_KEY, row_count: 2, col_count: 2 },
+        { index: 1, name: `${LONG_ID} ${LONG_WORDS}`, row_count: 2, col_count: 2 },
+      ],
+    });
+    vi.spyOn(engineClient, 'officeSheetRange').mockResolvedValue({
+      sheet_index: 0,
+      sheet_name: LONG_KEY,
+      total_rows: 2,
+      total_cols: 2,
+      row_start: 0,
+      col_start: 0,
+      rows: [
+        [LONG_VALUE, LONG_ID],
+        ['b', 'c'],
+      ],
+    });
+    const sheet = await renderWithI18n(<OfficeViewer tab={officeTab} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('office-cell-value')).toHaveTextContent(LONG_VALUE);
+    });
+    assertNoLayoutViolations();
+    sheet.unmount();
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
+      ...officeBase,
+      kind: 'docx',
+      format_ext: 'docx',
+      sheets: [],
+      docx_html: `<h1 id="ov-p-0">${LONG_KEY}</h1><p id="ov-p-1">${LONG_VALUE}</p><table><tr><td>${LONG_ID}</td></tr></table>`,
+      docx_outline: [{ title: `${LONG_KEY} ${LONG_ID}`, level: 1, paragraph_index: 0 }],
+    });
+    const docx = await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 511 }} />);
+    expect(await screen.findByTestId('docx-outline-sidebar')).toHaveTextContent(LONG_KEY);
+    assertNoLayoutViolations();
+    docx.unmount();
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
+      ...officeBase,
+      kind: 'pptx',
+      format_ext: 'pptx',
+      sheets: [],
+      slide_count: 2,
+      slides: [
+        { slide_index: 0, title: `${LONG_KEY}${LONG_ID}` },
+        { slide_index: 1, title: LONG_WORDS },
+      ],
+    });
+    vi.spyOn(engineClient, 'officeGetSlide').mockImplementation(async (_d, idx) => ({
+      slide_index: idx,
+      title: LONG_KEY,
+      html: `<h2 class="ov-slide-title">${LONG_KEY}</h2><p>${LONG_VALUE}</p>`,
+      aspect_ratio: 16 / 9,
+    }));
+    await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 512 }} />);
+    const slide = await screen.findByTestId('pptx-slide-stage');
+    await waitFor(() => {
+      expect(slide).toHaveTextContent(LONG_KEY);
+    });
+    expect(screen.getByText(`${LONG_KEY}${LONG_ID}`)).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
+  it('EPUB TOC, image EXIF sidebar and PDF outline with long titles', async () => {
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: `${LONG_KEY} ${LONG_WORDS}`,
+      author: LONG_ID,
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: `${LONG_KEY}${LONG_ID}`, level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: `${LONG_KEY}${LONG_ID}`,
+      href: 'OEBPS/ch1.xhtml',
+      html: `<h1 data-ov-block="0">Body</h1><p data-ov-block="1">${LONG_VALUE}</p>`,
+      prev_index: null,
+      next_index: null,
+    });
+    const epubTab: DocOpenResponse = { ...textTab(520, `${LONG_KEY}.epub`, 'epub'), viewer_kind: 'epub' };
+    const epub = await renderWithI18n(<EpubViewer tab={epubTab} />);
+    expect(await screen.findByText('Body')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    epub.unmount();
+
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 1600,
+      height: 1200,
+      format: 'JPEG',
+      color_space: 'Rgb8',
+      file_size: 102400,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 512,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 1600,
+      preview_height: 1200,
+      exif: {
+        orientation: 1,
+        camera_make: LONG_KEY,
+        camera_model: LONG_ID,
+        date_time: '2026:12:01 12:00:00',
+        exposure_time: '1/125 s',
+        f_number: 'f/2.8',
+        iso: '200',
+        focal_length: '35 mm',
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+      { uri: 'file:///D:/images/a.png', display_name: `${LONG_ID}.png` },
+    ]);
+    vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
+    const imageTab: DocOpenResponse = {
+      ...textTab(521, `${LONG_ID}.png`, 'png'),
+      uri: 'file:///D:/images/a.png',
+      viewer_kind: 'image',
+    };
+    const image = await renderWithI18n(<ImageViewer tab={imageTab} onNavigateUri={() => {}} />);
+    expect(await screen.findByText(/1600 × 1200 · JPEG/)).toBeInTheDocument();
+    // The info inspector is toggled by an icon-only toolbar button.
+    fireEvent.click(screen.getByLabelText('Info'));
+    expect(await screen.findByTestId('image-exif-sidebar')).toHaveTextContent(LONG_ID);
+    assertNoLayoutViolations();
+    image.unmount();
+
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 2,
+      title: `${LONG_ID}.pdf`,
+      pages: [
+        { page_index: 0, width_pt: 595, height_pt: 842, label: '1' },
+        { page_index: 1, width_pt: 595, height_pt: 842, label: '2' },
+      ],
+      outline: [
+        { title: `${LONG_KEY}${LONG_ID}`, level: 1, page_index: 0 },
+        { title: LONG_WORDS, level: 2, page_index: 1 },
+      ],
+      metadata: { title: LONG_KEY, author: LONG_ID, pdf_version: '1.7', encrypted: false },
+    });
+    const pdfTab: DocOpenResponse = { ...textTab(522, `${LONG_ID}.pdf`, 'pdf'), viewer_kind: 'pdf' };
+    await renderWithI18n(<PdfViewer tab={pdfTab} />);
+    expect(await screen.findByTestId('pdf-outline-item-0')).toHaveTextContent(LONG_KEY);
+    assertNoLayoutViolations();
+  });
+
+  it('source view chrome: code outline, find results drawer and long-selection highlight / filter chips', async () => {
+    const lines = [
+      `export function ${LONG_KEY}(input: string) {`,
+      `  return "${LONG_VALUE}_segment";`,
+      '}',
+      `export class ${LONG_KEY}Controller {}`,
+    ];
+    const slice = (n: number) => ({
+      line_number: n,
+      byte_offset: n * 1000,
+      text: lines[n] ?? '',
+      truncated: false,
+      total_line_bytes: (lines[n] ?? '').length,
+    });
+    mockTextDocument(lines);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    let emit: ((evt: EngineEventPayload) => void) | undefined;
+    vi.spyOn(engineClient, 'onEngineEvent').mockImplementation(async (cb) => {
+      emit = cb as typeof emit;
+      return () => {};
+    });
+    vi.spyOn(engineClient, 'textSearch').mockImplementation(async (_d, _q, _cs, reqId) => {
+      emit?.({
+        event: 'search_hit_batch',
+        request_id: reqId,
+        doc_id: 540,
+        anchors: [
+          { kind: 'text_byte_range', start_byte: 0, end_byte: 7, line_hint: 0 },
+          { kind: 'text_byte_range', start_byte: 1000, end_byte: 1007, line_hint: 1 },
+        ],
+      });
+    });
+    vi.spyOn(engineClient, 'textReadLines').mockImplementation(async (_d, nums) => nums.map(slice));
+    vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({
+      active: true,
+      matched_lines: 2,
+      scanned_lines: lines.length,
+      level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: lines.length },
+      truncated: false,
+    });
+    vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
+      start_index: 0,
+      total_matched: 2,
+      total_lines: lines.length,
+      lines: [slice(0), slice(3)],
+    });
+
+    await renderWithI18n(<TextViewer tab={textTab(540, 'service.ts', 'ts')} />);
+    const row = await screen.findByTestId('log-line-0');
+
+    fireEvent.click(screen.getByTestId('code-outline-toggle-btn'));
+    expect(await screen.findByTestId('code-outline-panel')).toHaveTextContent(LONG_KEY);
+    assertNoLayoutViolations();
+
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const searchInput = await screen.findByPlaceholderText('Find in document...');
+    fireEvent.change(searchInput, { target: { value: 'segment' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('search-results-count-trigger')).toHaveTextContent('2');
+    });
+    fireEvent.click(screen.getByTestId('search-results-drawer-toggle'));
+    const drawer = await screen.findByTestId('search-results-drawer');
+    await waitFor(() => {
+      expect(drawer).toHaveTextContent(LONG_VALUE);
+    });
+    assertNoLayoutViolations();
+
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => LONG_KEY } as Selection);
+    fireEvent.contextMenu(row, { clientX: 100, clientY: 100 });
+    fireEvent.click(
+      within(await screen.findByTestId('log-context-menu')).getByTestId('ctx-highlight-selection'),
+    );
+    expect(await screen.findByTestId('highlight-chip-0')).toHaveTextContent(LONG_KEY);
+    assertNoLayoutViolations();
+
+    fireEvent.contextMenu(screen.getByTestId('log-line-0'), { clientX: 100, clientY: 100 });
+    fireEvent.click(
+      within(await screen.findByTestId('log-context-menu')).getByTestId('ctx-filter-include'),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('filter-chips-bar')).toHaveTextContent(LONG_KEY);
+    });
+    assertNoLayoutViolations();
+  });
+
+  it('PDF properties modal with long unbreakable metadata', async () => {
+    await renderWithI18n(
+      <PdfPropertiesModal
+        open
+        info={{
+          plugin_installed: true,
+          page_count: 2,
+          title: `${LONG_ID}.pdf`,
+          pages: [{ page_index: 0, width_pt: 595, height_pt: 842, label: '1' }],
+          outline: [],
+          metadata: {
+            title: `${LONG_KEY}${LONG_ID}`,
+            author: LONG_VALUE,
+            subject: LONG_URI,
+            keywords: LONG_WORDS,
+            creator: LONG_ID,
+            producer: LONG_KEY,
+            pdf_version: '1.7',
+            encrypted: false,
+          },
+        }}
+        currentPageMetric={{ page_index: 0, width_pt: 595, height_pt: 842, label: '1' }}
+        fileSizeBytes={123456}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByTestId('pdf-properties-modal')).toHaveTextContent(LONG_VALUE);
+    assertNoLayoutViolations();
+  });
+
+  it('app shell: long active file name, percent-encoded error URI and unavailable-viewer card', async () => {
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    const tab: DocOpenResponse = {
+      ...textTab(530, LONG_FILE, 'jsonl'),
+      uri: LONG_URI,
+      viewer_kind: 'layout-guard-unregistered',
+    };
+    const siblings = [531, 532, 533, 534, 535].map((id) => ({
+      ...tab,
+      doc_id: id,
+      file_id: `layout-${id}`,
+      metadata: { ...tab.metadata, title: `${id}-${LONG_FILE}` },
+    }));
+    useAppStore.setState({
+      tabs: [tab, ...siblings],
+      activeDocId: tab.doc_id,
+      lastError: { code: 'INVALID_RESOURCE_URI', params: { uri: LONG_URI }, recoverable: true },
+    });
+
+    await renderWithI18n(<App />);
+
+    expect(await screen.findByTestId('titlebar-filename')).toHaveTextContent(LONG_FILE);
+    // File name keeps priority over the directory: both may truncate, but the directory carries
+    // the large shrink factor so it collapses first (verified in a real Chromium layout).
+    expect(screen.getByTestId('titlebar-filename')).toHaveClass('min-w-0', 'truncate');
+    expect(screen.getByTestId('titlebar-filename')).not.toHaveClass('shrink-0');
+    expect(screen.getByTestId('titlebar-filepath')).toHaveClass('min-w-0', 'shrink-[999]', 'truncate');
+    expect(screen.getByRole('alert')).toHaveTextContent('%E6%8A%80');
+    expect(screen.getByTestId('viewer-unavailable-card')).toHaveTextContent(LONG_FILE);
+    expect(screen.getByTestId('open-tab-535')).toHaveTextContent(LONG_FILE);
+    assertNoLayoutViolations();
+
+    // All-tabs switcher lists every long title + directory
+    fireEvent.click(screen.getByTestId('tab-list-menu-btn'));
+    expect(await screen.findByTestId('tab-overflow-popover')).toHaveTextContent(LONG_FILE);
+    assertNoLayoutViolations();
+  });
+
+  it('home: recent files with long names stay inside the launchpad column', async () => {
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([
+      {
+        file_id: 'recent-long-1',
+        display_name: LONG_FILE,
+        local_uri: LONG_URI,
+        mime_or_ext: 'jsonl',
+        file_size: 31_606_618,
+        last_opened_at: 1733300000,
+      },
+      {
+        file_id: 'recent-long-2',
+        display_name: `${LONG_KEY}${LONG_ID}.pdf`,
+        local_uri: `${LONG_URI}.pdf`,
+        mime_or_ext: 'pdf',
+        file_size: null,
+        last_opened_at: 1733300001,
+      },
+    ]);
+
+    await renderWithI18n(<App />);
+
+    expect(await screen.findByText(LONG_FILE)).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+});

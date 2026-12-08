@@ -120,6 +120,7 @@ export function TextViewer({ tab }: TextViewerProps) {
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
   const [selectedWord, setSelectedWord] = useState<string>('');
   const [viewportHeight, setViewportHeight] = useState<number>(600);
+  const [viewportWidth, setViewportWidth] = useState<number>(0);
   const [focusedLine, setFocusedLine] = useState<TextLineSlice | null>(null);
   const [toolsMenuOpen, setToolsMenuOpen] = useState<boolean>(false);
   const [forceLogMode, setForceLogMode] = useState<boolean>(savedView?.forceLogMode ?? false);
@@ -935,12 +936,13 @@ export function TextViewer({ tab }: TextViewerProps) {
     return () => el.removeEventListener('wheel', onWheel);
   }, [viewMode, scrollByLines]);
 
-  // Track container height (including horizontal scrollbar height changes)
+  // Track container size (including horizontal scrollbar height changes)
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const updateHeight = () => {
       if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+      if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
     };
     updateHeight();
     if (typeof ResizeObserver !== 'undefined') {
@@ -1633,7 +1635,10 @@ export function TextViewer({ tab }: TextViewerProps) {
       )}
 
       {/* Main Content Area + Shared Bookmarks Panel */}
-      <div className="relative flex min-h-0 flex-1">
+      <div
+        data-testid="text-main-row"
+        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      >
         {isRichStageActive ? (
           <TextRichViewStage
             viewMode={viewMode}
@@ -1671,7 +1676,10 @@ export function TextViewer({ tab }: TextViewerProps) {
             onJumpToSourceLine={handleJumpRichViewToSourceLine}
           />
         ) : (
-          <div className="relative flex min-h-0 flex-1">
+          <div
+            data-testid="text-source-row"
+            className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+          >
             <div
               ref={scrollRef}
               tabIndex={-1}
@@ -1732,6 +1740,7 @@ export function TextViewer({ tab }: TextViewerProps) {
                       externalFilterTruncated={Boolean(
                         searchFilter.isCsvFilterActive && searchFilter.filterSummary?.truncated,
                       )}
+                      viewportWidth={viewportWidth}
                     />
                   ) : (
                     <TextLineViewport

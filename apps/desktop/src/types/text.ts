@@ -220,6 +220,11 @@ export interface JsonLazyChild {
   start_byte: number;
   end_byte: number;
   preview: string;
+  /**
+   * Present only when the request passed `preview_chars`: `true` when `preview` is a strict
+   * prefix of the value. Legacy responses omit it and mark cuts with a trailing `…` instead.
+   */
+  preview_truncated?: boolean | null;
 }
 
 export interface TextJsonChildrenResponse {

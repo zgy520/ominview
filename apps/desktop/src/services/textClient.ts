@@ -166,18 +166,25 @@ export const textClient = {
     });
   },
 
+  /**
+   * Lists the children of the JSON container at `[startByte, endByte)`.
+   * `previewChars` opts into character-budget row previews (unescaped strings, compact
+   * container text, `preview_truncated` flags); omit it for the legacy fixed previews.
+   */
   async textJsonInspectChildren(
     docId: number,
     startByte = 0,
     endByte = 0,
     offset = 0,
     limit = 200,
+    previewChars?: number,
   ): Promise<TextJsonChildrenResponse> {
     return docClient.docInvoke<TextJsonChildrenResponse>(docId, 'text.json_inspect_children', {
       start_byte: startByte,
       end_byte: endByte,
       offset,
       limit,
+      ...(previewChars !== undefined ? { preview_chars: previewChars } : {}),
     });
   },
 

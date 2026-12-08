@@ -779,7 +779,7 @@ export function App() {
     <ShellSlotsProvider menuSlot={menuSlotEl} statusSlot={statusSlotEl}>
       <div
         onContextMenu={handleAppContextMenu}
-        className="relative flex h-full flex-col bg-[var(--ov-bg)] text-[var(--ov-fg)]"
+        className="relative flex h-full flex-col overflow-hidden bg-[var(--ov-bg)] text-[var(--ov-fg)]"
       >
         {/* Part 1: Top Title & Active File Path Bar (34px; hidden in Zen Mode) */}
         <header
@@ -808,15 +808,18 @@ export function App() {
                 />
                 <span
                   data-testid="titlebar-filename"
-                  className="shrink-0 font-medium text-[var(--ov-fg)]"
+                  title={activeLocation.fileName}
+                  className="min-w-0 truncate font-medium text-[var(--ov-fg)]"
                 >
                   {activeLocation.fileName}
                 </span>
+                {/* The directory gives way first (large shrink factor); the file name only
+                    truncates once the directory is fully collapsed. */}
                 {activeLocation.directory && (
                   <span
                     data-testid="titlebar-filepath"
                     title={activeLocation.fullPath}
-                    className="min-w-0 truncate text-[11px] text-[var(--ov-muted)]"
+                    className="min-w-0 shrink-[999] truncate text-[11px] text-[var(--ov-muted)]"
                   >
                     {activeLocation.directory}
                   </span>
@@ -1215,7 +1218,7 @@ export function App() {
           role="alert"
           className="flex items-center justify-between gap-2 border-b border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800"
         >
-          <span>{t(`errors.${lastError.code}`, lastError.params)}</span>
+          <span className="min-w-0 wrap-anywhere">{t(`errors.${lastError.code}`, lastError.params)}</span>
           <button
             type="button"
             aria-label={t('toolbar.close_tab')}
@@ -1241,8 +1244,11 @@ export function App() {
               const ActiveViewer = getViewerComponent(activeTab.viewer_kind);
               if (!ActiveViewer) {
                 return (
-                  <div className="flex flex-1 items-center justify-center p-6">
-                    <div className="rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)]">
+                  <div className="flex min-w-0 flex-1 items-center justify-center p-6">
+                    <div
+                      data-testid="viewer-unavailable-card"
+                      className="min-w-0 max-w-full rounded-xl border border-[var(--ov-border)] bg-[var(--ov-surface)] p-6 text-center text-sm text-[var(--ov-muted)] wrap-anywhere"
+                    >
                       {activeTab.metadata.title}
                     </div>
                   </div>

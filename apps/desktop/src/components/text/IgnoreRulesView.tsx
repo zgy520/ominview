@@ -213,7 +213,7 @@ export function IgnoreRulesView({
           </button>
 
           <code
-            className="rounded bg-[var(--ov-surface)] px-2 py-0.5 font-mono font-medium"
+            className="min-w-0 break-all rounded bg-[var(--ov-surface)] px-2 py-0.5 font-mono font-medium"
             style={{ fontSize: `${Math.max(12, Math.min(18, fontSize))}px` }}
           >
             {tokens.map((tok, idx) => (
@@ -259,7 +259,7 @@ export function IgnoreRulesView({
         </div>
 
         {/* Human-readable explanation */}
-        <div className="ps-12 text-[11px] text-[var(--ov-muted)]">
+        <div className="ps-12 text-[11px] text-[var(--ov-muted)] wrap-anywhere">
           {t(`text_viewer.${rule.descKey}`, { target: rule.descTarget })}
         </div>
 
@@ -286,7 +286,7 @@ export function IgnoreRulesView({
                         ? t('text_viewer.ignore_sev_warning')
                         : t('text_viewer.ignore_sev_info')}
                   </span>
-                  <span>{renderDiagnosticText(diag, t)}</span>
+                  <span className="min-w-0 wrap-anywhere">{renderDiagnosticText(diag, t)}</span>
                   {diag.relatedLineNumber != null && (
                     <button
                       type="button"
@@ -431,7 +431,7 @@ export function IgnoreRulesView({
                     ? t('text_viewer.ignore_verdict_negated')
                     : t('text_viewer.ignore_verdict_tracked')}
               </span>
-              <code className="font-mono text-[var(--ov-fg)]">
+              <code className="min-w-0 break-all font-mono text-[var(--ov-fg)]">
                 {testResult.normalizedPath}
                 {testResult.isDir ? '/' : ''}
               </code>
@@ -440,7 +440,7 @@ export function IgnoreRulesView({
                   type="button"
                   data-testid="ignore-tester-winner-btn"
                   onClick={() => handleFocusRuleLine(testResult.winningRule!.lineNumber)}
-                  className="ms-auto rounded bg-[var(--ov-accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--ov-fg)] hover:opacity-85"
+                  className="ms-auto min-w-0 break-all rounded bg-[var(--ov-accent-soft)] px-2 py-0.5 text-start font-mono text-[11px] font-medium text-[var(--ov-fg)] hover:opacity-85"
                 >
                   L{testResult.winningRule.lineNumber + 1}: {testResult.winningRule.effectivePattern}
                 </button>
@@ -450,7 +450,7 @@ export function IgnoreRulesView({
             {testResult.blockedByParentDir && (
               <div
                 data-testid="ignore-tester-parent-blocked"
-                className="text-amber-700 dark:text-amber-300"
+                className="text-amber-700 wrap-anywhere dark:text-amber-300"
               >
                 {t('text_viewer.ignore_tester_parent_blocked', {
                   dir: testResult.blockedByParentDir.dirPath,
@@ -469,7 +469,7 @@ export function IgnoreRulesView({
                       key={`${step.rule.lineNumber}-${idx}`}
                       type="button"
                       onClick={() => handleFocusRuleLine(step.rule.lineNumber)}
-                      className={`rounded px-1.5 py-0.5 font-mono ${
+                      className={`min-w-0 break-all rounded px-1.5 py-0.5 text-start font-mono ${
                         isFinal
                           ? 'bg-[var(--ov-accent-soft)] font-semibold text-[var(--ov-fg)]'
                           : 'bg-[var(--ov-surface)] line-through opacity-75'

@@ -685,7 +685,13 @@ export function TextLineViewport({
                     <span className="ov-num inline-block w-20 shrink-0 select-none border-e border-[var(--ov-border-subtle)] pe-2 text-end text-[11px] text-[var(--ov-muted)]">
                       {ctxLine.line_number + 1}
                     </span>
-                    <span className="whitespace-pre pe-4 ps-3">{ctxLine.text}</span>
+                    <span
+                      className={`pe-4 ps-3 ${
+                        wrap ? 'min-w-0 flex-1 whitespace-pre-wrap break-all' : 'whitespace-pre'
+                      }`}
+                    >
+                      {ctxLine.text}
+                    </span>
                   </div>
                 ))}
                 {expandedCtx.radius < 20 && (

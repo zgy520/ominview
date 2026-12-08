@@ -238,7 +238,7 @@ export function PdfPresentationOverlay({
       }}
       className="fixed inset-0 z-50 flex select-none items-center justify-center bg-neutral-950"
     >
-      <div className="flex items-center justify-center">
+      <div className="flex min-h-0 min-w-0 items-center justify-center">
         <PdfPageSurface
           key={clampedPage}
           docId={docId}

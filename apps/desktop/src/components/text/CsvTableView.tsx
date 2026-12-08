@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextLineSlice } from '../../types/engine';
+import { InlineLimitControl, ValueSizeBadge } from './json/InlineLimitControl';
+import { useInlineLimit } from './structuredViewPrefs';
 import { parseDelimitedLine, resolveCsvColumnCount } from './utils/csv';
+import { cutInline, utf8ByteLength } from './utils/jsonValueFormat';
 
 interface CsvTableViewProps {
   lines: TextLineSlice[];
@@ -19,6 +22,11 @@ interface CsvTableViewProps {
   externalMatchedLines?: number | null;
   /** True when the engine filter hit its max match cap. */
   externalFilterTruncated?: boolean;
+  /**
+   * Visible width of the hosting horizontal scroller. The sticky toolbar is pinned to this
+   * width so long selected-cell values truncate instead of widening the whole table layer.
+   */
+  viewportWidth?: number;
 }
 
 interface SelectedCell {
@@ -52,8 +60,12 @@ export function CsvTableView({
   filterPending = false,
   externalMatchedLines = null,
   externalFilterTruncated = false,
+  viewportWidth,
 }: CsvTableViewProps) {
   const { t, i18n } = useTranslation('common');
+  // Rows come from the hosting virtual scroller (only the visible window is rendered), so
+  // cells may use the full chosen inline limit.
+  const inlineLimit = useInlineLimit();
   const [hasHeader, setHasHeader] = useState(true);
   const [selectedCell, setSelectedCell] = useState<SelectedCell | null>(null);
   const [selectedColStatsIdx, setSelectedColStatsIdx] = useState<number | null>(null);
@@ -241,6 +253,8 @@ export function CsvTableView({
       {/* Compact Sticky Control, Quick Filter & Cell Formula / Column Stats Bar */}
       <div
         ref={toolbarRef}
+        data-testid="csv-toolbar"
+        style={viewportWidth && viewportWidth > 0 ? { width: `${viewportWidth}px` } : undefined}
         className="sticky start-0 top-0 z-20 flex flex-wrap items-center gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-chrome)] px-2.5 py-1 font-sans text-[11px]"
       >
         <label className="flex shrink-0 cursor-pointer select-none items-center gap-1.5 text-[var(--ov-fg)]">
@@ -305,12 +319,21 @@ export function CsvTableView({
 
         <span className="ov-divider" />
 
+        <InlineLimitControl />
+
+        <span className="ov-divider" />
+
         {selectedCell ? (
+          // `basis-64` (not a zero basis): when less than that is left on a toolbar line the bar
+          // wraps to its own line instead of being squeezed narrower than its copy button.
           <div
             data-testid="csv-cell-bar"
-            className="flex min-w-0 flex-1 items-center gap-2"
+            className="flex min-w-0 grow basis-64 items-center gap-2"
           >
-            <span className="ov-num shrink-0 rounded bg-[var(--ov-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-muted)]">
+            <span
+              title={`R${selectedCell.rowLineNumber + 1} · ${selectedCell.colLabel}`}
+              className="ov-num min-w-0 max-w-64 truncate rounded bg-[var(--ov-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ov-muted)]"
+            >
               R{selectedCell.rowLineNumber + 1} · {selectedCell.colLabel}
             </span>
             <span
@@ -373,17 +396,21 @@ export function CsvTableView({
             {colLabels.map((label, cIdx) => {
               const isSorted = sortState?.colIndex === cIdx;
               const isNum = numericCols[cIdx];
+              const head = cutInline(label, inlineLimit);
               return (
                 <th
                   key={cIdx}
                   data-testid={`csv-th-${cIdx}`}
                   title={label}
                   onClick={() => handleHeaderClick(cIdx)}
-                  className={`max-w-72 cursor-pointer select-none truncate border-e border-[var(--ov-border)] px-2.5 py-1.5 font-sans text-[11px] font-semibold text-[var(--ov-fg)] hover:bg-[var(--ov-surface-hover)] ${
+                  className={`cursor-pointer select-none whitespace-nowrap border-e border-[var(--ov-border)] px-2.5 py-1.5 font-sans text-[11px] font-semibold text-[var(--ov-fg)] hover:bg-[var(--ov-surface-hover)] ${
                     isNum ? 'text-end' : 'text-start'
                   }`}
                 >
-                  <span>{label}</span>
+                  <span>
+                    {head.text}
+                    {head.truncated && '…'}
+                  </span>
                   {isSorted && (
                     <span className="ms-1 text-[10px] opacity-75">
                       {sortState.dir === 'asc' ? '▲' : '▼'}
@@ -426,6 +453,9 @@ export function CsvTableView({
                     selectedCell?.rowLineNumber === row.lineNumber &&
                     selectedCell?.colIndex === cIdx;
                   const isNum = numericCols[cIdx];
+                  // Inline rule: show the cell in full up to the limit (the table scrolls
+                  // horizontally); cut longer cells and mark them with their size.
+                  const shown = cutInline(cell, inlineLimit);
                   return (
                     <td
                       key={cIdx}
@@ -439,7 +469,7 @@ export function CsvTableView({
                           value: cell,
                         })
                       }
-                      className={`max-w-72 cursor-pointer truncate border-e border-[var(--ov-border-subtle)] px-2.5 py-1 ${
+                      className={`cursor-pointer whitespace-nowrap border-e border-[var(--ov-border-subtle)] px-2.5 py-1 ${
                         isNum ? 'ov-num text-end font-mono' : 'text-start'
                       } ${
                         isSelected
@@ -447,7 +477,15 @@ export function CsvTableView({
                           : ''
                       }`}
                     >
-                      {cell}
+                      {shown.truncated && (
+                        <ValueSizeBadge
+                          testId={`csv-size-${row.lineNumber}-${cIdx}`}
+                          shownChars={shown.text.length}
+                          totalBytes={utf8ByteLength(cell)}
+                        />
+                      )}
+                      {shown.text}
+                      {shown.truncated && '…'}
                     </td>
                   );
                 })}
