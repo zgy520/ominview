@@ -30,14 +30,25 @@ pub fn uri_from_local_path(path: &Path) -> Result<ResourceUri, AppError> {
 }
 
 /// Converts a `file://` `ResourceUri` back to a local `PathBuf`.
+///
+/// Rejects any decoded path that still contains a `..` component. Valid URIs never carry `..`
+/// segments, but percent-encoded separators inside one segment (`..%5C..%5Cx`) only turn into
+/// real separators during decoding, so the check must run on the decoded path.
 pub fn uri_to_local_path(uri: &ResourceUri) -> Result<PathBuf, AppError> {
     if uri.scheme() != "file" {
         return Err(AppError::unsupported_scheme(uri.scheme()));
     }
     let parsed = Url::parse(uri.as_str()).map_err(|_| AppError::invalid_uri(uri.as_str()))?;
-    parsed
+    let path = parsed
         .to_file_path()
-        .map_err(|()| AppError::invalid_uri(uri.as_str()))
+        .map_err(|()| AppError::invalid_uri(uri.as_str()))?;
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_uri(uri.as_str()));
+    }
+    Ok(path)
 }
 
 fn open_shared_readonly_file(path: &Path) -> io::Result<File> {
@@ -215,5 +226,44 @@ mod tests {
         drop(reader);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_encoded_separators_that_decode_into_parent_dirs() {
+        #[cfg(windows)]
+        let bad = [
+            "file:///D:/docs/a%2F..%2F..%2Fsecret.png",
+            "file:///D:/docs/..%5C..%5Csecret.png",
+            "file:///D:/docs/..%5c..%5csecret.png",
+        ];
+        #[cfg(not(windows))]
+        let bad = ["file:///tmp/docs/a%2F..%2F..%2Fsecret.png"];
+
+        for raw in bad {
+            // Root cause: `to_file_path` decodes each segment, turning `%2F`/`%5C` into separators.
+            let decoded = Url::parse(raw)
+                .expect("url")
+                .to_file_path()
+                .expect("url crate decodes the path");
+            assert!(decoded
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)));
+
+            let uri = ResourceUri::parse(raw).expect("single encoded segment parses as a uri");
+            let err = uri_to_local_path(&uri).expect_err("decoded parent dir must be rejected");
+            assert_eq!(
+                err.code,
+                omniview_core::ErrorCode::InvalidResourceUri,
+                "input: {raw}"
+            );
+        }
+
+        #[cfg(windows)]
+        let ok = "file:///D:/docs/100%25%20done.png";
+        #[cfg(not(windows))]
+        let ok = "file:///tmp/docs/100%25%20done.png";
+        let path = uri_to_local_path(&ResourceUri::parse(ok).expect("valid uri"))
+            .expect("plain percent escapes still convert");
+        assert!(path.ends_with("100% done.png"));
     }
 }

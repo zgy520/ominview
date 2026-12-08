@@ -1684,10 +1684,12 @@ fn reads_markdown_local_images_safely_and_blocks_non_image_or_traversal() {
     let md_path = docs_dir.join("guide.md");
     let png_path = img_dir.join("arch.png");
     let secret_path = root.join("secret.txt");
+    let secret_png_path = root.join("secret.png");
     let png_bytes = b"\x89PNG\r\n\x1a\nFAKEPNGDATA";
     fs::write(&md_path, b"# Guide\n![Arch](img/arch.png)\n").expect("write md");
     fs::write(&png_path, png_bytes).expect("write png");
     fs::write(&secret_path, b"secret").expect("write secret");
+    fs::write(&secret_png_path, png_bytes).expect("write secret png");
 
     let host = Arc::new(TestHost { root: root.clone() });
     let sink = Arc::new(CaptureSink {
@@ -1718,6 +1720,33 @@ fn reads_markdown_local_images_safely_and_blocks_non_image_or_traversal() {
     assert!(engine
         .text_read_markdown_image(opened.doc_id, "guide.md")
         .is_err());
+
+    // Percent-encoded separators must not reach the file outside the document folder,
+    // neither through the session API nor through the raw asset protocol path.
+    for encoded in [
+        "..%5Csecret.png",
+        "..%5csecret.png",
+        "img%2F..%2F..%2Fsecret.png",
+        "img%2f..%2f..%2fsecret.png",
+    ] {
+        assert!(
+            engine
+                .text_read_markdown_image(opened.doc_id, encoded)
+                .is_err(),
+            "session read: {encoded}"
+        );
+        let via_protocol = engine
+            .read_asset_uri(&format!("/md-img/{}/{encoded}", opened.doc_id), None)
+            .expect("md-img route is recognised");
+        assert!(via_protocol.is_err(), "asset protocol: {encoded}");
+    }
+
+    // Ordinary percent escapes still resolve inside the document folder.
+    fs::write(img_dir.join("100% done.png"), png_bytes).expect("write percent png");
+    let (data, _) = engine
+        .text_read_markdown_image(opened.doc_id, "img/100%25%20done.png")
+        .expect("percent-escaped name");
+    assert_eq!(data, png_bytes);
 
     engine.doc_close(opened.doc_id).expect("close md");
     let _ = fs::remove_dir_all(&root);

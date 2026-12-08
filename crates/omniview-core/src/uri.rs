@@ -65,7 +65,9 @@ impl ResourceUri {
             return Err(AppError::invalid_uri(rel_path));
         }
         let lower = trimmed.to_ascii_lowercase();
-        if contains_traversal_segment(&lower) {
+        // Encoded separators survive URL joining as part of a single segment, but local adapters
+        // decode them into real separators (`..%5C..%5Cx` becomes `..\..\x` on Windows).
+        if contains_traversal_segment(&lower) || contains_encoded_separator(&lower) {
             return Err(AppError::invalid_uri(rel_path));
         }
         if let Some((prefix, _)) = lower.split_once(':') {
@@ -85,6 +87,11 @@ fn contains_traversal_segment(lower: &str) -> bool {
     lower
         .split(['/', '\\'])
         .any(|seg| seg == ".." || seg == "%2e%2e" || seg == "%2e." || seg == ".%2e")
+}
+
+/// Detects percent-encoded `/`, `\` or NUL in an already lower-cased path.
+fn contains_encoded_separator(lower: &str) -> bool {
+    lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00")
 }
 
 impl TryFrom<String> for ResourceUri {
@@ -165,11 +172,22 @@ mod tests {
             "/etc/passwd.png",
             "C:\\Windows\\win.png",
             "",
+            "..%5C..%5Csecret.png",
+            "..%5c..%5csecret.png",
+            "a%2F..%2F..%2Fsecret.png",
+            "a%2f..%2f..%2fsecret.png",
+            "images%5Cdiagram.png",
+            "diagram%00.png",
         ] {
             let err = base
                 .resolve_relative(bad)
                 .expect_err("should reject traversal or absolute path");
             assert_eq!(err.code, ErrorCode::InvalidResourceUri, "input: {bad}");
         }
+
+        let percent = base
+            .resolve_relative("100%25%20done.png")
+            .expect("ordinary percent escapes stay allowed");
+        assert_eq!(percent.as_str(), "file:///D:/docs/guide/100%25%20done.png");
     }
 }
