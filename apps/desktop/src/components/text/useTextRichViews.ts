@@ -1,6 +1,8 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type MutableRefObject,
@@ -117,13 +119,26 @@ export function useTextRichViews({
     [mimeOrExt, title],
   );
 
+  // Loads requested before the document info has arrived, keyed by the view they feed. The
+  // toolbar renders from the tab metadata alone, so a view can be toggled that early (every
+  // tab switch remounts the viewer, and the info of a large file takes a moment).
+  const pendingLoadsRef = useRef(
+    new Map<TextBudgetLoadConfig['setRawText'], { docId: number; cfg: TextBudgetLoadConfig }>(),
+  );
+
   const loadFullTextWithBudget = useCallback(
     async (
       targetDocId: number,
       docInfo: TextDocumentInfo | null,
       cfg: TextBudgetLoadConfig,
     ) => {
-      if (!docInfo) return;
+      if (!docInfo) {
+        // Nothing can be read without the info. Keep the request and show the view's loading
+        // state instead of dropping it; the effect below runs it once the info is available.
+        pendingLoadsRef.current.set(cfg.setRawText, { docId: targetDocId, cfg });
+        cfg.setLoading(true);
+        return;
+      }
       if (docInfo.file_size > cfg.maxBytes) {
         cfg.setTooLarge(true);
         cfg.setRawText(null);
@@ -158,6 +173,17 @@ export function useTextRichViews({
     },
     [activeDocIdRef],
   );
+
+  // Runs the loads that were requested before the document info was available.
+  useEffect(() => {
+    if (!info || pendingLoadsRef.current.size === 0) return;
+    const pending = Array.from(pendingLoadsRef.current.values());
+    pendingLoadsRef.current.clear();
+    for (const { docId: requestedDocId, cfg } of pending) {
+      // Requests of a previous document are dropped: its views were reset on the switch.
+      if (requestedDocId === docId) void loadFullTextWithBudget(docId, info, cfg);
+    }
+  }, [docId, info, loadFullTextWithBudget]);
 
   const loadFullJsonText = useCallback(
     (targetDocId: number, docInfo: TextDocumentInfo | null) =>
@@ -218,6 +244,7 @@ export function useTextRichViews({
 
   const resetRichViewsForDocSwitch = useCallback(
     (restoredMdTocOpen: boolean, restoredMdWidthMode: MarkdownWidthMode) => {
+      pendingLoadsRef.current.clear();
       setMarkdownHtml('');
       setMdTocOpen(restoredMdTocOpen);
       setMdWidthMode(restoredMdWidthMode);
