@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from epub_gen import generate_epub_suite  # noqa: E402
 from image_gen import generate_image_suite  # noqa: E402
+from markdown_gen import generate_markdown_suite  # noqa: E402
 from office_gen import generate_office_suite  # noqa: E402
 from pdf_gen import generate_pdf_suite  # noqa: E402
 from text_gen import generate_text_suite  # noqa: E402
@@ -82,6 +83,22 @@ class TestGenerators(unittest.TestCase):
             self.assertTrue(any(r["file"] == "offices/document_sample.docx" for r in rec1))
             self.assertTrue(any(r["file"] == "offices/slides_sample.pptx" for r in rec1))
             self.assertTrue(any(r["file"] == "offices/legacy_sample.doc" for r in rec1))
+
+    def test_markdown_smoke_generation_is_deterministic(self) -> None:
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+            rec1 = generate_markdown_suite(Path(d1), "smoke", seed=42)
+            rec2 = generate_markdown_suite(Path(d2), "smoke", seed=42)
+            self.assertEqual(
+                [(r["file"], r["bytes"], r["sha256"]) for r in rec1],
+                [(r["file"], r["bytes"], r["sha256"]) for r in rec2],
+            )
+            files = {r["file"] for r in rec1}
+            self.assertIn("markdown/reader_qa/docs/reader_defects.md", files)
+            # The traversal target sits outside the document folder on purpose.
+            self.assertIn("markdown/reader_qa/outside.svg", files)
+            doc = (Path(d1) / "markdown/reader_qa/docs/reader_defects.md").read_text("utf-8")
+            self.assertIn("..%5Coutside.svg", doc)
+            self.assertGreaterEqual(doc.count("needle "), 2001)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,16 @@
 use pulldown_cmark::{html, BlockQuoteKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 
+mod footnotes;
+mod slug;
+
 /// Renders Markdown to XSS-safe HTML:
 /// - Strips all raw HTML blocks/inlines and unsafe URL schemes.
 /// - Parses leading YAML frontmatter into a clean read-only metadata card.
 /// - Enables GFM tables, strikethrough, tasklists, footnotes, and GitHub Alerts (`> [!NOTE]`).
-/// - Injects deterministic heading IDs (`ov-md-h-{n}`) for client-side TOC & anchor navigation.
+/// - Injects deterministic heading IDs (`ov-md-h-{n}`) plus GitHub-compatible slugs
+///   (`data-md-slug`) for client-side TOC & anchor navigation.
+/// - Emits alerts as structure only (`data-md-alert`); the UI fills in localized titles.
+/// - Moves footnotes into a GitHub-style end section with namespaced ids and back-links.
 /// - Rewrites safe local relative image paths to `omniview-md-rel://` for `omniview-asset://` hydration.
 pub fn render_markdown_safe(source: &str) -> String {
     let clean_source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
@@ -17,18 +23,39 @@ pub fn render_markdown_safe(source: &str) -> String {
         | Options::ENABLE_GFM;
 
     let mut heading_idx: usize = 0;
+    let mut slugs = slug::SlugRegistry::default();
+    // Index of the open heading's start event in `transformed`, plus its collected text.
+    let mut open_heading: Option<(usize, String)> = None;
     let mut alert_stack: Vec<Option<BlockQuoteKind>> = Vec::new();
     let mut transformed: Vec<Event<'_>> = Vec::new();
 
     for event in Parser::new_ext(body, options) {
         match event {
             Event::Html(_) | Event::InlineHtml(_) => {}
+            Event::Text(text) => {
+                if let Some((_, heading_text)) = open_heading.as_mut() {
+                    heading_text.push_str(&text);
+                }
+                transformed.push(Event::Text(text));
+            }
+            Event::Code(code) => {
+                if let Some((_, heading_text)) = open_heading.as_mut() {
+                    heading_text.push_str(&code);
+                }
+                transformed.push(Event::Code(code));
+            }
+            Event::SoftBreak => {
+                if let Some((_, heading_text)) = open_heading.as_mut() {
+                    heading_text.push('\n');
+                }
+                transformed.push(Event::SoftBreak);
+            }
             Event::Start(Tag::BlockQuote(kind)) => {
                 alert_stack.push(kind);
                 if let Some(alert_kind) = kind {
-                    let (cls, label) = alert_kind_meta(alert_kind);
+                    let cls = alert_kind_class(alert_kind);
                     transformed.push(Event::Html(CowStr::from(format!(
-                        r#"<div class="ov-md-alert ov-md-alert-{cls}" data-testid="md-alert-{cls}"><div class="ov-md-alert-title">{label}</div>"#
+                        r#"<div class="ov-md-alert ov-md-alert-{cls}" data-testid="md-alert-{cls}" data-md-alert="{cls}" role="note"><div class="ov-md-alert-title" data-md-alert-title="{cls}"></div>"#
                     ))));
                 } else {
                     transformed.push(Event::Start(Tag::BlockQuote(None)));
@@ -50,12 +77,24 @@ pub fn render_markdown_safe(source: &str) -> String {
             }) => {
                 let assigned_id = format!("ov-md-h-{heading_idx}");
                 heading_idx += 1;
+                open_heading = Some((transformed.len(), String::new()));
                 transformed.push(Event::Start(Tag::Heading {
                     level,
                     id: Some(CowStr::from(assigned_id)),
                     classes,
                     attrs,
                 }));
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                if let Some((start_idx, heading_text)) = open_heading.take() {
+                    let slug = slugs.unique(&heading_text);
+                    if let Some(Event::Start(Tag::Heading { attrs, .. })) =
+                        transformed.get_mut(start_idx)
+                    {
+                        attrs.push((CowStr::from("data-md-slug"), Some(CowStr::from(slug))));
+                    }
+                }
+                transformed.push(Event::End(TagEnd::Heading(level)));
             }
             Event::Start(Tag::Link {
                 link_type,
@@ -94,21 +133,26 @@ pub fn render_markdown_safe(source: &str) -> String {
         }
     }
 
+    let (transformed, footnotes_html) = footnotes::relocate_footnotes(transformed);
+
     let mut html_out = String::with_capacity(
-        frontmatter_html.len() + body.len().saturating_mul(2).min(512 * 1024),
+        frontmatter_html.len()
+            + footnotes_html.len()
+            + body.len().saturating_mul(2).min(512 * 1024),
     );
     html_out.push_str(&frontmatter_html);
     html::push_html(&mut html_out, transformed.into_iter());
+    html_out.push_str(&footnotes_html);
     html_out
 }
 
-fn alert_kind_meta(kind: BlockQuoteKind) -> (&'static str, &'static str) {
+fn alert_kind_class(kind: BlockQuoteKind) -> &'static str {
     match kind {
-        BlockQuoteKind::Note => ("note", "NOTE"),
-        BlockQuoteKind::Tip => ("tip", "TIP"),
-        BlockQuoteKind::Important => ("important", "IMPORTANT"),
-        BlockQuoteKind::Warning => ("warning", "WARNING"),
-        BlockQuoteKind::Caution => ("caution", "CAUTION"),
+        BlockQuoteKind::Note => "note",
+        BlockQuoteKind::Tip => "tip",
+        BlockQuoteKind::Important => "important",
+        BlockQuoteKind::Warning => "warning",
+        BlockQuoteKind::Caution => "caution",
     }
 }
 
@@ -243,8 +287,12 @@ fn resolve_safe_image_url<'a>(url: &CowStr<'a>) -> Option<CowStr<'a>> {
             return None;
         }
     }
-    // Reject absolute paths and directory traversal (`..`)
+    // Reject absolute paths and directory traversal (`..`), including percent-encoded separators
+    // that a local adapter would later decode into real ones (`..%5C..%5Csecret.png`).
     if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return None;
+    }
+    if lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00") {
         return None;
     }
     let normalized = trimmed.replace('\\', "/");
@@ -253,7 +301,8 @@ fn resolve_safe_image_url<'a>(url: &CowStr<'a>) -> Option<CowStr<'a>> {
         return None;
     }
     for seg in cleaned.split('/') {
-        if seg == ".." || seg.contains('\0') {
+        let seg = seg.to_ascii_lowercase();
+        if seg == ".." || seg == "%2e%2e" || seg == "%2e." || seg == ".%2e" {
             return None;
         }
     }
@@ -270,9 +319,106 @@ mod tests {
         let html = render_markdown_safe(md);
         assert!(!html.contains("<script>"));
         assert!(!html.contains("javascript:"));
-        assert!(html.contains(r#"<h1 id="ov-md-h-0">Title</h1>"#));
-        assert!(html.contains(r#"<h2 id="ov-md-h-1">Section A</h2>"#));
+        assert!(html.contains(r#"<h1 id="ov-md-h-0" data-md-slug="title">Title</h1>"#));
+        assert!(html.contains(r#"<h2 id="ov-md-h-1" data-md-slug="section-a">Section A</h2>"#));
         assert!(html.contains("https://example.com"));
+    }
+
+    #[test]
+    fn alerts_carry_kind_only_and_no_english_title() {
+        let md = "> [!NOTE]\n> a\n\n> [!TIP]\n> b\n\n> [!IMPORTANT]\n> c\n\n> [!WARNING]\n> d\n\n> [!CAUTION]\n> e\n";
+        let html = render_markdown_safe(md);
+        for kind in ["note", "tip", "important", "warning", "caution"] {
+            assert!(
+                html.contains(&format!(
+                    r#"data-md-alert="{kind}" role="note"><div class="ov-md-alert-title" data-md-alert-title="{kind}"></div>"#
+                )),
+                "kind: {kind}\n{html}"
+            );
+        }
+        for label in ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"] {
+            assert!(!html.contains(label), "english title leaked: {label}");
+        }
+    }
+
+    #[test]
+    fn headings_get_github_slugs_with_duplicate_suffixes() {
+        let md = "# Usage\n\n## my_section\n\n## Usage\n\n### `code` *and* text\n\nSetext\nheading\n---\n";
+        let html = render_markdown_safe(md);
+        assert!(html.contains(r#"id="ov-md-h-0" data-md-slug="usage""#));
+        assert!(html.contains(r#"id="ov-md-h-1" data-md-slug="my_section""#));
+        assert!(html.contains(r#"id="ov-md-h-2" data-md-slug="usage-1""#));
+        assert!(html.contains(r#"id="ov-md-h-3" data-md-slug="code-and-text""#));
+        assert!(html.contains(r#"id="ov-md-h-4" data-md-slug="setextheading""#));
+    }
+
+    #[test]
+    fn footnotes_move_to_a_numbered_end_section_with_back_links() {
+        let md = concat!(
+            "Intro[^root] and[^b] again[^ROOT] missing[^nope].\n\n",
+            "[^b]: Second note cites[^c].\n\n",
+            "[^root]: First note.\n\n",
+            "[^c]: Nested note.\n\n",
+            "[^orphan]: Never referenced.\n\n",
+            "# After\n"
+        );
+        let html = render_markdown_safe(md);
+
+        // Namespaced ids only: an author label must never become a raw element id.
+        assert!(!html.contains(r#"id="root""#));
+        assert!(!html.contains("footnote-definition"));
+        assert!(html.contains(
+            r##"<sup class="ov-md-fnref"><a href="#ov-md-fn-1" id="ov-md-fnref-1" data-md-fnref="1">1</a></sup>"##
+        ));
+        assert!(html.contains(r#"id="ov-md-fnref-2" data-md-fnref="2">2</a>"#));
+        // Second reference to the same (case-insensitive) label reuses the number.
+        assert!(html.contains(r#"id="ov-md-fnref-1-2" data-md-fnref="1">1</a>"#));
+        assert!(html.contains("missing[^nope]."));
+
+        // Definitions leave the flow and land after the last block, in reference order.
+        let section_at = html
+            .find(r#"data-testid="md-footnotes""#)
+            .expect("footnote section");
+        assert!(html.find("After</h1>").expect("heading") < section_at);
+        let first = html
+            .find(r#"<li id="ov-md-fn-1"><p>First note."#)
+            .expect("fn 1");
+        let second = html
+            .find(r#"<li id="ov-md-fn-2"><p>Second note cites"#)
+            .expect("fn 2");
+        let nested = html
+            .find(r#"<li id="ov-md-fn-3"><p>Nested note."#)
+            .expect("fn 3");
+        let orphan = html
+            .find(r#"<li id="ov-md-fn-4"><p>Never referenced.</p>"#)
+            .expect("fn 4");
+        assert!(section_at < first && first < second && second < nested && nested < orphan);
+
+        // One back-link per reference, inside the last paragraph.
+        assert!(html.contains(
+            r##"First note. <a href="#ov-md-fnref-1" class="ov-md-fn-backref" data-md-fn-backref="">↩&#xFE0E;</a> <a href="#ov-md-fnref-1-2" class="ov-md-fn-backref" data-md-fn-backref="">↩&#xFE0E;<sup>2</sup></a></p>"##
+        ));
+        assert!(html.contains(r#"id="ov-md-fnref-3" data-md-fnref="3">3</a>"#));
+        assert!(!html[orphan..].contains("ov-md-fn-backref"));
+    }
+
+    #[test]
+    fn documents_without_footnotes_have_no_footnote_section() {
+        let html = render_markdown_safe("# Plain\n\nNo notes here.\n");
+        assert!(!html.contains("md-footnotes"));
+    }
+
+    #[test]
+    fn rejects_images_with_encoded_separators_or_traversal() {
+        let md = concat!(
+            "![a](..%5C..%5Csecret.png) ![b](a%2F..%2F..%2Fsecret.png) ",
+            "![c](img%5csecret.png) ![d](%2e%2e/secret.png) ![e](x%00.png) ",
+            "![ok](100%25%20done.png)\n"
+        );
+        let html = render_markdown_safe(md);
+        assert!(!html.contains("secret.png"), "{html}");
+        assert!(!html.contains("x%00.png"));
+        assert!(html.contains("omniview-md-rel://100%25%20done.png"));
     }
 
     #[test]

@@ -5,7 +5,8 @@ export interface FormattedResourceLocation {
   isLocalFile: boolean;
 }
 
-function safeDecodeURIComponent(value: string): string {
+/** `decodeURIComponent` that returns the input unchanged on malformed escapes (e.g. a lone `%`). */
+export function safeDecodeURIComponent(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {

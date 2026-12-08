@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { TextViewer } from '../components/TextViewer';
-import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
+import { MarkdownViewerPane, MD_READER_MAX_HITS } from '../components/text/MarkdownViewerPane';
+import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from '../components/text/utils/markdownAnchors';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 
 afterEach(() => {
@@ -385,7 +386,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
         '<div class="ov-md-frontmatter"><dl><div class="ov-md-fm-row"><dt>title</dt><dd>Design Spec</dd></div></dl></div>',
         '<h1 id="ov-md-h-0">Overview</h1>',
         '<p>OmniView supports fast Markdown search and OmniView reader mode.</p>',
-        '<div class="ov-md-alert ov-md-alert-tip"><div class="ov-md-alert-title">TIP</div><p>Use Ctrl+F in reader view.</p></div>',
+        '<div class="ov-md-alert ov-md-alert-tip" data-testid="md-alert-tip" data-md-alert="tip" role="note"><div class="ov-md-alert-title" data-md-alert-title="tip"></div><p>Use Ctrl+F in reader view.</p></div>',
         '<h2 id="ov-md-h-1">Architecture</h2>',
         '<p><img src="omniview-md-rel://images/arch.png" alt="Architecture Diagram" /></p>',
         '<h2 id="ov-md-h-2">Performance</h2>',
@@ -414,6 +415,10 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     expect(screen.getByTestId('md-progress-bar')).toBeInTheDocument();
     expect(screen.getByText('Design Spec')).toBeInTheDocument();
     expect(screen.getByText('Use Ctrl+F in reader view.')).toBeInTheDocument();
+    // Titles are filled by the hydration effect, which may run just after the article appears.
+    await waitFor(() => {
+      expect(screen.getByRole('note')).toHaveTextContent(/^TipUse Ctrl\+F/);
+    });
     expect(await screen.findByTestId('md-truncated-banner')).toBeInTheDocument();
 
     // Local relative image hydrated to omniview-asset:// and opens/closes click-to-zoom lightbox
@@ -450,10 +455,14 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     expect(widthBtn).toHaveAttribute('aria-pressed', 'false');
     expect(widthBtn.innerHTML).toBe(standardSvgHtml);
 
-    // Print / PDF button invokes window.print()
+    // Print / PDF marks the document so print CSS isolates the article, until `afterprint`
+    expect(article).toHaveAttribute('data-ov-print-root');
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(screen.getByTestId('md-print-btn'));
     expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.dataset.ovPrint).toBe('markdown');
+    window.dispatchEvent(new Event('afterprint'));
+    expect(document.documentElement.dataset.ovPrint).toBeUndefined();
 
     // TOC filter appears for >= 4 headings and filters items live
     fireEvent.click(screen.getByRole('button', { name: 'Show table of contents' }));
@@ -483,5 +492,216 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     // Clicking "Source" inside the large-file truncation banner switches cleanly to Source view
     fireEvent.click(screen.getByTestId('md-truncated-switch-source-btn'));
     expect(await screen.findByText('---')).toBeInTheDocument();
+  });
+});
+
+const ALERT_KINDS = ['note', 'tip', 'important', 'warning', 'caution'] as const;
+
+/** Mirrors the structure `render_markdown_safe` emits (see markdown.rs tests). */
+const RENDERED_DEFECTS_HTML = [
+  '<h1 id="ov-md-h-0" data-md-slug="guide">Guide</h1>',
+  '<p>See <a href="#my_section">underscore</a>, <a href="#user-content-usage-1">prefixed</a>, ',
+  '<a href="#USAGE">upper</a>, <a href="#blocked-unsafe-url">blocked</a>, <a href="#nowhere">missing</a>, ',
+  '<a href="#100%">bad escape</a>, <a href="#root">app id</a>. ',
+  'Claim<sup class="ov-md-fnref"><a href="#ov-md-fn-1" id="ov-md-fnref-1" data-md-fnref="1">1</a></sup>.</p>',
+  ...ALERT_KINDS.map(
+    (kind) =>
+      `<div class="ov-md-alert ov-md-alert-${kind}" data-testid="md-alert-${kind}" data-md-alert="${kind}" role="note"><div class="ov-md-alert-title" data-md-alert-title="${kind}"></div><p>${kind} body</p></div>`,
+  ),
+  '<h2 id="ov-md-h-1" data-md-slug="my_section">my_section</h2>',
+  '<h2 id="ov-md-h-2" data-md-slug="usage">Usage</h2>',
+  '<h2 id="ov-md-h-3" data-md-slug="usage-1">Usage</h2>',
+  '<ul><li><input disabled="" type="checkbox"/>\nTask item</li></ul>',
+  '<pre><code>plain block\n</code></pre>',
+  '<p><img src="omniview-md-rel://img/100%.png" alt="percent" /></p>',
+  '<table><thead><tr><th>Metric</th></tr></thead><tbody><tr><td>value</td></tr></tbody></table>',
+  '<section class="ov-md-footnotes" data-testid="md-footnotes"><ol><li id="ov-md-fn-1"><p>Footnote body. ',
+  '<a href="#ov-md-fnref-1" class="ov-md-fn-backref" data-md-fn-backref="">↩&#xFE0E;</a></p></li></ol></section>',
+].join('');
+
+function renderDefectsPane(i18n: Awaited<ReturnType<typeof initI18nWithManifest>>, docId = 820) {
+  return render(
+    <I18nextProvider i18n={i18n}>
+      <MarkdownViewerPane
+        docId={docId}
+        html={RENDERED_DEFECTS_HTML}
+        fontSize={14}
+        widthMode="standard"
+        tocOpen={false}
+        onTocChange={vi.fn()}
+        onAdjustFontSize={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+}
+
+describe('Markdown reader defect fixes', () => {
+  it('localizes alert titles, plain-text code badge and footnote labels, and keeps code copy working after a language switch', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const writeText = mockClipboard();
+    renderDefectsPane(i18n);
+
+    const titles = ['Note', 'Tip', 'Important', 'Warning', 'Caution'];
+    ALERT_KINDS.forEach((kind, idx) => {
+      const title = screen.getByTestId(`md-alert-${kind}`).querySelector('.ov-md-alert-title');
+      expect(title).toHaveTextContent(titles[idx]);
+    });
+    expect(screen.getByTestId('md-code-lang-badge')).toHaveTextContent('Plain text');
+    expect(screen.getByTestId('md-footnotes')).toHaveAttribute('aria-label', 'Footnotes');
+    const backref = screen.getByRole('link', { name: 'Back to reference' });
+    expect(backref).toHaveAttribute('title', 'Back to reference');
+
+    await act(async () => {
+      await i18n.changeLanguage('zh-CN');
+    });
+    const zhTitles = ['备注', '提示', '重要', '警告', '注意'];
+    ALERT_KINDS.forEach((kind, idx) => {
+      const title = screen.getByTestId(`md-alert-${kind}`).querySelector('.ov-md-alert-title');
+      expect(title).toHaveTextContent(zhTitles[idx]);
+    });
+    expect(screen.getByTestId('md-code-lang-badge')).toHaveTextContent('纯文本');
+    expect(screen.getByTestId('md-footnotes')).toHaveAttribute('aria-label', '脚注');
+    expect(screen.getByRole('link', { name: '返回引用处' })).toBe(backref);
+
+    // The re-run reuses the one existing code header and its copy button still works.
+    expect(screen.getAllByTestId('md-code-copy-btn')).toHaveLength(1);
+    const copyBtn = screen.getByTestId('md-code-copy-btn');
+    expect(copyBtn).toHaveTextContent('复制');
+    fireEvent.click(copyBtn);
+    expect(writeText).toHaveBeenCalledWith('plain block\n');
+  });
+
+  it('follows footnotes, back-links and GitHub-style anchors inside the article without navigating the WebView', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const scrolled: Array<{ el: Element; block: ScrollLogicalPosition | undefined }> = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(arg?: boolean | ScrollIntoViewOptions) {
+      scrolled.push({ el: this, block: typeof arg === 'object' ? arg.block : undefined });
+    };
+    vi.useFakeTimers();
+    const appRoot = document.createElement('div');
+    appRoot.id = 'root';
+    document.body.appendChild(appRoot);
+    try {
+      renderDefectsPane(i18n);
+      const article = screen.getByTestId('md-article');
+      const hashBefore = window.location.hash;
+      const clickLink = (name: string) => fireEvent.click(screen.getByRole('link', { name }));
+
+      // Footnote reference -> definition at the end, highlighted until the flash times out.
+      expect(clickLink('1')).toBe(false);
+      const footnote = article.querySelector('#ov-md-fn-1');
+      expect(scrolled.at(-1)).toEqual({ el: footnote, block: 'center' });
+      expect(footnote).toHaveClass('ov-md-target-flash');
+      act(() => {
+        vi.advanceTimersByTime(1700);
+      });
+      expect(footnote).not.toHaveClass('ov-md-target-flash');
+
+      // Back-link -> the reference it came from.
+      expect(clickLink('Back to reference')).toBe(false);
+      const reference = article.querySelector('#ov-md-fnref-1');
+      expect(scrolled.at(-1)?.el).toBe(reference);
+      expect(reference).toHaveClass('ov-md-target-flash');
+
+      // GitHub slugs: underscore, `user-content-` prefix, and case-insensitive fallback.
+      clickLink('underscore');
+      expect(scrolled.at(-1)).toEqual({ el: article.querySelector('#ov-md-h-1'), block: 'start' });
+      clickLink('prefixed');
+      expect(scrolled.at(-1)?.el).toBe(article.querySelector('#ov-md-h-3'));
+      clickLink('upper');
+      expect(scrolled.at(-1)?.el).toBe(article.querySelector('#ov-md-h-2'));
+
+      // Blocked, missing, malformed and out-of-article targets do nothing and never throw.
+      const count = scrolled.length;
+      for (const name of ['blocked', 'missing', 'bad escape', 'app id']) {
+        expect(clickLink(name)).toBe(false);
+      }
+      expect(scrolled).toHaveLength(count);
+      expect(window.location.hash).toBe(hashBefore);
+    } finally {
+      vi.useRealTimers();
+      Element.prototype.scrollIntoView = original;
+      appRoot.remove();
+    }
+  });
+
+  it('keeps enhancing the article when an image path contains a malformed percent escape', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    renderDefectsPane(i18n, 821);
+    const article = screen.getByTestId('md-article');
+    expect(article.querySelector('img')?.getAttribute('src')).toMatch(/\/md-img\/821\/img\/100%25\.png$/);
+    expect(article.querySelector('.ov-md-table-wrap > table')).not.toBeNull();
+    expect(article.querySelector('.ov-md-code-wrap > .ov-md-code-header')).not.toBeNull();
+  });
+
+  it('resolves anchors only inside the article', () => {
+    document.body.innerHTML =
+      '<div id="outside"></div><article><h2 id="ov-md-h-0" data-md-slug="caf\u00e9-\u00fcber">Café über</h2><li id="ov-md-fn-2"></li></article>';
+    const article = document.querySelector('article') as HTMLElement;
+    expect(resolveMarkdownAnchor(article, '#outside')).toBeNull();
+    expect(resolveMarkdownAnchor(article, '#ov-md-fn-2')?.id).toBe('ov-md-fn-2');
+    expect(resolveMarkdownAnchor(article, '#caf%C3%A9-%C3%BCber')?.id).toBe('ov-md-h-0');
+    expect(resolveMarkdownAnchor(article, '#user-content-caf%C3%A9-%C3%BCber')?.id).toBe('ov-md-h-0');
+    expect(resolveMarkdownAnchor(article, '#%E4%B8%AD%')).toBeNull();
+    expect(resolveMarkdownAnchor(article, BLOCKED_MARKDOWN_HREF)).toBeNull();
+    expect(resolveMarkdownAnchor(article, '#')).toBeNull();
+    document.body.innerHTML = '';
+  });
+
+  it('shows the in-reader highlight cap as N+ with a reader-specific hint', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'textSearch').mockResolvedValue();
+    vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      total_lines: 1,
+      file_size: 12_000,
+      indexing_complete: true,
+      is_markdown: true,
+      is_csv: false,
+      supported_encodings: ['UTF-8'],
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 1,
+      indexing_complete: true,
+      lines: [{ line_number: 0, byte_offset: 0, text: 'hit', truncated: false, total_line_bytes: 3 }],
+    });
+    vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
+      total_lines: 1,
+      buckets: [{ start_line: 0, error_count: 0, warn_count: 0, match_count: 0 }],
+      sampled: false,
+      level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 1 },
+      has_timestamps: false,
+      has_stack_traces: false,
+    });
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
+      `<p>${'hit '.repeat(MD_READER_MAX_HITS + 1)}</p>`,
+    );
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={makeTab(822, 'hits.md', 'md')} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('md-article');
+    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+    fireEvent.change(await screen.findByPlaceholderText('Find in document...'), {
+      target: { value: 'hit' },
+    });
+    await waitFor(() => {
+      expect(screen.getAllByTestId('md-search-hit')).toHaveLength(MD_READER_MAX_HITS);
+    });
+    const counter = screen.getByTestId('search-results-count-trigger');
+    expect(counter).toHaveTextContent('1 / 2,000 matches+');
+    expect(counter).toHaveAttribute(
+      'title',
+      'Highlighting the first 2,000 matches — refine the search',
+    );
   });
 });

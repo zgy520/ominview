@@ -310,6 +310,47 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('Markdown reader: frontmatter, alerts, task list, footnotes and truncation banner with long German labels', async () => {
+    mockTextDocument(['# Lang'], { isMarkdown: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const kinds = ['note', 'tip', 'important', 'warning', 'caution'];
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
+      [
+        `<aside class="ov-md-frontmatter" data-testid="md-frontmatter"><span class="ov-md-fm-item"><span class="ov-md-fm-key">${LONG_KEY}</span><span class="ov-md-fm-val">${LONG_VALUE}</span></span></aside>`,
+        `<h1 id="ov-md-h-0" data-md-slug="lang">${LONG_KEY}</h1>`,
+        `<p>${LONG_ID}<sup class="ov-md-fnref"><a href="#ov-md-fn-1" id="ov-md-fnref-1" data-md-fnref="1">1</a></sup></p>`,
+        ...kinds.map(
+          (kind) =>
+            `<div class="ov-md-alert ov-md-alert-${kind}" data-testid="md-alert-${kind}" data-md-alert="${kind}" role="note"><div class="ov-md-alert-title" data-md-alert-title="${kind}"></div><p>${LONG_URI}</p></div>`,
+        ),
+        `<ul><li><input disabled="" type="checkbox"/>\n${LONG_VALUE}</li><li><input disabled="" type="checkbox" checked=""/>\n${LONG_WORDS}</li></ul>`,
+        `<pre><code>${LONG_VALUE}${LONG_ID}</code></pre>`,
+        `<section class="ov-md-footnotes" data-testid="md-footnotes"><ol><li id="ov-md-fn-1"><p>${LONG_URI} <a href="#ov-md-fnref-1" class="ov-md-fn-backref" data-md-fn-backref="">↩&#xFE0E;</a></p></li></ol></section>`,
+        '<div data-testid="md-large-truncated-marker" data-md-truncated="true" data-md-preview-lines="2000"></div>',
+      ].join(''),
+    );
+    presetTextView(526, { viewMode: 'markdown', mdTocOpen: true });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={textTab(526, LONG_FILE.replace(/\.jsonl$/, '.md'), 'md')} />
+      </I18nextProvider>,
+    );
+
+    const article = await screen.findByTestId('md-article');
+    expect(await screen.findByTestId('md-truncated-banner')).toBeInTheDocument();
+    expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
+    expect(within(screen.getByTestId('md-alert-caution')).getByText('Vorsicht')).toBeInTheDocument();
+    expect(screen.getByTestId('md-footnotes')).toHaveAttribute('aria-label', 'Fußnoten');
+    expect(screen.getByTestId('md-code-lang-badge')).toHaveTextContent('Nur Text');
+    assertNoLayoutViolations();
+
+    // The footnote target flash is a separate visual state; the layout must hold there too.
+    fireEvent.click(within(article).getByRole('link', { name: '1' }));
+    expect(article.querySelector('#ov-md-fn-1')).toHaveClass('ov-md-target-flash');
+    assertNoLayoutViolations();
+  });
+
   it('uses Ctrl+wheel for font size only inside the Markdown reading viewport', async () => {
     mockTextDocument(['# Heading'], { isMarkdown: true });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);

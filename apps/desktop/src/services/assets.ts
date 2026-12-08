@@ -1,4 +1,5 @@
 import type { PdfRenderCrop, PdfRenderPriority } from '../types/pdf';
+import { safeDecodeURIComponent } from '../utils/resourceUri';
 import { isWindowsWebViewOrigin } from './transport';
 
 const ASSET_SESSION_NONCE = Date.now().toString(36);
@@ -64,9 +65,10 @@ export function buildMarkdownLocalImageUrl(docId: number, relPath: string): stri
   const clean = relPath
     .replace(/^omniview-md-rel:\/\//i, '')
     .replace(/^\/+/, '');
+  // Re-encode each segment; malformed escapes such as `100%.png` are kept literally (as `%25`).
   const encodedPath = clean
     .split('/')
-    .map((seg) => encodeURIComponent(decodeURIComponent(seg)))
+    .map((seg) => encodeURIComponent(safeDecodeURIComponent(seg)))
     .join('/');
   if (isWindowsWebViewOrigin()) {
     return `http://omniview-asset.localhost/md-img/${docId}/${encodedPath}`;

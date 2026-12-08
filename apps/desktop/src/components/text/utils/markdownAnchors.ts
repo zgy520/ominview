@@ -1,0 +1,42 @@
+import { safeDecodeURIComponent } from '../../../utils/resourceUri';
+
+/** Link target the Rust renderer substitutes for unsafe URLs (e.g. `javascript:`). */
+export const BLOCKED_MARKDOWN_HREF = '#blocked-unsafe-url';
+
+/** Prefix GitHub adds to rendered ids; README links sometimes keep it. */
+const GITHUB_ID_PREFIX = 'user-content-';
+
+/**
+ * Resolves an in-document `#fragment` href to an element inside the rendered article.
+ *
+ * Lookup order: exact element id (heading `ov-md-h-N`, footnote `ov-md-fn-N`), then the
+ * GitHub-compatible heading slug (`data-md-slug`), each with and without the `user-content-`
+ * prefix, and finally a case-insensitive slug match. Never looks outside `article`, so ids of the
+ * surrounding application can not be reached through document links.
+ */
+export function resolveMarkdownAnchor(article: HTMLElement, href: string): HTMLElement | null {
+  if (!href.startsWith('#') || href === BLOCKED_MARKDOWN_HREF) return null;
+  const decoded = safeDecodeURIComponent(href.slice(1)).trim();
+  if (!decoded) return null;
+
+  const candidates = [decoded];
+  if (decoded.toLowerCase().startsWith(GITHUB_ID_PREFIX)) {
+    candidates.push(decoded.slice(GITHUB_ID_PREFIX.length));
+  }
+
+  const withId = Array.from(article.querySelectorAll<HTMLElement>('[id]'));
+  const withSlug = Array.from(article.querySelectorAll<HTMLElement>('[data-md-slug]'));
+
+  for (const candidate of candidates) {
+    const byId = withId.find((el) => el.id === candidate);
+    if (byId) return byId;
+    const bySlug = withSlug.find((el) => el.dataset.mdSlug === candidate);
+    if (bySlug) return bySlug;
+  }
+  for (const candidate of candidates) {
+    const lower = candidate.toLowerCase();
+    const bySlug = withSlug.find((el) => (el.dataset.mdSlug ?? '').toLowerCase() === lower);
+    if (bySlug) return bySlug;
+  }
+  return null;
+}

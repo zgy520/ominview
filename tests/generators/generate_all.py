@@ -8,6 +8,7 @@ from pathlib import Path
 
 from epub_gen import generate_epub_suite
 from image_gen import generate_image_suite
+from markdown_gen import generate_markdown_suite
 from office_gen import generate_office_suite
 from pdf_gen import generate_pdf_suite
 from text_gen import generate_text_suite
@@ -35,6 +36,7 @@ def main() -> int:
     records.extend(generate_epub_suite(args.out, args.profile, args.seed))
     records.extend(generate_pdf_suite(args.out, args.profile, args.seed))
     records.extend(generate_office_suite(args.out, args.profile, args.seed))
+    records.extend(generate_markdown_suite(args.out, args.profile, args.seed))
     manifest = {
         "profile": args.profile,
         "seed": args.seed,

@@ -16,6 +16,7 @@ import type {
 import { extractCodeOutlineWithMeta } from './text/utils/codeOutline';
 import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
 import type { HighlightRule, HighlightSlot } from './text/utils/logHighlight';
+import { printMarkdownArticle } from './text/utils/markdownPrint';
 import { groupStackTraces } from './text/utils/stackTraceFold';
 import { resolveSyntaxLanguage, type SyntaxLanguage } from './text/utils/syntaxHighlight';
 import { resolveTextAdaptiveCapabilities } from './text/utils/textDocumentProfile';
@@ -34,6 +35,7 @@ import { LogBookmarksPanel } from './text/LogBookmarksPanel';
 import { LogHistogramPanel } from './text/LogHistogramPanel';
 import { LogInspectorDrawer } from './text/LogInspectorDrawer';
 import { LogMinimapRuler } from './text/LogMinimapRuler';
+import { MD_READER_MAX_HITS } from './text/MarkdownViewerPane';
 import { SearchResultsDrawer } from './text/SearchResultsDrawer';
 import { TextContextMenu } from './text/TextContextMenu';
 import { TextHighlightBar } from './text/TextHighlightBar';
@@ -1509,6 +1511,8 @@ export function TextViewer({ tab }: TextViewerProps) {
           : 'unavailable';
 
   const isRichStageActive = isRichTextViewMode(viewMode, richViews.configFormat);
+  // In the rendered Markdown view, find counts DOM highlights, which stop at their own cap.
+  const isMarkdownReaderFind = viewMode === 'markdown' && searchFilter.searchMode === 'find';
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1532,17 +1536,18 @@ export function TextViewer({ tab }: TextViewerProps) {
         formattedLineCount={formattedLineCount}
         indexingIncomplete={Boolean(info && !info.indexing_complete)}
         searchHitsCount={
-          viewMode === 'markdown' && searchFilter.searchMode === 'find'
-            ? richViews.mdReaderHitCount
-            : searchFilter.searchHits.length
+          isMarkdownReaderFind ? richViews.mdReaderHitCount : searchFilter.searchHits.length
         }
-        maxSearchHits={MAX_SEARCH_HITS}
+        maxSearchHits={isMarkdownReaderFind ? MD_READER_MAX_HITS : MAX_SEARCH_HITS}
+        hitsTruncatedHint={
+          isMarkdownReaderFind
+            ? t('text_viewer.md_search_hits_truncated_hint', { count: MD_READER_MAX_HITS })
+            : undefined
+        }
         activeHitIdx={
-          viewMode === 'markdown' && searchFilter.searchMode === 'find'
-            ? richViews.mdReaderHitIdx
-            : searchFilter.activeHitIdx
+          isMarkdownReaderFind ? richViews.mdReaderHitIdx : searchFilter.activeHitIdx
         }
-        searchScanning={searchFilter.searchScanning}
+        searchScanning={isMarkdownReaderFind ? false : searchFilter.searchScanning}
         resultsDrawerOpen={searchFilter.resultsDrawerOpen}
         historyOpen={searchFilter.historyOpen}
         searchHistory={searchFilter.searchHistory}
@@ -1993,7 +1998,7 @@ export function TextViewer({ tab }: TextViewerProps) {
         onResetFont={resetFontSize}
         onToggleMarkdown={() => void richViews.handleToggleMarkdown()}
         onMdWidthChange={richViews.setMdWidthMode}
-        onPrintMarkdown={() => window.print()}
+        onPrintMarkdown={() => printMarkdownArticle()}
         onToggleCsvTable={() => {
           if (viewMode === 'csv_table') {
             searchFilter.handleResetCsvFilterOnExit();

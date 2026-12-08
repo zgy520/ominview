@@ -4,6 +4,7 @@ import { buildMarkdownLocalImageUrl } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import { IconChevronLeft, IconChevronRight } from '../Icons';
 import type { MarkdownWidthMode } from '../../types/text';
+import { resolveMarkdownAnchor } from './utils/markdownAnchors';
 import {
   resolveSyntaxLanguage,
   syntaxTokenStyle,
@@ -14,8 +15,22 @@ export interface MarkdownTocItem {
   id: string;
   level: number;
   text: string;
-  slug: string;
 }
+
+/** Upper bound of in-reader search highlights; the search bar shows `N+` once reached. */
+export const MD_READER_MAX_HITS = 2000;
+
+/** Dictionary keys for the GitHub alert kinds emitted by the Rust renderer (`data-md-alert-title`). */
+const ALERT_TITLE_KEYS: Readonly<Record<string, string>> = {
+  note: 'text_viewer.md_alert_note',
+  tip: 'text_viewer.md_alert_tip',
+  important: 'text_viewer.md_alert_important',
+  warning: 'text_viewer.md_alert_warning',
+  caution: 'text_viewer.md_alert_caution',
+};
+
+const TARGET_FLASH_CLASS = 'ov-md-target-flash';
+const TARGET_FLASH_MS = 1600;
 
 interface MarkdownViewerPaneProps {
   docId: number;
@@ -31,14 +46,6 @@ interface MarkdownViewerPaneProps {
   onAdjustFontSize: (step: -1 | 1) => void;
   onSwitchToSource?: () => void;
   onReaderSearchCountChange?: (count: number) => void;
-}
-
-function slugifyHeading(text: string): string {
-  return text
-    .trim()
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s-]/gu, '')
-    .replace(/\s+/g, '-');
 }
 
 function escapeRegExp(s: string): string {
@@ -87,17 +94,16 @@ function applySearchMarks(
   }
 
   const marks: HTMLElement[] = [];
-  const MAX_MARKS = 2000;
 
   for (const node of textNodes) {
-    if (marks.length >= MAX_MARKS) break;
+    if (marks.length >= MD_READER_MAX_HITS) break;
     const text = node.nodeValue ?? '';
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     let last = 0;
     let frag: DocumentFragment | null = null;
 
-    while ((m = re.exec(text)) !== null && marks.length < MAX_MARKS) {
+    while ((m = re.exec(text)) !== null && marks.length < MD_READER_MAX_HITS) {
       if (m[0].length === 0) {
         re.lastIndex += 1;
         continue;
@@ -159,6 +165,14 @@ export function MarkdownViewerPane({
 
   const copyLabel = t('text_viewer.md_copy_code');
   const copiedLabel = t('text_viewer.json_copied');
+  const plainTextLabel = t('text_viewer.md_code_plain_text');
+  const footnotesLabel = t('text_viewer.md_footnotes_title');
+  const backrefLabel = t('text_viewer.md_footnote_backref');
+  const alertTitles: Record<string, string> = Object.fromEntries(
+    Object.entries(ALERT_TITLE_KEYS).map(([kind, key]) => [kind, t(key)]),
+  );
+  // Primitive dependency so hydration only re-runs when a resolved title actually changes.
+  const alertTitlesSignature = Object.values(alertTitles).join('\u0000');
 
   useEffect(() => {
     const viewport = scrollRef.current;
@@ -226,7 +240,7 @@ export function MarkdownViewerPane({
       const level = Number(el.tagName.slice(1)) || 1;
       const text = (el.textContent ?? '').trim();
       if (text) {
-        nextToc.push({ id, level, text, slug: slugifyHeading(text) });
+        nextToc.push({ id, level, text });
       }
     });
     setTocItems(nextToc);
@@ -261,7 +275,8 @@ export function MarkdownViewerPane({
       wrap.appendChild(table);
     }
 
-    // 4. Enhance fenced code blocks with dedicated header bar (language badge + copy button) and safe syntax highlighting
+    // 4. Enhance fenced code blocks with dedicated header bar (language badge + copy button) and safe syntax highlighting.
+    //    A re-run (e.g. after a UI language change) keeps the existing header and only refreshes its labels.
     const preBlocks = Array.from(article.querySelectorAll('pre'));
     for (const pre of preBlocks) {
       const code = pre.querySelector('code');
@@ -270,48 +285,72 @@ export function MarkdownViewerPane({
 
       const langClass = Array.from(code.classList).find((c) => c.startsWith('language-'));
       const langHint = langClass ? langClass.slice('language-'.length) : '';
-      const synLang = langHint ? resolveSyntaxLanguage(langHint) : null;
-      if (synLang && rawCode.length <= 32_768) {
-        const frag = document.createDocumentFragment();
-        const rawLines = rawCode.split('\n');
-        rawLines.forEach((lineText, lineIdx) => {
-          const tokens = tokenizeSyntaxLine(lineText, synLang);
-          for (const tok of tokens) {
-            const st = syntaxTokenStyle(tok.kind);
-            if (st) {
-              const span = document.createElement('span');
-              if (st.color) span.style.color = st.color;
-              if (st.fontStyle) span.style.fontStyle = st.fontStyle;
-              span.textContent = tok.text;
-              frag.appendChild(span);
-            } else {
-              frag.appendChild(document.createTextNode(tok.text));
+
+      const existingWrap = pre.parentElement?.classList.contains('ov-md-code-wrap')
+        ? pre.parentElement
+        : null;
+      let header = existingWrap
+        ? Array.from(existingWrap.children).find((el) =>
+            el.classList.contains('ov-md-code-header'),
+          ) ?? null
+        : null;
+
+      if (!header) {
+        const synLang = langHint ? resolveSyntaxLanguage(langHint) : null;
+        if (synLang && rawCode.length <= 32_768) {
+          const frag = document.createDocumentFragment();
+          const rawLines = rawCode.split('\n');
+          rawLines.forEach((lineText, lineIdx) => {
+            const tokens = tokenizeSyntaxLine(lineText, synLang);
+            for (const tok of tokens) {
+              const st = syntaxTokenStyle(tok.kind);
+              if (st) {
+                const span = document.createElement('span');
+                if (st.color) span.style.color = st.color;
+                if (st.fontStyle) span.style.fontStyle = st.fontStyle;
+                span.textContent = tok.text;
+                frag.appendChild(span);
+              } else {
+                frag.appendChild(document.createTextNode(tok.text));
+              }
             }
-          }
-          if (lineIdx < rawLines.length - 1) {
-            frag.appendChild(document.createTextNode('\n'));
-          }
-        });
-        code.textContent = '';
-        code.appendChild(frag);
+            if (lineIdx < rawLines.length - 1) {
+              frag.appendChild(document.createTextNode('\n'));
+            }
+          });
+          code.textContent = '';
+          code.appendChild(frag);
+        }
+
+        header = document.createElement('div');
+        header.className = 'ov-md-code-header';
+
+        const newBadge = document.createElement('span');
+        newBadge.setAttribute('data-testid', 'md-code-lang-badge');
+        newBadge.className = 'font-mono uppercase tracking-wider text-[10px]';
+
+        const newBtn = document.createElement('button');
+        newBtn.type = 'button';
+        newBtn.setAttribute('data-testid', 'md-code-copy-btn');
+        newBtn.className = 'ov-btn-ghost h-5 px-2 font-sans text-[10px] text-[var(--ov-fg)]';
+
+        header.appendChild(newBadge);
+        header.appendChild(newBtn);
+
+        if (pre.parentNode) {
+          const wrap = document.createElement('div');
+          wrap.className = 'ov-md-code-wrap';
+          pre.parentNode.insertBefore(wrap, pre);
+          wrap.appendChild(header);
+          wrap.appendChild(pre);
+        }
       }
 
-      const wrap = document.createElement('div');
-      wrap.className = 'ov-md-code-wrap';
-
-      const header = document.createElement('div');
-      header.className = 'ov-md-code-header';
-
-      const langBadge = document.createElement('span');
-      langBadge.setAttribute('data-testid', 'md-code-lang-badge');
-      langBadge.className = 'font-mono uppercase tracking-wider text-[10px]';
-      langBadge.textContent = langHint || 'TEXT';
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('data-testid', 'md-code-copy-btn');
+      const langBadge = header.querySelector('[data-testid="md-code-lang-badge"]');
+      if (langBadge) langBadge.textContent = langHint || plainTextLabel;
+      const btn = header.querySelector<HTMLButtonElement>('[data-testid="md-code-copy-btn"]');
+      if (!btn) continue;
       btn.textContent = copyLabel;
-      btn.className = 'ov-btn-ghost h-5 px-2 font-sans text-[10px] text-[var(--ov-fg)]';
 
       let timer: number | null = null;
       const onClick = () => {
@@ -325,48 +364,70 @@ export function MarkdownViewerPane({
       };
       btn.addEventListener('click', onClick);
 
-      header.appendChild(langBadge);
-      header.appendChild(btn);
-
-      if (!pre.parentElement?.classList.contains('ov-md-code-wrap') && pre.parentNode) {
-        pre.parentNode.insertBefore(wrap, pre);
-        wrap.appendChild(header);
-        wrap.appendChild(pre);
-      }
-
       cleanups.push(() => {
         if (timer !== null) window.clearTimeout(timer);
         btn.removeEventListener('click', onClick);
       });
     }
 
-    // 5. Intercept in-document `#anchor` link clicks for smooth heading navigation
+    // 5. Localize labels for structure-only renderer output (alert titles, footnote section and back-links)
+    for (const title of Array.from(article.querySelectorAll<HTMLElement>('[data-md-alert-title]'))) {
+      const label = alertTitles[title.dataset.mdAlertTitle ?? ''];
+      if (label) title.textContent = label;
+    }
+    for (const section of Array.from(article.querySelectorAll('.ov-md-footnotes'))) {
+      section.setAttribute('aria-label', footnotesLabel);
+    }
+    for (const backref of Array.from(article.querySelectorAll('[data-md-fn-backref]'))) {
+      backref.setAttribute('aria-label', backrefLabel);
+      backref.setAttribute('title', backrefLabel);
+    }
+
+    // 6. In-document `#fragment` links: headings (by id or GitHub slug) and footnotes / back-links.
+    //    Every `#` link is handled here so it never changes the WebView location, even when the
+    //    target is missing or the renderer blocked an unsafe URL.
+    let flashed: HTMLElement | null = null;
+    let flashTimer: number | null = null;
+    const clearFlash = () => {
+      if (flashTimer !== null) window.clearTimeout(flashTimer);
+      flashTimer = null;
+      flashed?.classList.remove(TARGET_FLASH_CLASS);
+      flashed = null;
+    };
     const onArticleClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      const anchor = target?.closest('a') as HTMLAnchorElement | null;
-      if (!anchor) return;
+      const target = e.target as Element | null;
+      const anchor = target?.closest?.('a');
+      if (!anchor || !article.contains(anchor)) return;
       const href = anchor.getAttribute('href') ?? '';
-      if (!href.startsWith('#') || href === '#blocked-unsafe-url') return;
+      if (!href.startsWith('#')) return;
       e.preventDefault();
-      const rawHash = decodeURIComponent(href.slice(1)).trim();
-      const byId = nextToc.find((item) => item.id === rawHash);
-      const bySlug = nextToc.find((item) => item.slug === slugifyHeading(rawHash));
-      const matched = byId ?? bySlug;
-      if (matched) {
-        setActiveId(matched.id);
-        const dest = article.querySelector(`#${matched.id}`);
-        if (dest && typeof dest.scrollIntoView === 'function') {
-          dest.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
+      const dest = resolveMarkdownAnchor(article, href);
+      if (!dest) return;
+      const isHeading = /^H[1-6]$/.test(dest.tagName);
+      if (isHeading) setActiveId(dest.id);
+      if (typeof dest.scrollIntoView === 'function') {
+        dest.scrollIntoView({ behavior: 'smooth', block: isHeading ? 'start' : 'center' });
+      }
+      if (!isHeading) {
+        // Footnotes often sit at the very bottom where scrolling cannot bring them to the top.
+        clearFlash();
+        dest.classList.add(TARGET_FLASH_CLASS);
+        flashed = dest;
+        flashTimer = window.setTimeout(clearFlash, TARGET_FLASH_MS);
       }
     };
     article.addEventListener('click', onArticleClick);
-    cleanups.push(() => article.removeEventListener('click', onArticleClick));
+    cleanups.push(() => {
+      article.removeEventListener('click', onArticleClick);
+      clearFlash();
+    });
 
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [docId, html, copyLabel, copiedLabel]);
+    // `alertTitles` is covered by `alertTitlesSignature`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docId, html, copyLabel, copiedLabel, plainTextLabel, footnotesLabel, backrefLabel, alertTitlesSignature]);
 
   const onReaderSearchCountChangeRef = useRef(onReaderSearchCountChange);
   onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
@@ -562,6 +623,7 @@ export function MarkdownViewerPane({
           <article
             ref={articleRef}
             data-testid="md-article"
+            data-ov-print-root=""
             className={`ov-markdown mx-auto ${widthClass}`}
             style={{ fontSize: `${fontSize}px` }}
             dangerouslySetInnerHTML={{ __html: html }}

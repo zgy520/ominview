@@ -26,6 +26,8 @@ export interface TextSearchFilterBarProps {
   indexingIncomplete?: boolean;
   searchHitsCount: number;
   maxSearchHits: number;
+  /** Tooltip once `maxSearchHits` is reached; defaults to the source-search hint. */
+  hitsTruncatedHint?: string;
   activeHitIdx: number;
   searchScanning: boolean;
   resultsDrawerOpen: boolean;
@@ -95,6 +97,7 @@ export function TextSearchFilterBar({
   indexingIncomplete = false,
   searchHitsCount,
   maxSearchHits,
+  hitsTruncatedHint,
   activeHitIdx,
   searchScanning,
   resultsDrawerOpen,
@@ -401,7 +404,7 @@ export function TextSearchFilterBar({
               data-testid="search-results-count-trigger"
               title={
                 searchHitsCount >= maxSearchHits
-                  ? t('text_viewer.search_hits_truncated_hint')
+                  ? hitsTruncatedHint ?? t('text_viewer.search_hits_truncated_hint')
                   : undefined
               }
               onClick={onToggleResultsDrawer}

@@ -699,6 +699,18 @@ body,
   accent-color: var(--ov-log-info);
   transform: translateY(1px);
 }
+/* GFM task items: the checkbox takes the bullet's place instead of sitting next to it. */
+.ov-markdown li:has(> input[type="checkbox"]:first-child),
+.ov-markdown li:has(> p:first-child > input[type="checkbox"]:first-child) {
+  list-style: none;
+}
+.ov-markdown li > input[type="checkbox"]:first-child,
+.ov-markdown li > p:first-child > input[type="checkbox"]:first-child {
+  margin-inline-start: -1.4em;
+  margin-inline-end: 0.4em;
+  accent-color: var(--ov-log-info);
+  transform: translateY(1px);
+}
 .ov-markdown hr {
   border: 0;
   border-top: 1px solid var(--ov-border);
@@ -872,6 +884,30 @@ body,
   background: var(--ov-hl-0-bg);
   color: var(--ov-hl-0-fg);
 }
+.ov-markdown .ov-md-fnref {
+  font-size: 0.75em;
+  line-height: 0;
+}
+.ov-markdown .ov-md-fnref a {
+  text-decoration: none;
+  padding-inline: 0.1em;
+}
+.ov-markdown .ov-md-footnotes {
+  margin-block-start: 2em;
+  padding-block-start: 0.6em;
+  border-block-start: 1px solid var(--ov-border);
+  font-size: 0.875em;
+  color: var(--ov-muted);
+}
+.ov-markdown .ov-md-footnotes li > p { margin-block: 0.3em; }
+.ov-markdown .ov-md-fn-backref {
+  text-decoration: none;
+  margin-inline-start: 0.1em;
+}
+.ov-markdown .ov-md-target-flash {
+  background: var(--ov-hit-bg);
+  border-radius: 0.25rem;
+}
 
 @media print {
   .ov-titlebar,
@@ -889,6 +925,73 @@ body,
   .ov-markdown {
     max-width: 100% !important;
     padding: 0 !important;
+  }
+
+  /* Markdown article print (`printMarkdownArticle` sets `data-ov-print="markdown"` on <html>):
+     hide everything outside the article, then un-clip the ancestor chain so the whole document
+     flows across pages instead of printing only the visible part of the scroll container. */
+  html[data-ov-print="markdown"] body :not(:has([data-ov-print-root])):not([data-ov-print-root]):not([data-ov-print-root] *) {
+    display: none !important;
+  }
+  html[data-ov-print="markdown"],
+  html[data-ov-print="markdown"] :has([data-ov-print-root]) {
+    display: block !important;
+    position: static !important;
+    overflow: visible !important;
+    block-size: auto !important;
+    min-block-size: 0 !important;
+    max-block-size: none !important;
+    inline-size: auto !important;
+    min-inline-size: 0 !important;
+    max-inline-size: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+    contain: none !important;
+    container-type: normal !important;
+    background: none !important;
+  }
+  /* Paper is white: print with the light palette whatever the screen theme is. */
+  html[data-ov-print="markdown"] [data-ov-print-root] {
+    color-scheme: light;
+    --ov-bg: #ffffff;
+    --ov-chrome: #f4f5f7;
+    --ov-surface: #eceef2;
+    --ov-fg: #111827;
+    --ov-muted: #525866;
+    --ov-border: rgba(17, 24, 39, 0.16);
+    --ov-border-subtle: rgba(17, 24, 39, 0.10);
+    --ov-log-error: #b91c1c;
+    --ov-log-warn: #92400e;
+    --ov-log-info: #1d4ed8;
+    --ov-log-error-bg: rgba(185, 28, 28, 0.08);
+    --ov-log-warn-bg: rgba(180, 83, 9, 0.07);
+    --ov-hit-bg: rgba(250, 204, 21, 0.42);
+    --ov-hl-0-bg: #fef08a;
+    --ov-hl-0-fg: #713f12;
+    --ov-syn-keyword: #7c3aed;
+    --ov-syn-string: #047857;
+    --ov-syn-comment: #6b7280;
+    --ov-syn-number: #c2410c;
+    --ov-syn-type: #0369a1;
+    --ov-syn-attr: #9a3412;
+    color: var(--ov-fg);
+  }
+  html[data-ov-print="markdown"] [data-ov-print-root] pre {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+    overflow: visible !important;
+  }
+  html[data-ov-print="markdown"] [data-ov-print-root] :is(.ov-md-table-wrap, .ov-md-code-wrap) {
+    overflow: visible !important;
+  }
+  html[data-ov-print="markdown"] [data-ov-print-root] :is(img, tr, blockquote, .ov-md-alert, .ov-md-frontmatter) {
+    break-inside: avoid;
+  }
+  html[data-ov-print="markdown"] [data-ov-print-root] :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
   }
 }
 
