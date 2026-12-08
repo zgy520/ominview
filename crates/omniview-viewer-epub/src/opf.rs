@@ -1,8 +1,15 @@
-use crate::archive::{normalize_archive_path, resolve_relative_archive_path, EpubArchive};
+use crate::archive::{
+    decode_text_bytes, normalize_archive_path, resolve_relative_archive_path, EpubArchive,
+};
+use crate::font::{parse_encryption_xml, FontObfuscation};
 use omniview_core::AppError;
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpubSpineItem {
@@ -10,6 +17,12 @@ pub struct EpubSpineItem {
     pub id: String,
     pub href: String,
     pub media_type: String,
+    #[serde(default = "default_true")]
+    pub linear: bool,
+    #[serde(default)]
+    pub properties: String,
+    #[serde(default)]
+    pub byte_len: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,35 +39,33 @@ pub struct EpubPackage {
     pub title: String,
     pub author: String,
     pub language: String,
+    pub publisher: String,
+    pub description: String,
+    pub unique_identifier: String,
+    pub cover_href: Option<String>,
     pub page_progression: String,
+    pub rendition_layout: String,
     pub spine: Vec<EpubSpineItem>,
     pub toc: Vec<EpubTocItem>,
+    pub landmarks: Vec<EpubTocItem>,
+    #[serde(skip)]
+    pub font_obfuscation: HashMap<String, FontObfuscation>,
 }
 
 #[derive(Debug, Clone)]
 struct ManifestEntry {
     href: String,
     media_type: String,
-    properties: String,
 }
 
 pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError> {
-    if archive.has_entry("META-INF/encryption.xml") {
-        if let Ok(enc_bytes) = archive.read_entry("META-INF/encryption.xml") {
-            if let Ok(enc_text) = std::str::from_utf8(&enc_bytes) {
-                if enc_text.contains("EncryptedData") {
-                    return Err(AppError::unsupported_format());
-                }
-            }
-        }
-    }
+    let font_obfuscation = parse_encryption_xml(archive)?;
 
     let container_bytes = archive
         .read_entry("META-INF/container.xml")
         .map_err(|_| AppError::corrupted_document("missing META-INF/container.xml"))?;
-    let container_xml = std::str::from_utf8(&container_bytes)
-        .map_err(|_| AppError::corrupted_document("container.xml is not valid UTF-8"))?;
-    let container_doc = Document::parse(container_xml)
+    let container_xml = decode_text_bytes(&container_bytes);
+    let container_doc = Document::parse(&container_xml)
         .map_err(|e| AppError::corrupted_document(format!("parse container.xml: {e}")))?;
 
     let opf_raw_path = container_doc
@@ -68,14 +79,24 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     let opf_bytes = archive
         .read_entry(&opf_path)
         .map_err(|_| AppError::corrupted_document("missing OPF package document"))?;
-    let opf_xml = std::str::from_utf8(&opf_bytes)
-        .map_err(|_| AppError::corrupted_document("OPF is not valid UTF-8"))?;
-    let opf_doc = Document::parse(opf_xml)
+    let opf_xml = decode_text_bytes(&opf_bytes);
+    let opf_doc = Document::parse(&opf_xml)
         .map_err(|e| AppError::corrupted_document(format!("parse OPF: {e}")))?;
 
+    let unique_id_attr = opf_doc
+        .root_element()
+        .attribute("unique-identifier")
+        .unwrap_or("");
+
     let mut title = String::new();
-    let mut author = String::new();
+    let mut creators: Vec<String> = Vec::new();
     let mut language = String::new();
+    let mut publisher = String::new();
+    let mut description = String::new();
+    let mut unique_identifier = String::new();
+    let mut first_identifier = String::new();
+    let mut meta_cover_id: Option<String> = None;
+    let mut rendition_layout = "reflowable".to_string();
 
     if let Some(meta_node) = opf_doc
         .descendants()
@@ -87,21 +108,63 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                 if let Some(txt) = child.text() {
                     title = txt.trim().to_string();
                 }
-            } else if local == "creator" && author.is_empty() {
+            } else if local == "creator" {
                 if let Some(txt) = child.text() {
-                    author = txt.trim().to_string();
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() && !creators.iter().any(|c| c == trimmed) {
+                        creators.push(trimmed.to_string());
+                    }
                 }
             } else if local == "language" && language.is_empty() {
                 if let Some(txt) = child.text() {
                     language = txt.trim().to_string();
                 }
+            } else if local == "publisher" && publisher.is_empty() {
+                if let Some(txt) = child.text() {
+                    publisher = txt.trim().to_string();
+                }
+            } else if local == "description" && description.is_empty() {
+                if let Some(txt) = child.text() {
+                    description = txt.trim().to_string();
+                }
+            } else if local == "identifier" {
+                if let Some(txt) = child.text() {
+                    let trimmed = txt.trim();
+                    if first_identifier.is_empty() {
+                        first_identifier = trimmed.to_string();
+                    }
+                    if !unique_id_attr.is_empty() && child.attribute("id") == Some(unique_id_attr) {
+                        unique_identifier = trimmed.to_string();
+                    }
+                }
+            } else if local == "meta" {
+                if child.attribute("name") == Some("cover") {
+                    if let Some(content) = child.attribute("content") {
+                        let trimmed = content.trim();
+                        if !trimmed.is_empty() {
+                            meta_cover_id = Some(trimmed.to_string());
+                        }
+                    }
+                } else if child.attribute("property") == Some("rendition:layout") {
+                    if let Some(txt) = child.text() {
+                        if txt.trim().eq_ignore_ascii_case("pre-paginated") {
+                            rendition_layout = "pre-paginated".to_string();
+                        }
+                    }
+                }
             }
         }
     }
 
+    if unique_identifier.is_empty() {
+        unique_identifier = first_identifier;
+    }
+    let author = creators.join(", ");
+
     let mut manifest: HashMap<String, ManifestEntry> = HashMap::new();
     let mut nav_href: Option<String> = None;
     let mut ncx_id_fallback: Option<String> = None;
+    let mut cover_href: Option<String> = None;
 
     for item in opf_doc
         .descendants()
@@ -121,6 +184,9 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         if nav_href.is_none() && properties.split_whitespace().any(|p| p == "nav") {
             nav_href = Some(resolved_href.clone());
         }
+        if cover_href.is_none() && properties.split_whitespace().any(|p| p == "cover-image") {
+            cover_href = Some(resolved_href.clone());
+        }
         if ncx_id_fallback.is_none() && media_type == "application/x-dtbncx+xml" {
             ncx_id_fallback = Some(id.to_string());
         }
@@ -129,9 +195,18 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
             ManifestEntry {
                 href: resolved_href,
                 media_type,
-                properties,
             },
         );
+    }
+
+    if cover_href.is_none() {
+        if let Some(ref cid) = meta_cover_id {
+            if let Some(entry) = manifest.get(cid) {
+                if entry.media_type.starts_with("image/") {
+                    cover_href = Some(entry.href.clone());
+                }
+            }
+        }
     }
 
     let spine_node = opf_doc
@@ -157,6 +232,11 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         let Some(entry) = manifest.get(idref) else {
             continue;
         };
+        let linear = !itemref
+            .attribute("linear")
+            .map(|v| v.eq_ignore_ascii_case("no"))
+            .unwrap_or(false);
+        let props = itemref.attribute("properties").unwrap_or("").to_string();
         let index = spine.len();
         path_to_spine
             .entry(entry.href.to_ascii_lowercase())
@@ -166,6 +246,9 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
             id: idref.to_string(),
             href: entry.href.clone(),
             media_type: entry.media_type.clone(),
+            linear,
+            properties: props,
+            byte_len: archive.entry_size(&entry.href),
         });
     }
 
@@ -174,11 +257,12 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     }
 
     let mut toc = Vec::new();
+    let mut landmarks = Vec::new();
     if let Some(ref nav_path) = nav_href {
         if let Ok(bytes) = archive.read_entry(nav_path) {
-            if let Ok(xml) = std::str::from_utf8(&bytes) {
-                toc = parse_epub3_nav(xml, nav_path, &path_to_spine);
-            }
+            let xml = decode_text_bytes(&bytes);
+            toc = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "toc");
+            landmarks = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "landmarks");
         }
     }
 
@@ -190,9 +274,8 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         if let Some(id) = ncx_id {
             if let Some(entry) = manifest.get(&id) {
                 if let Ok(bytes) = archive.read_entry(&entry.href) {
-                    if let Ok(xml) = std::str::from_utf8(&bytes) {
-                        toc = parse_epub2_ncx(xml, &entry.href, &path_to_spine);
-                    }
+                    let xml = decode_text_bytes(&bytes);
+                    toc = parse_epub2_ncx(&xml, &entry.href, &path_to_spine);
                 }
             }
         }
@@ -200,8 +283,17 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
 
     if toc.is_empty() {
         for item in &spine {
+            let fallback_title = item
+                .href
+                .rsplit_once('/')
+                .map(|(_, f)| f)
+                .unwrap_or(&item.href)
+                .rsplit_once('.')
+                .map(|(stem, _)| stem)
+                .unwrap_or(&item.id)
+                .to_string();
             toc.push(EpubTocItem {
-                title: item.id.clone(),
+                title: fallback_title,
                 level: 1,
                 spine_index: item.index,
                 fragment: None,
@@ -210,15 +302,20 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         }
     }
 
-    let _ = manifest.values().map(|m| &m.properties);
-
     Ok(EpubPackage {
         title,
         author,
         language,
+        publisher,
+        description,
+        unique_identifier,
+        cover_href,
         page_progression,
+        rendition_layout,
         spine,
         toc,
+        landmarks,
+        font_obfuscation,
     })
 }
 
@@ -238,27 +335,33 @@ fn split_href_and_fragment(base_file: &str, raw_href: &str) -> Option<(String, O
     Some((resolved, frag))
 }
 
-fn parse_epub3_nav(
+fn parse_epub3_nav_by_type(
     xml: &str,
     nav_path: &str,
     path_to_spine: &HashMap<String, usize>,
+    target_type: &str,
 ) -> Vec<EpubTocItem> {
     let Ok(doc) = Document::parse(xml) else {
         return Vec::new();
     };
-    let toc_nav = doc
+    let matched_nav = doc
         .descendants()
         .find(|n| {
             n.is_element()
                 && n.tag_name().name() == "nav"
-                && n.attributes()
-                    .any(|a| a.name() == "type" && a.value() == "toc")
+                && n.attributes().any(|a| {
+                    a.name() == "type" && a.value().split_whitespace().any(|t| t == target_type)
+                })
         })
         .or_else(|| {
-            doc.descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "nav")
+            if target_type == "toc" {
+                doc.descendants()
+                    .find(|n| n.is_element() && n.tag_name().name() == "nav")
+            } else {
+                None
+            }
         });
-    let Some(nav) = toc_nav else {
+    let Some(nav) = matched_nav else {
         return Vec::new();
     };
 
@@ -283,6 +386,7 @@ fn walk_nav_ol(
         .children()
         .filter(|n| n.is_element() && n.tag_name().name() == "li")
     {
+        let mut pushed_self = false;
         if let Some(a) = li
             .children()
             .find(|n| n.is_element() && n.tag_name().name() == "a")
@@ -290,7 +394,7 @@ fn walk_nav_ol(
             if let Some(href) = a.attribute("href") {
                 if let Some((resolved, fragment)) = split_href_and_fragment(nav_path, href) {
                     if let Some(&spine_index) = path_to_spine.get(&resolved.to_ascii_lowercase()) {
-                        let label = collect_text(a);
+                        let label = collect_label_text(a);
                         if !label.is_empty() {
                             out.push(EpubTocItem {
                                 title: label,
@@ -299,15 +403,47 @@ fn walk_nav_ol(
                                 fragment,
                                 href: resolved,
                             });
+                            pushed_self = true;
                         }
                     }
                 }
             }
         }
-        for sub_ol in li
+
+        let sub_ols: Vec<Node<'_, '_>> = li
             .children()
             .filter(|n| n.is_element() && n.tag_name().name() == "ol")
-        {
+            .collect();
+
+        // EPUB3 allows `<li><span>Part I</span><ol>...</ol></li>` section wrappers without `<a>`.
+        // Link the group header to the first valid child spine target if available.
+        if !pushed_self && !sub_ols.is_empty() {
+            if let Some(span) = li
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "span")
+            {
+                let label = collect_label_text(span);
+                let mut sub_items = Vec::new();
+                for sub_ol in &sub_ols {
+                    walk_nav_ol(*sub_ol, level + 1, nav_path, path_to_spine, &mut sub_items);
+                }
+                if !label.is_empty() {
+                    if let Some(first_child) = sub_items.first() {
+                        out.push(EpubTocItem {
+                            title: label,
+                            level,
+                            spine_index: first_child.spine_index,
+                            fragment: first_child.fragment.clone(),
+                            href: first_child.href.clone(),
+                        });
+                    }
+                }
+                out.extend(sub_items);
+                continue;
+            }
+        }
+
+        for sub_ol in sub_ols {
             walk_nav_ol(sub_ol, level + 1, nav_path, path_to_spine, out);
         }
     }
@@ -346,7 +482,7 @@ fn walk_ncx_children(
         let label = np
             .children()
             .find(|n| n.is_element() && n.tag_name().name() == "navLabel")
-            .map(collect_text)
+            .map(collect_label_text)
             .unwrap_or_default();
         let src = np
             .children()
@@ -372,17 +508,28 @@ fn walk_ncx_children(
     }
 }
 
-fn collect_text(node: Node<'_, '_>) -> String {
-    let mut parts = Vec::new();
-    for desc in node.descendants() {
-        if desc.is_text() {
-            if let Some(t) = desc.text() {
-                let trimmed = t.trim();
-                if !trimmed.is_empty() {
-                    parts.push(trimmed);
-                }
+/// Collects human-readable label text without injecting spaces between inline `<span>` tags
+/// and excluding `<rt>` / `<rp>` ruby annotation text so TOC entries remain clean.
+fn collect_label_text(node: Node<'_, '_>) -> String {
+    fn walk(n: Node<'_, '_>, buf: &mut String) {
+        if n.is_element() {
+            let tag = n.tag_name().name();
+            if tag == "rt" || tag == "rp" {
+                return;
             }
         }
+        if n.is_text() {
+            if let Some(t) = n.text() {
+                buf.push_str(t);
+            }
+            return;
+        }
+        for child in n.children() {
+            walk(child, buf);
+        }
     }
-    parts.join(" ")
+
+    let mut raw = String::new();
+    walk(node, &mut raw);
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }

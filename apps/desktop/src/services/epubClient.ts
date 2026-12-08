@@ -2,6 +2,7 @@ import type {
   EpubBookInfo,
   EpubChapterContent,
   EpubResolvedLocation,
+  EpubSearchResponse,
 } from '../types/epub';
 import { docClient } from './docClient';
 
@@ -18,5 +19,20 @@ export const epubClient = {
 
   async epubResolveCfi(docId: number, cfi: string): Promise<EpubResolvedLocation> {
     return docClient.docInvoke<EpubResolvedLocation>(docId, 'epub.resolve_cfi', { cfi });
+  },
+
+  async epubSearch(
+    docId: number,
+    query: string,
+    caseSensitive = false,
+    maxHits = 200,
+    requestId = 0,
+  ): Promise<EpubSearchResponse> {
+    return docClient.docInvoke<EpubSearchResponse>(
+      docId,
+      'epub.search',
+      { query, case_sensitive: caseSensitive, max_hits: maxHits },
+      requestId,
+    );
   },
 };

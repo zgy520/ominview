@@ -274,6 +274,125 @@ def _build_vertical_ruby_cjk(path: Path) -> None:
     )
 
 
+def _idpf_obfuscate_font(uid: str, raw: bytes) -> bytes:
+    stripped = "".join(uid.split()).encode("utf-8")
+    key = hashlib.sha1(stripped).digest()
+    out = bytearray(raw)
+    for i in range(min(1040, len(out))):
+        out[i] ^= key[i % len(key)]
+    return bytes(out)
+
+
+def _build_oreilly_style_rich(path: Path) -> None:
+    uid = "urn:uuid:9781098117603-omniview-rich"
+    opf = f"""<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">{uid}</dc:identifier>
+    <dc:title>Systems Design with Rich CSS &amp; SVG</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>
+    <dc:creator>Grace Hopper</dc:creator>
+    <dc:publisher>O'Reilly Technical QA</dc:publisher>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover-img" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="style-main" href="styles/book.css" media-type="text/css"/>
+    <item id="font-serif" href="fonts/book.woff2" media-type="font/woff2"/>
+    <item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine page-progression-direction="ltr">
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+""".encode("utf-8")
+
+    encryption_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"
+            xmlns:enc="http://www.w3.org/2001/04/xmlenc#">
+  <enc:EncryptedData>
+    <enc:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+    <enc:CipherData>
+      <enc:CipherReference URI="OEBPS/fonts/book.woff2"/>
+    </enc:CipherData>
+  </enc:EncryptedData>
+</encryption>
+""".encode("utf-8")
+
+    nav = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc landmarks">
+    <ol>
+      <li><span>Part I · Foundations</span>
+        <ol>
+          <li><a href="text/ch1.xhtml"><span>Ch</span>apter 1: Rich Formatting</a></li>
+        </ol>
+      </li>
+    </ol>
+  </nav>
+</body>
+</html>
+""".encode("utf-8")
+
+    book_css = """
+@import url("https://tracker.example/external.css");
+@font-face {
+  font-family: "QAEditorial";
+  src: url("../fonts/book.woff2") format("woff2");
+}
+body {
+  background-color: #ffffff;
+  color: #000000;
+  font-family: "QAEditorial", Georgia, serif;
+}
+.callout {
+  border-left: 4px solid #2563eb;
+  background-color: #eff6ff;
+  padding: 0.75rem 1rem;
+}
+pre.programlisting {
+  font-family: monospace;
+  background-color: #f8fafc;
+}
+""".encode("utf-8")
+
+    ch1 = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <link rel="stylesheet" type="text/css" href="../styles/book.css"/>
+</head>
+<body>
+  <h1 class="chapter-title">Chapter 1: Rich Formatting</h1>
+  <div class="callout"><p>O'Reilly-style callout box preserved cleanly.</p></div>
+  <pre class="programlisting">fn zero_copy_slice() -&gt; bool { true }</pre>
+  <svg viewBox="0 0 120 60" width="120" height="60">
+    <rect x="4" y="4" width="112" height="52" fill="#e2e8f0" stroke="#334155"/>
+    <text x="16" y="34">VFS Core</text>
+  </svg>
+</body>
+</html>
+""".encode("utf-8")
+
+    plain_woff2_stub = b"wOF2" + b"\x00\x01\x00\x00" + b"OMNIVIEW-QA-FONT-PAYLOAD" * 8
+    obf_font = _idpf_obfuscate_font(uid, plain_woff2_stub)
+
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("META-INF/encryption.xml", encryption_xml),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/nav.xhtml", nav),
+            ("OEBPS/images/cover.png", _sample_cover_png()),
+            ("OEBPS/styles/book.css", book_css),
+            ("OEBPS/fonts/book.woff2", obf_font),
+            ("OEBPS/text/ch1.xhtml", ch1),
+        ],
+    )
+
+
 def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     _ = (profile, seed)
     epub_dir = out_dir / "epubs"
@@ -284,6 +403,7 @@ def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
         ("standard_multichapter.epub", _build_standard_multichapter),
         ("malicious_xss.epub", _build_malicious_xss),
         ("vertical_ruby_cjk.epub", _build_vertical_ruby_cjk),
+        ("oreilly_style_rich.epub", _build_oreilly_style_rich),
     ]
     for name, fn in builders:
         target = epub_dir / name

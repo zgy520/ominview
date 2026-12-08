@@ -798,12 +798,49 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
     let std_doc = engine.doc_open(std_uri.as_str()).expect("open std epub");
     assert_eq!(std_doc.viewer_kind, "epub");
     assert!(std_doc.capabilities.outline);
+    assert!(std_doc.capabilities.search);
+    assert!(std_doc.capabilities.text_extract);
     let book = engine
         .epub_get_book_info(std_doc.doc_id)
         .expect("book info");
     assert_eq!(book.title, "OmniView Engineering Handbook");
     assert_eq!(book.spine_count, 4);
+    assert!(book.total_spine_bytes > 0);
+    assert!(book.spine.iter().all(|s| s.byte_len > 0));
     assert!(book.toc.len() >= 4);
+
+    // Full-book search via epub.search
+    let search_val = engine
+        .doc_invoke(
+            std_doc.doc_id,
+            "epub.search",
+            serde_json::json!({ "query": "Pagination", "case_sensitive": false }),
+            0,
+        )
+        .expect("epub search");
+    let search_res: omniview_viewer_epub::EpubSearchResponse =
+        serde_json::from_value(search_val).expect("decode search response");
+    assert!(!search_res.hits.is_empty());
+    assert_eq!(search_res.hits[0].spine_index, 1);
+
+    // Bookmark persistence + preview hydration
+    let bm = engine
+        .doc_upsert_bookmark(
+            std_doc.doc_id,
+            None,
+            "Ch3 Checkpoint".to_string(),
+            AnchorCoordinate::EpubCfi {
+                spine_index: 2,
+                cfi: "epubcfi(/6/6!/4/1)".to_string(),
+            },
+        )
+        .expect("upsert epub bookmark");
+    assert!(!bm.stale);
+    assert!(bm
+        .preview
+        .as_deref()
+        .unwrap_or("")
+        .contains("Paragraph A for CFI checkpoint testing"));
 
     let ch1 = engine
         .epub_read_chapter(std_doc.doc_id, 0)
@@ -877,7 +914,42 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
     let recent = engine.doc_list_recent(20).expect("recent");
     assert!(!recent.iter().any(|r| r.display_name == "corrupted.epub"));
 
-    // 5. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
+    // 5. Rich technical EPUB (IDPF font obfuscation, publisher CSS scoping, inline SVG, cover, multi-token nav)
+    let rich_path = epub_dir.join("oreilly_style_rich.epub");
+    if rich_path.exists() {
+        let rich_uri = uri_from_local_path(&rich_path).expect("rich uri");
+        let rich_doc = engine.doc_open(rich_uri.as_str()).expect("open rich epub");
+        let rich_info = engine
+            .epub_get_book_info(rich_doc.doc_id)
+            .expect("rich info");
+        assert_eq!(rich_info.author, "Ada Lovelace, Grace Hopper");
+        assert_eq!(rich_info.publisher, "O'Reilly Technical QA");
+        assert_eq!(rich_info.cover_href.as_deref(), Some("OEBPS/images/cover.png"));
+        assert!(rich_info.toc.iter().any(|t| t.title == "Part I · Foundations"));
+        assert!(rich_info
+            .toc
+            .iter()
+            .any(|t| t.title == "Chapter 1: Rich Formatting"));
+
+        let rich_ch = engine
+            .epub_read_chapter(rich_doc.doc_id, 0)
+            .expect("read rich ch1");
+        assert!(rich_ch.css.contains("@layer ov-epub-pub"));
+        assert!(rich_ch.css.contains(".ov-epub-publisher .callout"));
+        assert!(rich_ch.css.contains("omniview-epub://res/OEBPS/fonts/book.woff2"));
+        assert!(!rich_ch.css.contains("tracker.example"));
+        assert!(rich_ch.html.contains("class=\"callout\""));
+        assert!(rich_ch.html.contains("<svg"));
+
+        let (font_bytes, font_mime) = engine
+            .epub_read_resource(rich_doc.doc_id, "OEBPS/fonts/book.woff2")
+            .expect("deobfuscated font");
+        assert_eq!(font_mime, "font/woff2");
+        assert!(font_bytes.starts_with(b"wOF2"));
+        engine.doc_close(rich_doc.doc_id).expect("close rich");
+    }
+
+    // 6. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
     drop(engine);
     let engine2 = new_engine(host, sink).expect("reinit");
     let reopened = engine2.doc_open(std_uri.as_str()).expect("reopen std");

@@ -1,22 +1,40 @@
-use crate::archive::{mime_for_path, normalize_archive_path, EpubArchive};
+use crate::archive::{decode_text_bytes, mime_for_path, normalize_archive_path, EpubArchive};
+use crate::cfi::parse_epub_cfi_full;
+use crate::font::deobfuscate_font;
 use crate::opf::{parse_epub_package, EpubPackage, EpubSpineItem, EpubTocItem};
-use crate::sanitize::{parse_epub_cfi, sanitize_chapter_html};
+use crate::sanitize::{process_chapter_xhtml, sanitize_chapter_html};
+use crate::search::{
+    build_context_snippet, extract_block_texts, extract_chapter_plain_text, search_epub_book,
+    EpubSearchResponse,
+};
 use omniview_core::{
-    AppError, AssetPayload, AssetProvider, DocumentCapabilities, DocumentMetadata, DocumentSession,
-    InvokeContext, OutlineNode, ResourceHandle, TextChunk,
+    AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
+    DocumentCapabilities, DocumentMetadata, DocumentSession, InvokeContext, OutlineNode,
+    ResourceHandle, TextChunk,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+const CHAPTER_CACHE_MAX_ITEMS: usize = 6;
+const CHAPTER_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpubBookInfo {
     pub title: String,
     pub author: String,
     pub language: String,
+    pub publisher: String,
+    pub description: String,
+    pub unique_identifier: String,
+    pub cover_href: Option<String>,
     pub page_progression: String,
+    pub rendition_layout: String,
+    pub total_spine_bytes: u64,
     pub spine_count: usize,
     pub spine: Vec<EpubSpineItem>,
     pub toc: Vec<EpubTocItem>,
+    pub landmarks: Vec<EpubTocItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,6 +43,8 @@ pub struct EpubChapterContent {
     pub title: String,
     pub href: String,
     pub html: String,
+    pub css: String,
+    pub is_fixed_layout: bool,
     pub prev_index: Option<usize>,
     pub next_index: Option<usize>,
 }
@@ -33,51 +53,132 @@ pub struct EpubChapterContent {
 pub struct EpubResolvedLocation {
     pub spine_index: usize,
     pub block_index: usize,
+    #[serde(default)]
+    pub char_offset: Option<usize>,
+}
+
+struct ChapterLruCache {
+    total_bytes: usize,
+    order: VecDeque<usize>,
+    map: HashMap<usize, EpubChapterContent>,
+}
+
+impl ChapterLruCache {
+    fn new() -> Self {
+        Self {
+            total_bytes: 0,
+            order: VecDeque::new(),
+            map: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, spine_index: usize) -> Option<EpubChapterContent> {
+        let hit = self.map.get(&spine_index).cloned()?;
+        self.order.retain(|&idx| idx != spine_index);
+        self.order.push_back(spine_index);
+        Some(hit)
+    }
+
+    fn insert(&mut self, spine_index: usize, content: EpubChapterContent) {
+        let size = content.html.len() + content.css.len();
+        if size > CHAPTER_CACHE_MAX_BYTES / 2 {
+            return;
+        }
+        if let Some(prev) = self.map.remove(&spine_index) {
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub(prev.html.len() + prev.css.len());
+            self.order.retain(|&idx| idx != spine_index);
+        }
+        while self.order.len() >= CHAPTER_CACHE_MAX_ITEMS
+            || self.total_bytes + size > CHAPTER_CACHE_MAX_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.map.remove(&oldest) {
+                self.total_bytes = self
+                    .total_bytes
+                    .saturating_sub(removed.html.len() + removed.css.len());
+            }
+        }
+        self.total_bytes += size;
+        self.order.push_back(spine_index);
+        self.map.insert(spine_index, content);
+    }
 }
 
 pub struct EpubViewerSession {
     archive: EpubArchive,
     package: EpubPackage,
+    chapter_cache: Mutex<ChapterLruCache>,
 }
 
 impl EpubViewerSession {
     pub fn open(handle: Arc<dyn ResourceHandle>) -> Result<Self, AppError> {
         let archive = EpubArchive::open(handle)?;
         let package = parse_epub_package(&archive)?;
-        Ok(Self { archive, package })
+        Ok(Self {
+            archive,
+            package,
+            chapter_cache: Mutex::new(ChapterLruCache::new()),
+        })
     }
 
     pub fn book_info(&self) -> EpubBookInfo {
+        let total_spine_bytes = self.package.spine.iter().map(|s| s.byte_len).sum();
         EpubBookInfo {
             title: self.package.title.clone(),
             author: self.package.author.clone(),
             language: self.package.language.clone(),
+            publisher: self.package.publisher.clone(),
+            description: self.package.description.clone(),
+            unique_identifier: self.package.unique_identifier.clone(),
+            cover_href: self.package.cover_href.clone(),
             page_progression: self.package.page_progression.clone(),
+            rendition_layout: self.package.rendition_layout.clone(),
+            total_spine_bytes,
             spine_count: self.package.spine.len(),
             spine: self.package.spine.clone(),
             toc: self.package.toc.clone(),
+            landmarks: self.package.landmarks.clone(),
         }
     }
 
+    fn chapter_title_for(&self, spine_index: usize, fallback_id: &str) -> String {
+        self.package
+            .toc
+            .iter()
+            .find(|t| t.spine_index == spine_index)
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| fallback_id.to_string())
+    }
+
     pub fn read_chapter(&self, spine_index: usize) -> Result<EpubChapterContent, AppError> {
+        {
+            let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(spine_index) {
+                return Ok(hit);
+            }
+        }
+
         let item = self
             .package
             .spine
             .get(spine_index)
             .ok_or_else(|| AppError::invalid_uri(&format!("spine_index={spine_index}")))?;
 
-        let raw_bytes = self.archive.read_entry(&item.href)?;
-        let raw_text = String::from_utf8_lossy(&raw_bytes);
-        let html = sanitize_chapter_html(&raw_text, &item.href);
+        let raw_bytes = self.archive.read_entry_arc(&item.href)?;
+        let raw_text = decode_text_bytes(&raw_bytes);
+        let processed = process_chapter_xhtml(&raw_text, &item.href, &self.archive);
 
-        let title = self
-            .package
-            .toc
-            .iter()
-            .find(|t| t.spine_index == spine_index)
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| item.id.clone());
+        let is_fixed_layout = self.package.rendition_layout == "pre-paginated"
+            || item
+                .properties
+                .split_whitespace()
+                .any(|p| p == "rendition:layout-pre-paginated");
 
+        let title = self.chapter_title_for(spine_index, &item.id);
         let prev_index = spine_index.checked_sub(1);
         let next_index = if spine_index + 1 < self.package.spine.len() {
             Some(spine_index + 1)
@@ -85,35 +186,66 @@ impl EpubViewerSession {
             None
         };
 
-        Ok(EpubChapterContent {
+        let content = EpubChapterContent {
             spine_index,
             title,
             href: item.href.clone(),
-            html,
+            html: processed.html,
+            css: processed.css,
+            is_fixed_layout,
             prev_index,
             next_index,
-        })
+        };
+        let mut cache = self.chapter_cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.insert(spine_index, content.clone());
+        Ok(content)
     }
 
     pub fn resolve_cfi(&self, cfi: &str) -> Result<EpubResolvedLocation, AppError> {
-        if let Some((spine_idx, block_idx)) = parse_epub_cfi(cfi) {
+        if let Some((spine_idx, block_idx, char_offset)) = parse_epub_cfi_full(cfi) {
             if spine_idx < self.package.spine.len() {
                 return Ok(EpubResolvedLocation {
                     spine_index: spine_idx,
                     block_index: block_idx,
+                    char_offset,
                 });
             }
         }
         Ok(EpubResolvedLocation {
             spine_index: 0,
             block_index: 0,
+            char_offset: None,
         })
+    }
+
+    pub fn search(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        max_hits: Option<usize>,
+        cancel: &CancelToken,
+    ) -> EpubSearchResponse {
+        search_epub_book(
+            &self.archive,
+            &self.package,
+            query,
+            case_sensitive,
+            max_hits,
+            cancel,
+        )
     }
 
     pub fn read_resource(&self, internal_path: &str) -> Result<(Vec<u8>, &'static str), AppError> {
         let normalized = normalize_archive_path(internal_path)
             .ok_or_else(|| AppError::invalid_uri(&format!("epub resource: {internal_path}")))?;
-        let bytes = self.archive.read_entry(&normalized)?;
+        let mut bytes = self.archive.read_entry(&normalized)?;
+        if let Some(&obf_kind) = self
+            .package
+            .font_obfuscation
+            .get(&normalized.to_ascii_lowercase())
+        {
+            bytes = deobfuscate_font(obf_kind, &self.package.unique_identifier, bytes);
+        }
         let mime = mime_for_path(&normalized);
         Ok((bytes, mime))
     }
@@ -142,6 +274,15 @@ struct ResolveCfiArgs {
     cfi: String,
 }
 
+#[derive(Deserialize)]
+struct SearchArgs {
+    query: String,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    max_hits: Option<usize>,
+}
+
 impl DocumentSession for EpubViewerSession {
     fn viewer_kind(&self) -> &'static str {
         "epub"
@@ -150,9 +291,9 @@ impl DocumentSession for EpubViewerSession {
     fn capabilities(&self) -> DocumentCapabilities {
         DocumentCapabilities {
             read: true,
-            search: false,
+            search: true,
             outline: true,
-            text_extract: false,
+            text_extract: true,
             edit: false,
             export: false,
         }
@@ -180,16 +321,97 @@ impl DocumentSession for EpubViewerSession {
 
     fn extract_text_stream(
         &self,
-        _sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
+        sink: &mut dyn FnMut(TextChunk) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
+        let mut byte_offset = 0u64;
+        for item in &self.package.spine {
+            let Ok(raw_bytes) = self.archive.read_entry_arc(&item.href) else {
+                continue;
+            };
+            let raw_text = decode_text_bytes(&raw_bytes);
+            let sanitized = sanitize_chapter_html(&raw_text, &item.href);
+            let plain = extract_chapter_plain_text(&sanitized);
+            if plain.is_empty() {
+                continue;
+            }
+            let chunk_text = format!("{plain}\n");
+            let len = chunk_text.len() as u64;
+            sink(TextChunk {
+                text: chunk_text,
+                byte_offset,
+            })?;
+            byte_offset += len;
+        }
         Ok(())
+    }
+
+    fn hydrate_bookmark_previews(
+        &self,
+        anchors: &[AnchorCoordinate],
+    ) -> Result<Vec<BookmarkPreview>, AppError> {
+        let mut out = Vec::with_capacity(anchors.len());
+        for anchor in anchors {
+            let AnchorCoordinate::EpubCfi { spine_index, cfi } = anchor else {
+                out.push(BookmarkPreview::default());
+                continue;
+            };
+            let (target_spine, target_block, char_offset) =
+                parse_epub_cfi_full(cfi).unwrap_or((*spine_index as usize, 0, None));
+            let Some(item) = self.package.spine.get(target_spine) else {
+                out.push(BookmarkPreview {
+                    preview: None,
+                    stale: true,
+                });
+                continue;
+            };
+            let Ok(raw_bytes) = self.archive.read_entry_arc(&item.href) else {
+                out.push(BookmarkPreview {
+                    preview: None,
+                    stale: true,
+                });
+                continue;
+            };
+            let raw_text = decode_text_bytes(&raw_bytes);
+            let sanitized = sanitize_chapter_html(&raw_text, &item.href);
+            let blocks = extract_block_texts(&sanitized);
+            let ch_title = self.chapter_title_for(target_spine, &item.id);
+            let matched_block = blocks
+                .iter()
+                .find(|(idx, _)| *idx == target_block)
+                .or_else(|| blocks.first());
+
+            let snippet = match matched_block {
+                Some((_, text)) => {
+                    let start_byte = char_offset
+                        .and_then(|c| text.char_indices().nth(c).map(|(b, _)| b))
+                        .unwrap_or(0);
+                    let end_byte = text[start_byte..]
+                        .char_indices()
+                        .nth(100)
+                        .map(|(b, _)| start_byte + b)
+                        .unwrap_or(text.len());
+                    build_context_snippet(text, start_byte, end_byte, 20)
+                }
+                None => String::new(),
+            };
+            let preview = if snippet.is_empty() {
+                ch_title
+            } else {
+                format!("{ch_title} — {snippet}")
+            };
+            out.push(BookmarkPreview {
+                preview: Some(preview),
+                stale: false,
+            });
+        }
+        Ok(out)
     }
 
     fn invoke(
         self: Arc<Self>,
         action: &str,
         payload: serde_json::Value,
-        _ctx: &InvokeContext<'_>,
+        ctx: &InvokeContext<'_>,
     ) -> Result<serde_json::Value, AppError> {
         let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
             val.map_err(|e| AppError::internal(format!("serialize epub response: {e}")))
@@ -205,6 +427,16 @@ impl DocumentSession for EpubViewerSession {
                 let args: ResolveCfiArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.resolve_cfi: {e}")))?;
                 to_json(serde_json::to_value(self.resolve_cfi(&args.cfi)?))
+            }
+            "epub.search" => {
+                let args: SearchArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid epub.search: {e}")))?;
+                to_json(serde_json::to_value(self.search(
+                    &args.query,
+                    args.case_sensitive,
+                    args.max_hits,
+                    &ctx.cancel,
+                )))
             }
             _ => Err(AppError::unsupported_action("epub", action)),
         }

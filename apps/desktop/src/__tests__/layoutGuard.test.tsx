@@ -562,13 +562,21 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       spine_index: 0,
       title: `${LONG_KEY}${LONG_ID}`,
       href: 'OEBPS/ch1.xhtml',
-      html: `<h1 data-ov-block="0">Body</h1><p data-ov-block="1">${LONG_VALUE}</p>`,
+      html: `<h1 data-ov-block="0">Body</h1><p data-ov-block="1">${LONG_VALUE}</p><pre data-ov-block="2">${LONG_KEY}${LONG_VALUE}</pre>`,
       prev_index: null,
       next_index: null,
     });
     const epubTab: DocOpenResponse = { ...textTab(520, `${LONG_KEY}.epub`, 'epub'), viewer_kind: 'epub' };
     const epub = await renderWithI18n(<EpubViewer tab={epubTab} />);
     expect(await screen.findByText('Body')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
+    expect(await screen.findByTestId('epub-toc-sidebar')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('epub-sidebar-tab-bookmarks'));
+    expect(await screen.findByTestId('epub-bookmarks-panel')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('epub-properties-btn'));
+    expect(await screen.findByTestId('epub-properties-modal')).toBeInTheDocument();
     assertNoLayoutViolations();
     epub.unmount();
 
