@@ -171,8 +171,6 @@ python tests/scripts/check_architecture.py
 
 - [x] **Phase 0 & Phase 1 (MVP · Current)**：极速只读多格式查看器（PDF / EPUB / Office / 图片 / 文本日志）、多标签与护眼主题、系统级全局截图与标注、系统级视图适应、7 语种 i18n。
 - [ ] **Phase 2**：精选轻量编辑（Markdown/文本实时编辑、PDF 批注/签名/合并拆分、图片裁剪与编辑写回）。
-- [ ] **Phase 3**：跨格式标签与统一锚点笔记、本地格式转换、SQLite FTS5 秒级全文检索、局域网直连与 BYOS（WebDAV/S3）同步。
-- [ ] **Phase 4**：本地/混合 AI 知识库（`sqlite-vec` + `FTS5` 混合检索、RAG 原文溯源高亮）与多端协同。
 
 ---
 
