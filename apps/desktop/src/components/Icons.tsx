@@ -1,6 +1,66 @@
+import { useId } from 'react';
+
 interface IconProps {
   size?: number;
   className?: string;
+}
+
+export function IconBrand({ size = 16, className = '' }: IconProps) {
+  const uid = useId();
+  const bgId = `${uid}-bg`;
+  const cyanId = `${uid}-cyan`;
+  const indigoId = `${uid}-indigo`;
+  const eyeId = `${uid}-eye`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 1024 1024"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={bgId} x1="96" y1="64" x2="928" y2="960" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1E293B" />
+          <stop offset="55%" stopColor="#0F172A" />
+          <stop offset="100%" stopColor="#090E1A" />
+        </linearGradient>
+        <linearGradient id={cyanId} x1="200" y1="160" x2="640" y2="760" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#0284C7" />
+        </linearGradient>
+        <linearGradient id={indigoId} x1="400" y1="180" x2="840" y2="780" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#818CF8" />
+          <stop offset="100%" stopColor="#4F46E5" />
+        </linearGradient>
+        <linearGradient id={eyeId} x1="340" y1="460" x2="684" y2="630" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0EA5E9" />
+          <stop offset="50%" stopColor="#2563EB" />
+          <stop offset="100%" stopColor="#4F46E5" />
+        </linearGradient>
+      </defs>
+      <rect x="48" y="48" width="928" height="928" rx="216" fill={`url(#${bgId})`} />
+      <g transform="rotate(-11 512 560)">
+        <rect x="248" y="216" width="444" height="580" rx="68" fill={`url(#${cyanId})`} fillOpacity="0.92" />
+      </g>
+      <g transform="rotate(10 512 560)">
+        <rect x="332" y="216" width="444" height="580" rx="68" fill={`url(#${indigoId})`} fillOpacity="0.92" />
+      </g>
+      <path
+        d="M332 192H592L748 348V764C748 803.765 715.765 836 676 836H348C308.235 836 276 803.765 276 764V248C276 217.072 301.072 192 332 192Z"
+        fill="#F8FAFC"
+      />
+      <path d="M592 192V304C592 328.301 611.699 348 636 348H748L592 192Z" fill="#CBD5E1" />
+      <path
+        d="M352 544C398 462 454 422 512 422C570 422 626 462 672 544C626 626 570 666 512 666C454 666 398 626 352 544Z"
+        fill={`url(#${eyeId})`}
+      />
+      <circle cx="512" cy="544" r="64" fill="#FFFFFF" />
+      <circle cx="512" cy="544" r="32" fill="#0F172A" />
+      <circle cx="525" cy="530" r="11" fill="#FFFFFF" />
+    </svg>
+  );
 }
 
 export function IconHome({ size = 15, className = '' }: IconProps) {

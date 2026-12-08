@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="ovIconBg" x1="96" y1="64" x2="928" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="55%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090E1A"/>
+    </linearGradient>
+    <radialGradient id="ovIconGlow" cx="50%" cy="35%" r="60%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ovIconRim" x1="512" y1="48" x2="512" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="ovLayerCyan" x1="200" y1="160" x2="640" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="ovLayerIndigo" x1="400" y1="180" x2="840" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="ovFrontPage" x1="280" y1="180" x2="744" y2="850" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <linearGradient id="ovEyeGrad" x1="340" y1="460" x2="684" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="50%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <filter id="ovCardShadow" x="210" y="160" width="604" height="720" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#020617" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <rect x="48" y="48" width="928" height="928" rx="216" fill="url(#ovIconBg)"/>
+  <rect x="48" y="48" width="928" height="928" rx="216" fill="url(#ovIconGlow)"/>
+  <rect x="52" y="52" width="920" height="920" rx="212" stroke="url(#ovIconRim)" stroke-width="8"/>
+
+  <g transform="rotate(-11 512 560)">
+    <rect x="248" y="216" width="444" height="580" rx="68" fill="url(#ovLayerCyan)" fill-opacity="0.92"/>
+  </g>
+
+  <g transform="rotate(10 512 560)">
+    <rect x="332" y="216" width="444" height="580" rx="68" fill="url(#ovLayerIndigo)" fill-opacity="0.92"/>
+  </g>
+
+  <g filter="url(#ovCardShadow)">
+    <path d="M332 192H592L748 348V764C748 803.765 715.765 836 676 836H348C308.235 836 276 803.765 276 764V248C276 217.072 301.072 192 332 192Z"
+          fill="url(#ovFrontPage)"/>
+    <path d="M592 192V304C592 328.301 611.699 348 636 348H748L592 192Z" fill="#CBD5E1"/>
+  </g>
+
+  <path d="M352 544C398 462 454 422 512 422C570 422 626 462 672 544C626 626 570 666 512 666C454 666 398 626 352 544Z"
+        fill="url(#ovEyeGrad)"/>
+  <circle cx="512" cy="544" r="64" fill="#FFFFFF"/>
+  <circle cx="512" cy="544" r="32" fill="#0F172A"/>
+  <circle cx="525" cy="530" r="11" fill="#FFFFFF"/>
+</svg>

@@ -13,6 +13,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { EntitlementModal } from './components/EntitlementModal';
 import {
   FileTypeBadgeIcon,
+  IconBrand,
   IconClose,
   IconFolderOpen,
   IconHome,
@@ -789,8 +790,9 @@ export function App() {
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="shrink-0 text-xs font-semibold tracking-tight text-[var(--ov-fg)]">
-              {t('app.name')}
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold tracking-tight text-[var(--ov-fg)]">
+              <IconBrand size={16} className="shrink-0" />
+              <span>{t('app.name')}</span>
             </span>
 
             {activeTab && activeLocation && (
@@ -1271,9 +1273,12 @@ export function App() {
             <section className="mx-auto my-auto flex w-full max-w-lg flex-col gap-9">
               {/* Ultra-Calm Monochrome Launchpad Header */}
               <div className="flex flex-col gap-4">
-                <h1 className="text-2xl font-light tracking-tight text-[var(--ov-fg)]">
-                  {t('app.name')}
-                </h1>
+                <div className="flex items-center gap-2.5">
+                  <IconBrand size={26} className="shrink-0" />
+                  <h1 className="text-2xl font-light tracking-tight text-[var(--ov-fg)]">
+                    {t('app.name')}
+                  </h1>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
