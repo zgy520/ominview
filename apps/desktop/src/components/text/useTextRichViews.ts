@@ -8,7 +8,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
-import { engineClient } from '../../services/engineClient';
+import { engineClient, nextEngineRequestId } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import type {
   MarkdownWidthMode,
@@ -19,6 +19,11 @@ import type {
 import { detectConfigFormat } from './utils/configParser';
 import { FullTextStaleError, loadFullDocumentText } from './utils/fullTextLoader';
 import { isIgnoreFile as detectIgnoreFile } from './utils/ignoreRules';
+import {
+  readerTargetForLine,
+  type MarkdownReaderAnchor,
+  type MarkdownReaderTarget,
+} from './utils/markdownPosition';
 import { isXmlDocument } from './utils/xmlParser';
 
 export const MAX_JSON_TREE_BYTES = 4 * 1024 * 1024;
@@ -45,13 +50,23 @@ export interface UseTextRichViewsParams {
   maxCols: number;
   initialMdTocOpen?: boolean;
   initialMdWidthMode?: MarkdownWidthMode;
+  initialMdReaderAnchor?: MarkdownReaderAnchor;
   viewMode: TextViewMode;
   setViewMode: Dispatch<SetStateAction<TextViewMode>>;
   info: TextDocumentInfo | null;
   lines: TextLineSlice[];
   startLine: number;
+  setStartLine: Dispatch<SetStateAction<number>>;
+  /** Clamps a source line to the source view's scroll range (its last page starts earlier). */
+  clampSourceLine: (line: number) => number;
   activeDocIdRef: MutableRefObject<number>;
   needsScrollSyncRef: MutableRefObject<boolean>;
+}
+
+/** A request for the Markdown reader to scroll to `target`; a new `key` re-applies it. */
+export interface MarkdownRestoreRequest {
+  target: MarkdownReaderTarget;
+  key: number;
 }
 
 export function useTextRichViews({
@@ -61,11 +76,14 @@ export function useTextRichViews({
   maxCols,
   initialMdTocOpen,
   initialMdWidthMode,
+  initialMdReaderAnchor,
   viewMode,
   setViewMode,
   info,
   lines,
   startLine,
+  setStartLine,
+  clampSourceLine,
   activeDocIdRef,
   needsScrollSyncRef,
 }: UseTextRichViewsParams) {
@@ -79,6 +97,99 @@ export function useTextRichViews({
   });
   const [mdReaderHitCount, setMdReaderHitCount] = useState<number>(0);
   const [mdReaderHitIdx, setMdReaderHitIdx] = useState<number>(0);
+
+  // Reading position of the rendered view. The ref is read while tearing down (tab switch);
+  // the state only triggers the debounced persistence.
+  const mdReaderAnchorRef = useRef<MarkdownReaderAnchor | null>(initialMdReaderAnchor ?? null);
+  // Source line the anchor was last mirrored to; while `startLine` still equals it, the source
+  // position has not moved and the exact anchor is still the place to return to.
+  const anchorSyncedLineRef = useRef<number | null>(null);
+  const [mdReaderAnchor, setMdReaderAnchor] = useState<MarkdownReaderAnchor | null>(
+    initialMdReaderAnchor ?? null,
+  );
+  const [mdRestore, setMdRestore] = useState<MarkdownRestoreRequest | null>(null);
+  // Filled by the reader with a function measuring the live position.
+  const readerProbeRef = useRef<(() => MarkdownReaderAnchor | null) | null>(null);
+  const markdownRequestRef = useRef<{ controller: AbortController; requestId: number } | null>(
+    null,
+  );
+  const clampSourceLineRef = useRef(clampSourceLine);
+  clampSourceLineRef.current = clampSourceLine;
+
+  const requestMdRestore = useCallback((target: MarkdownReaderTarget) => {
+    setMdRestore((prev) => ({ target, key: (prev?.key ?? 0) + 1 }));
+  }, []);
+
+  /** The reader's position is the document position: it also moves the shared start line. */
+  const handleReaderAnchorChange = useCallback(
+    (anchor: MarkdownReaderAnchor) => {
+      const synced = clampSourceLineRef.current(anchor.topLine);
+      mdReaderAnchorRef.current = anchor;
+      anchorSyncedLineRef.current = synced;
+      setMdReaderAnchor(anchor);
+      setStartLine(synced);
+    },
+    [setStartLine],
+  );
+
+  /** Takes over the reader's live position before leaving it for another view. */
+  const syncPositionFromReader = useCallback(() => {
+    const live = readerProbeRef.current?.() ?? null;
+    if (live) handleReaderAnchorChange(live);
+  }, [handleReaderAnchorChange]);
+
+  /**
+   * Schedules the reader restore for entering the rendered view. A line target means the saved
+   * anchor no longer describes the position, so it is dropped instead of being persisted again.
+   */
+  const enterReaderAt = useCallback(
+    (target: MarkdownReaderTarget) => {
+      if (target.kind === 'line') {
+        mdReaderAnchorRef.current = null;
+        anchorSyncedLineRef.current = null;
+        setMdReaderAnchor(null);
+      }
+      requestMdRestore(target);
+    },
+    [requestMdRestore],
+  );
+
+  const cancelMarkdownRequest = useCallback(() => {
+    const inflight = markdownRequestRef.current;
+    if (!inflight) return;
+    markdownRequestRef.current = null;
+    inflight.controller.abort();
+    void engineClient.requestCancel(inflight.requestId).catch(() => {});
+  }, []);
+
+  /**
+   * Fetches the rendered HTML, superseding (aborting and cancelling) any request still in
+   * flight. Resolves to `null` when this request was superseded or the document changed.
+   */
+  const fetchMarkdownHtml = useCallback(
+    async (targetDocId: number): Promise<string | null> => {
+      cancelMarkdownRequest();
+      const request = { controller: new AbortController(), requestId: nextEngineRequestId() };
+      markdownRequestRef.current = request;
+      try {
+        const html = await engineClient.textRenderMarkdown(targetDocId, {
+          requestId: request.requestId,
+          signal: request.controller.signal,
+        });
+        const current =
+          markdownRequestRef.current === request && activeDocIdRef.current === targetDocId;
+        return current ? html : null;
+      } catch (err) {
+        if (markdownRequestRef.current !== request) return null;
+        throw err;
+      } finally {
+        if (markdownRequestRef.current === request) markdownRequestRef.current = null;
+      }
+    },
+    [activeDocIdRef, cancelMarkdownRequest],
+  );
+
+  useEffect(() => cancelMarkdownRequest, [cancelMarkdownRequest]);
 
   const [jsonRawText, setJsonRawText] = useState<string | null>(null);
   const [jsonLoading, setJsonLoading] = useState<boolean>(false);
@@ -243,13 +354,22 @@ export function useTextRichViews({
   }, [docId, info, lines, loadFullRichText, richRawText, richTooLarge, startLine]);
 
   const resetRichViewsForDocSwitch = useCallback(
-    (restoredMdTocOpen: boolean, restoredMdWidthMode: MarkdownWidthMode) => {
+    (
+      restoredMdTocOpen: boolean,
+      restoredMdWidthMode: MarkdownWidthMode,
+      restoredMdReaderAnchor: MarkdownReaderAnchor | null,
+    ) => {
       pendingLoadsRef.current.clear();
+      cancelMarkdownRequest();
       setMarkdownHtml('');
       setMdTocOpen(restoredMdTocOpen);
       setMdWidthMode(restoredMdWidthMode);
       setMdReaderHitCount(0);
       setMdReaderHitIdx(0);
+      mdReaderAnchorRef.current = restoredMdReaderAnchor;
+      anchorSyncedLineRef.current = null;
+      setMdReaderAnchor(restoredMdReaderAnchor);
+      setMdRestore(null);
       setJsonRawText(null);
       setJsonLoading(false);
       setJsonTooLarge(false);
@@ -261,7 +381,7 @@ export function useTextRichViews({
       setRichTooLarge(false);
       setCodeOutlineOpen(false);
     },
-    [],
+    [cancelMarkdownRequest],
   );
 
   const hydrateRichViewsOnInit = useCallback(
@@ -271,6 +391,8 @@ export function useTextRichViews({
       effectiveMode: TextViewMode;
       restoredMode: TextViewMode;
       isIgnoreTab: boolean;
+      /** Saved shared position (not clamped to the source view's scroll range). */
+      restoredStartLine: number;
       targetStart: number;
       respLines: TextLineSlice[];
       respTotalLines: number;
@@ -283,6 +405,7 @@ export function useTextRichViews({
         effectiveMode,
         restoredMode,
         isIgnoreTab,
+        restoredStartLine,
         targetStart,
         respLines,
         respTotalLines,
@@ -290,8 +413,12 @@ export function useTextRichViews({
         isCancelled,
       } = opts;
       if (effectiveMode === 'markdown' && docInfo.is_markdown) {
-        const html = await engineClient.textRenderMarkdown(initDocId).catch(() => '');
-        if (isCancelled()) return;
+        const target = readerTargetForLine(restoredStartLine, mdReaderAnchorRef.current);
+        // The source view starts at the clamped line; it mirrors the restored anchor.
+        if (target.kind === 'anchor') anchorSyncedLineRef.current = targetStart;
+        const html = await fetchMarkdownHtml(initDocId).catch(() => '');
+        if (html === null || isCancelled()) return;
+        enterReaderAt(target);
         setMarkdownHtml(html);
         setViewMode('markdown');
       }
@@ -334,7 +461,14 @@ export function useTextRichViews({
         void loadFullJsonText(initDocId, docInfo);
       }
     },
-    [loadFullIgnoreText, loadFullJsonText, loadFullRichText, setViewMode],
+    [
+      enterReaderAt,
+      fetchMarkdownHtml,
+      loadFullIgnoreText,
+      loadFullJsonText,
+      loadFullRichText,
+      setViewMode,
+    ],
   );
 
   const reloadRichViewsOnEncodingChange = useCallback(
@@ -343,7 +477,11 @@ export function useTextRichViews({
       setIgnoreRawText(null);
       setRichRawText(null);
       if (viewMode === 'markdown' && updated.is_markdown) {
-        const html = await engineClient.textRenderMarkdown(targetDocId);
+        // Line numbers survive a re-decode, so the reader returns to the same place.
+        const anchor = readerProbeRef.current?.() ?? mdReaderAnchorRef.current;
+        const html = await fetchMarkdownHtml(targetDocId);
+        if (html === null) return true;
+        if (anchor) requestMdRestore({ kind: 'anchor', anchor });
         setMarkdownHtml(html);
         return true;
       }
@@ -368,19 +506,52 @@ export function useTextRichViews({
       }
       return false;
     },
-    [codeOutlineOpen, loadFullIgnoreText, loadFullJsonText, loadFullRichText, viewMode],
+    [
+      codeOutlineOpen,
+      fetchMarkdownHtml,
+      loadFullIgnoreText,
+      loadFullJsonText,
+      loadFullRichText,
+      requestMdRestore,
+      viewMode,
+    ],
   );
 
   const handleToggleMarkdown = useCallback(async () => {
     if (viewMode === 'markdown') {
+      cancelMarkdownRequest();
+      syncPositionFromReader();
       needsScrollSyncRef.current = true;
       setViewMode('source');
       return;
     }
-    const html = await engineClient.textRenderMarkdown(docId);
+    // Enter at the source view's current line (or the exact reader spot if it is unchanged).
+    const target = readerTargetForLine(
+      startLine,
+      mdReaderAnchorRef.current,
+      anchorSyncedLineRef.current,
+    );
+    let html: string | null;
+    try {
+      html = await fetchMarkdownHtml(docId);
+    } catch {
+      return;
+    }
+    if (html === null) return;
+    enterReaderAt(target);
     setMarkdownHtml(html);
     setViewMode('markdown');
-  }, [docId, needsScrollSyncRef, setViewMode, viewMode]);
+  }, [
+    cancelMarkdownRequest,
+    docId,
+    enterReaderAt,
+    fetchMarkdownHtml,
+    needsScrollSyncRef,
+    setViewMode,
+    startLine,
+    syncPositionFromReader,
+    viewMode,
+  ]);
 
   const handleToggleJsonTree = useCallback(async () => {
     if (viewMode === 'json_tree') {
@@ -434,6 +605,12 @@ export function useTextRichViews({
     setMdReaderHitCount,
     mdReaderHitIdx,
     setMdReaderHitIdx,
+    mdReaderAnchor,
+    mdReaderAnchorRef,
+    mdRestore,
+    readerProbeRef,
+    handleReaderAnchorChange,
+    syncPositionFromReader,
     jsonRawText,
     jsonLoading,
     jsonTooLarge,

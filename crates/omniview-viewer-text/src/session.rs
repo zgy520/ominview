@@ -3,7 +3,7 @@ use crate::encoding::{
 };
 use crate::index::{LargeTextStorage, SmallTextStorage, TextLineSlice, SMALL_FILE_THRESHOLD};
 use crate::insights_port::{TextInsightsPort, TextSessionBridge};
-use crate::markdown::render_markdown_safe;
+use crate::markdown::render_markdown_cancellable;
 use crate::matcher::{FilterCombineMode, SearchMatcher};
 use crate::search::{
     find_next_large_indexed, find_next_small, search_large_handle, search_small_buffer,
@@ -17,6 +17,7 @@ use omniview_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::io::{Read, SeekFrom};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,10 +76,22 @@ struct MarkdownPreview {
     has_more: bool,
 }
 
+/// Rendered Markdown HTML for one content revision, served as raw bytes via `md-html`.
+struct CachedMarkdownHtml {
+    content_rev: u64,
+    html: Arc<[u8]>,
+}
+
+/// Asset sub-path serving the rendered Markdown of the document (`text/{doc_id}/md-html`).
+pub const MARKDOWN_HTML_ASSET: &str = "md-html";
+
 pub struct TextViewerSession {
     handle: Arc<dyn ResourceHandle>,
     mime_or_ext: String,
     storage: RwLock<TextStorage>,
+    /// Bumped (under the storage write lock) on every change of the decoded content.
+    content_rev: AtomicU64,
+    markdown_html: Mutex<Option<CachedMarkdownHtml>>,
     detected_encoding: String,
     is_markdown: bool,
     is_csv: bool,
@@ -142,6 +155,8 @@ impl TextViewerSession {
                 handle,
                 mime_or_ext: ext_lower,
                 storage: RwLock::new(TextStorage::Small(small)),
+                content_rev: AtomicU64::new(0),
+                markdown_html: Mutex::new(None),
                 detected_encoding,
                 is_markdown,
                 is_csv,
@@ -164,6 +179,8 @@ impl TextViewerSession {
             handle,
             mime_or_ext: ext_lower,
             storage: RwLock::new(TextStorage::Large(large)),
+            content_rev: AtomicU64::new(0),
+            markdown_html: Mutex::new(None),
             detected_encoding,
             is_markdown,
             is_csv,
@@ -262,6 +279,7 @@ impl TextViewerSession {
 
         {
             let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+            self.content_changed();
             match &mut *storage {
                 TextStorage::Small(small) => {
                     small.set_encoding(canonical);
@@ -352,25 +370,61 @@ impl TextViewerSession {
         }
     }
 
-    pub fn render_markdown(&self) -> Result<String, AppError> {
+    /// Marks the decoded content as changed. Call while holding the storage write lock, so a
+    /// render that read the old content can never be cached under the new revision.
+    fn content_changed(&self) {
+        self.content_rev.fetch_add(1, Ordering::AcqRel);
+        *self.markdown_html.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Rendered Markdown HTML of the current content, rendered once per content revision.
+    /// Returns an error when `cancel` fires mid-render; a cancelled render is never cached.
+    pub fn markdown_html(&self, cancel: &CancelToken) -> Result<Arc<[u8]>, AppError> {
         let storage = self.storage.read().unwrap_or_else(|p| p.into_inner());
-        match &*storage {
-            TextStorage::Small(small) => Ok(render_markdown_safe(&small.full_decoded_text())),
+        // Writers bump the revision under the write lock, so it matches the content read here.
+        let rev = self.content_rev.load(Ordering::Acquire);
+        if let Some(cached) = self
+            .markdown_html
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|cached| cached.content_rev == rev)
+        {
+            return Ok(Arc::clone(&cached.html));
+        }
+
+        let html = match &*storage {
+            TextStorage::Small(small) => {
+                render_markdown_cancellable(&small.full_decoded_text(), cancel)
+            }
             TextStorage::Large(_) => {
                 drop(storage);
                 let preview = self.read_markdown_preview_lines(LARGE_MD_PREVIEW_LINES)?;
-                let mut html = render_markdown_safe(&preview.text);
-                if preview.has_more {
-                    // The marker is appended after sanitization; it carries the real rendered line count
-                    // so the UI never claims more coverage than was actually rendered.
-                    html.push_str(&format!(
-                        r#"<div data-testid="md-large-truncated-marker" data-md-truncated="true" data-md-preview-lines="{}"></div>"#,
-                        preview.rendered_lines
-                    ));
-                }
-                Ok(html)
+                render_markdown_cancellable(&preview.text, cancel).map(|mut html| {
+                    if preview.has_more {
+                        // Appended after sanitization; it carries the real rendered line count so
+                        // the UI never claims more coverage than was actually rendered.
+                        html.push_str(&format!(
+                            r#"<div data-testid="md-large-truncated-marker" data-md-truncated="true" data-md-preview-lines="{}"></div>"#,
+                            preview.rendered_lines
+                        ));
+                    }
+                    html
+                })
             }
         }
+        .ok_or_else(|| AppError::internal("markdown render cancelled"))?;
+
+        let html: Arc<[u8]> = Arc::from(html.into_bytes().into_boxed_slice());
+        let mut cache = self.markdown_html.lock().unwrap_or_else(|p| p.into_inner());
+        // A large preview is read without the lock; only cache when nothing changed meanwhile.
+        if self.content_rev.load(Ordering::Acquire) == rev {
+            *cache = Some(CachedMarkdownHtml {
+                content_rev: rev,
+                html: Arc::clone(&html),
+            });
+        }
+        Ok(html)
     }
 
     /// Reads up to `limit` leading lines in viewport-sized pages (the viewport is clamped to
@@ -688,6 +742,7 @@ impl TextViewerSession {
             let encoding = self.info().encoding;
             {
                 let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+                self.content_changed();
                 if new_stat.size_bytes < SMALL_FILE_THRESHOLD {
                     let all_bytes = read_full_handle(self.handle.as_ref())?;
                     match &mut *storage {
@@ -738,6 +793,7 @@ impl TextViewerSession {
         let encoding = self.info().encoding;
         let added_lines = {
             let mut storage = self.storage.write().unwrap_or_else(|p| p.into_inner());
+            self.content_changed();
             if new_stat.size_bytes >= SMALL_FILE_THRESHOLD
                 && matches!(&*storage, TextStorage::Small(_))
             {
@@ -1061,6 +1117,14 @@ impl AssetProvider for TextViewerSession {
         ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let trimmed = sub_path.trim_start_matches('/');
+        if trimmed == MARKDOWN_HTML_ASSET {
+            if !self.is_markdown {
+                return Err(AppError::unsupported_format());
+            }
+            // Large rendered HTML travels as raw bytes, never through JSON IPC.
+            let html = self.markdown_html(&ctx.cancel)?;
+            return Ok(AssetPayload::from_arc(html, "text/html; charset=utf-8"));
+        }
         let rel_path = trimmed
             .strip_prefix("md-img/")
             .ok_or_else(|| AppError::invalid_uri(sub_path))?;
@@ -1218,7 +1282,6 @@ impl DocumentSession for TextViewerSession {
                     self.set_encoding(&args.encoding_name)?,
                 ))
             }
-            "text.render_markdown" => to_json(serde_json::to_value(self.render_markdown()?)),
             "text.search" => {
                 let args: TextSearchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.search: {e}")))?;
@@ -1859,6 +1922,13 @@ mod tests {
         .expect("open large markdown")
     }
 
+    fn rendered_markdown(session: &TextViewerSession) -> String {
+        let html = session
+            .markdown_html(&CancelToken::new())
+            .expect("render markdown");
+        String::from_utf8(html.to_vec()).expect("utf-8 html")
+    }
+
     #[test]
     fn large_markdown_preview_pages_past_viewport_cap_and_reports_real_line_count() {
         let filler = "x".repeat(1_100);
@@ -1869,10 +1939,12 @@ mod tests {
         lines[2_500] = "# BeyondPreview".to_string();
         let session = large_markdown_session(&lines);
 
-        let html = session.render_markdown().expect("render");
+        let html = rendered_markdown(&session);
         assert!(html.contains("EarlyBig"));
         // Line 799 lives far beyond the 500-line viewport cap and must still be rendered.
         assert!(html.contains("MID400"));
+        // Preview lines keep the file's line numbers.
+        assert!(html.contains(r#"data-source-line="798" data-md-slug="mid400">MID400"#));
         assert!(html.contains("LastPreviewed"));
         assert!(!html.contains("BeyondPreview"));
         assert!(html.contains(&format!(
@@ -1889,10 +1961,84 @@ mod tests {
         lines[999] = format!("# TailHeading {filler}END_OF_LONG_LINE");
         let session = large_markdown_session(&lines);
 
-        let html = session.render_markdown().expect("render");
+        let html = rendered_markdown(&session);
         assert!(html.contains("TailHeading"));
         assert!(html.contains("END_OF_LONG_LINE"));
         assert!(!html.contains("data-md-truncated"));
+    }
+
+    fn small_markdown_session(text: &str) -> TextViewerSession {
+        TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///D:/small.md").unwrap(),
+                data: Arc::new(text.as_bytes().to_vec()),
+            }),
+            "md",
+        )
+        .expect("open small markdown")
+    }
+
+    #[test]
+    fn markdown_html_renders_once_per_content_revision() {
+        let session = small_markdown_session("# Cached\n\nbody\n");
+        let first = session.markdown_html(&CancelToken::new()).expect("render");
+        let again = session
+            .markdown_html(&CancelToken::new())
+            .expect("cache hit");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "second read must reuse the cached bytes"
+        );
+
+        session.set_encoding("UTF-8").expect("set encoding");
+        let after_change = session
+            .markdown_html(&CancelToken::new())
+            .expect("re-render");
+        assert!(
+            !Arc::ptr_eq(&first, &after_change),
+            "content change invalidates the cache"
+        );
+        assert_eq!(&*first, &*after_change);
+    }
+
+    #[test]
+    fn cancelled_markdown_render_fails_and_is_not_cached() {
+        let session = small_markdown_session("# Cancel\n\nbody\n");
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(session.markdown_html(&cancelled).is_err());
+        assert!(session.markdown_html.lock().unwrap().is_none());
+        assert!(session.markdown_html(&CancelToken::new()).is_ok());
+    }
+
+    #[test]
+    fn markdown_html_asset_serves_raw_html_for_markdown_only() {
+        let session = small_markdown_session("# Asset\n");
+        let uri = ResourceUri::parse("file:///D:/small.md").unwrap();
+        let ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &uri,
+            request_id: 0,
+            cancel: CancelToken::new(),
+            sink: Arc::new(SinkCollector(Mutex::new(Vec::new()))),
+        };
+        let asset = session
+            .read_asset(MARKDOWN_HTML_ASSET, None, &ctx)
+            .expect("md-html asset");
+        assert_eq!(asset.mime, "text/html; charset=utf-8");
+        assert!(String::from_utf8(asset.bytes.to_vec())
+            .unwrap()
+            .contains(r#"data-source-line="0" data-md-slug="asset">Asset</h1>"#));
+
+        let plain = TextViewerSession::open(
+            Arc::new(MemHandle {
+                uri: ResourceUri::parse("file:///D:/notes.txt").unwrap(),
+                data: Arc::new(b"# not markdown\n".to_vec()),
+            }),
+            "txt",
+        )
+        .expect("open txt");
+        assert!(plain.read_asset(MARKDOWN_HTML_ASSET, None, &ctx).is_err());
     }
 
     #[test]

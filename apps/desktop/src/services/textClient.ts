@@ -18,8 +18,20 @@ import type {
   TextTimestampJumpResponse,
   TextViewportResponse,
 } from '../types/text';
+import { buildMarkdownHtmlUrl } from './assets';
 import { docClient } from './docClient';
 import { isTauriRuntime } from './transport';
+
+/** The engine answered the rendered-Markdown request without content (cancelled or failed). */
+export class MarkdownRenderUnavailableError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`md-html ${status}`);
+    this.name = 'MarkdownRenderUnavailableError';
+    this.status = status;
+  }
+}
 
 export const textClient = {
   async textGetInfo(docId: number): Promise<TextDocumentInfo> {
@@ -47,8 +59,23 @@ export const textClient = {
     });
   },
 
-  async textRenderMarkdown(docId: number): Promise<string> {
-    return docClient.docInvoke<string>(docId, 'text.render_markdown');
+  /**
+   * Rendered, sanitized Markdown HTML, fetched as raw bytes from the asset protocol (the HTML of
+   * a large document must not travel through JSON IPC). The engine renders once per content
+   * revision; pass `requestId` to make an in-flight render cancellable via `requestCancel`.
+   */
+  async textRenderMarkdown(
+    docId: number,
+    opts: { requestId?: number; signal?: AbortSignal } = {},
+  ): Promise<string> {
+    const resp = await fetch(buildMarkdownHtmlUrl(docId, opts.requestId ?? 0), {
+      cache: 'no-store',
+      signal: opts.signal,
+    });
+    if (!resp.ok) {
+      throw new MarkdownRenderUnavailableError(resp.status);
+    }
+    return resp.text();
   },
 
   async textSearch(

@@ -99,6 +99,11 @@ class TestGenerators(unittest.TestCase):
             doc = (Path(d1) / "markdown/reader_qa/docs/reader_defects.md").read_text("utf-8")
             self.assertIn("..%5Coutside.svg", doc)
             self.assertGreaterEqual(doc.count("needle "), 2001)
+            # The large reading-position sample must exceed the 4 MiB small-file threshold.
+            large = next(
+                r for r in rec1 if r["file"] == "markdown/reader_qa/docs/reading_position_large.md"
+            )
+            self.assertGreater(large["bytes"], 4 * 1024 * 1024)
 
 
 if __name__ == "__main__":

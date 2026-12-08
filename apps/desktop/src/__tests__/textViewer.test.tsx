@@ -78,7 +78,10 @@ describe('TextViewer component', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Hello OmniView' }),
     ).toBeInTheDocument();
-    expect(engineClient.textRenderMarkdown).toHaveBeenCalledWith(1);
+    expect(engineClient.textRenderMarkdown).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ requestId: expect.any(Number) }),
+    );
 
     const article = screen.getByTestId('md-article');
     const fontWheel = { ctrlKey: true, cancelable: true, deltaY: -120 };

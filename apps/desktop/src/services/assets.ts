@@ -61,6 +61,18 @@ export function buildOfficeMediaAssetUrl(docId: number, mediaId: string): string
   return `omniview-asset://localhost/office/${docId}/media/${safeId}`;
 }
 
+/**
+ * Rendered Markdown HTML of a text document, served as raw bytes by the engine (never JSON IPC).
+ * A non-zero `requestId` registers the render as cancellable through `requestCancel`.
+ */
+export function buildMarkdownHtmlUrl(docId: number, requestId = 0): string {
+  const query = requestId > 0 ? `?req=${requestId}` : '';
+  if (isWindowsWebViewOrigin()) {
+    return `http://omniview-asset.localhost/text/${docId}/md-html${query}`;
+  }
+  return `omniview-asset://localhost/text/${docId}/md-html${query}`;
+}
+
 export function buildMarkdownLocalImageUrl(docId: number, relPath: string): string {
   const clean = relPath
     .replace(/^omniview-md-rel:\/\//i, '')

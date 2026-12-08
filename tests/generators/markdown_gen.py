@@ -123,8 +123,40 @@ Search for `needle`: the counter must read `1 / 2,000 matches+`.
 {long_paragraphs}"""
 
 
+def _tall_figure_svg() -> bytes:
+    """A tall image without intrinsic size hints in the Markdown: loading it shifts the layout."""
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="640" viewBox="0 0 480 640">\n'
+        '  <rect width="480" height="640" rx="12" fill="#0f766e"/>\n'
+        '  <text x="24" y="320" font-family="sans-serif" font-size="24" fill="#ffffff">'
+        "Tall figure (640 px)</text>\n"
+        "</svg>\n"
+    ).encode("utf-8")
+
+
+def _reading_position_section(i: int) -> str:
+    parts = [
+        f"## Section {i:03d}\n",
+        f"Section {i:03d} starts here. Scroll so that this heading sits at the top, then switch "
+        "tabs, refresh, or reopen the file: the same heading must come back to the top.\n",
+    ]
+    if i % 10 == 5:
+        parts.append(f"![Tall figure in section {i:03d}](img/tall.svg)\n")
+    if i % 7 == 0:
+        parts.append(f"```rust\nfn section_{i:03d}() -> u32 {{\n    {i}\n}}\n```\n")
+    if i % 9 == 0:
+        parts.append(f"| Section | Value |\n|---|---|\n| {i:03d} | {i * 7} |\n")
+    parts.append(f"- Item A of section {i:03d}\n- Item B of section {i:03d}\n  - Nested item\n")
+    return "\n".join(parts)
+
+
+def _reading_position_markdown(sections: int) -> str:
+    body = "\n".join(_reading_position_section(i) for i in range(1, sections + 1))
+    return f"# Reading position QA\n\n{body}"
+
+
 def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
-    """Writes the reader QA document, its images, and an image just outside the document folder."""
+    """Writes the reader QA documents, their images, and an image just outside the document folder."""
     del profile, seed  # Fixed content: nothing scales or randomizes.
     root = out_dir / "markdown" / "reader_qa"
     docs = root / "docs"
@@ -148,4 +180,17 @@ def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict
     record(img / "100% done.svg", _label_svg("100% done.svg loads", "#1d4ed8"), "svg")
     record(img / "100%.svg", _label_svg("100%.svg loads", "#7c3aed"), "svg")
     record(root / "outside.svg", _label_svg("OUTSIDE: must never show", "#b91c1c"), "svg")
+    # Reading-position QA: a long document with late-loading tall images, and one above the
+    # 4 MiB threshold whose reader only shows a preview of the first 2,000 lines.
+    record(img / "tall.svg", _tall_figure_svg(), "svg")
+    record(
+        docs / "reading_position.md",
+        _reading_position_markdown(150).encode("utf-8"),
+        "markdown",
+    )
+    record(
+        docs / "reading_position_large.md",
+        _reading_position_markdown(17_000).encode("utf-8"),
+        "markdown",
+    )
     return records

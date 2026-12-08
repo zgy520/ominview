@@ -3,6 +3,7 @@ import type { TabViewState, TextViewMode } from '../../../types/text';
 import type { DocBookmarkItem } from '../../../types/engine';
 import type { HighlightRule, HighlightSlot } from './logHighlight';
 import { extractJsTimestampMs } from './logTime';
+import { parseReaderAnchor } from './markdownPosition';
 
 export interface FilterChipItem {
   id: string;
@@ -189,6 +190,7 @@ export function parsePersistedTextViewState(
         : raw.mdWidthMode === 'standard'
           ? 'standard'
           : undefined,
+    mdReaderAnchor: parseReaderAnchor(raw.mdReaderAnchor),
   };
 }
 

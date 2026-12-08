@@ -1,5 +1,7 @@
+import type { MutableRefObject } from 'react';
 import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
 import type { ConfigFormat } from './utils/configParser';
+import type { MarkdownReaderAnchor, MarkdownReaderTarget } from './utils/markdownPosition';
 import { ConfigStructuredView } from './ConfigStructuredView';
 import { IgnoreRulesView } from './IgnoreRulesView';
 import { JsonTreeView } from './JsonTreeView';
@@ -15,6 +17,10 @@ export interface TextRichViewStageProps {
   markdownHtml: string;
   mdWidthMode: MarkdownWidthMode;
   mdTocOpen: boolean;
+  mdRestoreTarget: MarkdownReaderTarget | null;
+  mdRestoreKey: number;
+  mdReaderProbeRef: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
+  onMdReaderAnchorChange: (anchor: MarkdownReaderAnchor) => void;
   mdReaderHitIdx: number;
   findSearchQuery: string;
   caseSensitive: boolean;
@@ -81,6 +87,10 @@ function renderRichView({
   markdownHtml,
   mdWidthMode,
   mdTocOpen,
+  mdRestoreTarget,
+  mdRestoreKey,
+  mdReaderProbeRef,
+  onMdReaderAnchorChange,
   mdReaderHitIdx,
   findSearchQuery,
   caseSensitive,
@@ -110,6 +120,10 @@ function renderRichView({
           fontSize={fontSize}
           widthMode={mdWidthMode}
           tocOpen={mdTocOpen}
+          restoreTarget={mdRestoreTarget}
+          restoreKey={mdRestoreKey}
+          readerProbeRef={mdReaderProbeRef}
+          onReaderAnchorChange={onMdReaderAnchorChange}
           searchQuery={findSearchQuery}
           caseSensitive={caseSensitive}
           useRegex={useRegex}

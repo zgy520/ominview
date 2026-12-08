@@ -152,7 +152,12 @@ impl TestEngineExt for OmniViewEngine {
         )?)
     }
     fn text_render_markdown(&self, doc_id: u64) -> Result<String, AppError> {
-        decode(self.doc_invoke(doc_id, "text.render_markdown", serde_json::Value::Null, 0)?)
+        // Same route the desktop shell serves through `omniview-asset://`.
+        let asset = self
+            .read_asset_uri(&format!("/text/{doc_id}/md-html"), None)
+            .ok_or_else(|| AppError::internal("md-html route not recognised"))??;
+        assert_eq!(asset.mime, "text/html; charset=utf-8");
+        Ok(String::from_utf8(asset.bytes.to_vec()).expect("utf-8 html"))
     }
     fn text_read_markdown_image(
         &self,
@@ -1699,10 +1704,31 @@ fn reads_markdown_local_images_safely_and_blocks_non_image_or_traversal() {
     let uri = uri_from_local_path(&md_path).expect("uri");
     let opened = engine.doc_open(uri.as_str()).expect("open md");
 
+    // A request cancelled before it starts never renders (and caches nothing).
+    engine.request_cancel(4242);
+    let cancelled = engine
+        .read_asset_uri(
+            &format!("/text/{}/md-html", opened.doc_id),
+            Some("req=4242"),
+        )
+        .expect("md-html route");
+    assert!(cancelled.is_err());
+
     let html = engine
         .text_render_markdown(opened.doc_id)
         .expect("render md");
     assert!(html.contains("omniview-md-rel://img/arch.png"));
+    assert!(html.contains(r#"<h1 id="ov-md-h-0" data-source-line="0""#));
+
+    // Rendered HTML is only served as raw bytes; the JSON action is gone.
+    assert!(engine
+        .doc_invoke(
+            opened.doc_id,
+            "text.render_markdown",
+            serde_json::Value::Null,
+            0
+        )
+        .is_err());
 
     let (data, mime) = engine
         .text_read_markdown_image(opened.doc_id, "img/arch.png")

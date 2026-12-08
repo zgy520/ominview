@@ -141,6 +141,12 @@ export function TextViewer({ tab }: TextViewerProps) {
   const [foldAllStacks, setFoldAllStacks] = useState<boolean>(false);
   const [collapsedStackHeads, setCollapsedStackHeads] = useState<Set<number>>(new Set());
   const [expandedStackHeads, setExpandedStackHeads] = useState<Set<number>>(new Set());
+  // Mirrors the source view's last scrollable start line (computed further below).
+  const maxStartLineRef = useRef<number>(Number.MAX_SAFE_INTEGER);
+  const clampSourceLine = useCallback(
+    (line: number) => Math.max(0, Math.min(line, maxStartLineRef.current)),
+    [],
+  );
 
   const richViews = useTextRichViews({
     docId: tab.doc_id,
@@ -149,11 +155,14 @@ export function TextViewer({ tab }: TextViewerProps) {
     maxCols: MAX_COLS,
     initialMdTocOpen: savedView?.mdTocOpen,
     initialMdWidthMode: savedView?.mdWidthMode,
+    initialMdReaderAnchor: savedView?.mdReaderAnchor,
     viewMode,
     setViewMode,
     info,
     lines,
     startLine,
+    setStartLine,
+    clampSourceLine,
     activeDocIdRef,
     needsScrollSyncRef,
   });
@@ -211,6 +220,7 @@ export function TextViewer({ tab }: TextViewerProps) {
   const totalVirtualHeight = scrollMetrics.totalVirtualHeight;
   const maxScrollTop = scrollMetrics.maxScrollTop;
   const maxStartLine = scrollMetrics.maxStartLine;
+  maxStartLineRef.current = maxStartLine;
 
   const timelineActionsRef = useRef<TextTimelineActions>({
     clearFilterViewState: () => {},
@@ -595,7 +605,11 @@ export function TextViewer({ tab }: TextViewerProps) {
     setFontSize(restoredFontSize);
     setViewMode(restoredMode);
     setSelectedWord('');
-    richViews.resetRichViewsForDocSwitch(restoredMdTocOpen, restoredMdWidthMode);
+    richViews.resetRichViewsForDocSwitch(
+      restoredMdTocOpen,
+      restoredMdWidthMode,
+      currentSavedView?.mdReaderAnchor ?? null,
+    );
     searchFilter.restoreSearchForDocSwitch(restoredSearch);
     tail.resetTailForDocSwitch(restoredTailEnabled);
     setForceLogMode(restoredForceLogMode);
@@ -667,6 +681,7 @@ export function TextViewer({ tab }: TextViewerProps) {
         effectiveMode,
         restoredMode,
         isIgnoreTab,
+        restoredStartLine: restoredLine,
         targetStart,
         respLines: resp.lines,
         respTotalLines: resp.total_lines,
@@ -725,8 +740,13 @@ export function TextViewer({ tab }: TextViewerProps) {
     const docId = tab.doc_id;
     const snapshot = latestStateRef.current;
     const store = useAppStore.getState();
+    // The rendered reader keeps its latest position in a ref, which stays current while the
+    // viewer is torn down (tab switch) after the last state update was already rendered.
+    const readerAnchor = richViews.mdReaderAnchorRef.current;
+    const sharedStartLine =
+      snapshot.viewMode === 'markdown' && readerAnchor ? readerAnchor.topLine : snapshot.startLine;
     const fullViewState: TabViewState = {
-      startLine: snapshot.startLine,
+      startLine: sharedStartLine,
       colStart: 0,
       wrap: snapshot.wrap,
       fontSize: snapshot.fontSize,
@@ -758,30 +778,41 @@ export function TextViewer({ tab }: TextViewerProps) {
       forceLogMode: snapshot.forceLogMode,
       mdTocOpen: snapshot.mdTocOpen,
       mdWidthMode: snapshot.mdWidthMode,
+      mdReaderAnchor: readerAnchor ?? undefined,
     };
     store.setViewerState(docId, fullViewState as unknown as Record<string, unknown>);
-    const anchor: AnchorCoordinate | null = snapshot.firstLine
-      ? {
-          kind: 'text_byte_range',
-          start_byte: snapshot.firstLine.byte_offset,
-          end_byte: snapshot.firstLine.byte_offset,
-          line_hint: snapshot.firstLine.line_number,
-        }
-      : null;
-    if (anchor) {
-      store.updateTabAnchor(docId, anchor);
-    }
     store.updateTabViewState(
       docId,
       fullViewState as unknown as Record<string, unknown>,
       snapshot.fontSize / DEFAULT_FONT_SIZE,
     );
+    let anchorLine = snapshot.firstLine;
+    if (snapshot.viewMode === 'markdown' && anchorLine?.line_number !== sharedStartLine) {
+      // The source viewport does not follow the reader; look up the exact byte offset instead.
+      const [exact] = await engineClient
+        .textReadLines(docId, [sharedStartLine], 0, 1)
+        .catch(() => [] as TextLineSlice[]);
+      if (exact) anchorLine = exact;
+    }
+    const anchor: AnchorCoordinate | null = anchorLine
+      ? {
+          kind: 'text_byte_range',
+          start_byte: anchorLine.byte_offset,
+          end_byte: anchorLine.byte_offset,
+          line_hint: anchorLine.line_number,
+        }
+      : null;
+    if (anchor) {
+      store.updateTabAnchor(docId, anchor);
+    }
     await engineClient.docSaveReadingState(
       docId,
       anchor,
       snapshot.fontSize / DEFAULT_FONT_SIZE,
       fullViewState as unknown as Record<string, unknown>,
     );
+    // `richViews` is read through its stable ref only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.doc_id]);
 
   // Register flusher & persist full view state + anchor when switching tabs or closing
@@ -1034,6 +1065,7 @@ export function TextViewer({ tab }: TextViewerProps) {
     forceLogMode,
     richViews.mdTocOpen,
     richViews.mdWidthMode,
+    richViews.mdReaderAnchor,
   ]);
 
   // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, Escape cascade
@@ -1341,9 +1373,11 @@ export function TextViewer({ tab }: TextViewerProps) {
   }
 
   const handleSwitchToSource = useCallback(() => {
+    // Leaving the rendered Markdown view keeps its exact spot as the source position.
+    richViews.syncPositionFromReader();
     needsScrollSyncRef.current = true;
     setViewMode('source');
-  }, []);
+  }, [richViews.syncPositionFromReader]);
 
   const handleJumpRichViewToSourceLine = useCallback(
     (lineNum: number) => {
@@ -1653,6 +1687,10 @@ export function TextViewer({ tab }: TextViewerProps) {
             markdownHtml={richViews.markdownHtml}
             mdWidthMode={richViews.mdWidthMode}
             mdTocOpen={richViews.mdTocOpen}
+            mdRestoreTarget={richViews.mdRestore?.target ?? null}
+            mdRestoreKey={richViews.mdRestore?.key ?? 0}
+            mdReaderProbeRef={richViews.readerProbeRef}
+            onMdReaderAnchorChange={richViews.handleReaderAnchorChange}
             mdReaderHitIdx={richViews.mdReaderHitIdx}
             findSearchQuery={
               searchFilter.searchOpen && searchFilter.searchMode === 'find'

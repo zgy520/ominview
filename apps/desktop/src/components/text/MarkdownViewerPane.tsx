@@ -1,10 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildMarkdownLocalImageUrl } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import { IconChevronLeft, IconChevronRight } from '../Icons';
 import type { MarkdownWidthMode } from '../../types/text';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
+import {
+  captureReaderAnchor,
+  readSourceBlocks,
+  resolveTargetScrollTop,
+  type MarkdownReaderAnchor,
+  type MarkdownReaderTarget,
+} from './utils/markdownPosition';
 import {
   resolveSyntaxLanguage,
   syntaxTokenStyle,
@@ -31,6 +46,12 @@ const ALERT_TITLE_KEYS: Readonly<Record<string, string>> = {
 
 const TARGET_FLASH_CLASS = 'ov-md-target-flash';
 const TARGET_FLASH_MS = 1600;
+/** Reading position is reported once scrolling has settled for this long. */
+const POSITION_CAPTURE_DEBOUNCE_MS = 150;
+/** How long a restored position is re-applied while images and fonts change the layout. */
+const RESTORE_PIN_MS = 3000;
+/** Input that means the user takes over the scroll position. */
+const USER_SCROLL_INTENT_EVENTS = ['wheel', 'pointerdown', 'touchstart'] as const;
 
 interface MarkdownViewerPaneProps {
   docId: number;
@@ -38,6 +59,13 @@ interface MarkdownViewerPaneProps {
   fontSize: number;
   widthMode: MarkdownWidthMode;
   tocOpen: boolean;
+  /** Position applied after each render of `html` and whenever `restoreKey` changes. */
+  restoreTarget?: MarkdownReaderTarget | null;
+  restoreKey?: number;
+  /** Called with the reading position after the user scrolls (debounced). */
+  onReaderAnchorChange?: (anchor: MarkdownReaderAnchor) => void;
+  /** Receives a function measuring the live position (`null` while a restore is pinned). */
+  readerProbeRef?: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
   searchQuery?: string;
   caseSensitive?: boolean;
   useRegex?: boolean;
@@ -138,6 +166,10 @@ export function MarkdownViewerPane({
   fontSize,
   widthMode,
   tocOpen,
+  restoreTarget = null,
+  restoreKey = 0,
+  onReaderAnchorChange,
+  readerProbeRef,
   searchQuery = '',
   caseSensitive = false,
   useRegex = false,
@@ -151,9 +183,17 @@ export function MarkdownViewerPane({
   const tocSide = useAppStore((s) => s.tocSide);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
   const searchMarksRef = useRef<HTMLElement[]>([]);
+  // True while a restored position is being held against layout changes.
+  const pinningRef = useRef(false);
+  const captureTimerRef = useRef<number | null>(null);
+  const restoreTargetRef = useRef(restoreTarget);
+  restoreTargetRef.current = restoreTarget;
+  const onReaderAnchorChangeRef = useRef(onReaderAnchorChange);
+  onReaderAnchorChangeRef.current = onReaderAnchorChange;
 
   const [tocItems, setTocItems] = useState<MarkdownTocItem[]>([]);
   const [tocFilter, setTocFilter] = useState('');
@@ -460,6 +500,91 @@ export function MarkdownViewerPane({
     }
   }, [readerHitIndex, searchQuery, caseSensitive, useRegex, html]);
 
+  /** Live reading position, or `null` when the article is not laid out. */
+  const measureAnchor = useCallback((): MarkdownReaderAnchor | null => {
+    const scroller = scrollRef.current;
+    const article = articleRef.current;
+    if (!scroller || !article || !article.isConnected) return null;
+    return captureReaderAnchor(readSourceBlocks(article, scroller), scroller.scrollTop);
+  }, []);
+
+  const flushPendingCapture = useCallback(() => {
+    if (captureTimerRef.current === null) return;
+    window.clearTimeout(captureTimerRef.current);
+    captureTimerRef.current = null;
+    const anchor = measureAnchor();
+    if (anchor) onReaderAnchorChangeRef.current?.(anchor);
+  }, [measureAnchor]);
+
+  // A position still waiting for its debounce is measured before the DOM goes away.
+  useLayoutEffect(() => flushPendingCapture, [flushPendingCapture]);
+
+  useEffect(() => {
+    if (!readerProbeRef) return;
+    // While a restore is pinned the user has not moved: the restored target stays valid.
+    const probe = () => (pinningRef.current ? null : measureAnchor());
+    readerProbeRef.current = probe;
+    return () => {
+      if (readerProbeRef.current === probe) readerProbeRef.current = null;
+    };
+  }, [readerProbeRef, measureAnchor]);
+
+  // Restore the reading position after each render and on request, and keep it while images,
+  // fonts or the window change the layout, until the user takes over or RESTORE_PIN_MS pass.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const article = articleRef.current;
+    const target = restoreTargetRef.current;
+    if (!scroller || !article || !target || !html) return;
+
+    let active = true;
+    let appliedTop: number | null = null;
+    let timer = 0;
+    let observer: ResizeObserver | null = null;
+    const stage = stageRef.current;
+
+    const apply = () => {
+      const top = resolveTargetScrollTop(readSourceBlocks(article, scroller), target);
+      if (top === null) return;
+      scroller.scrollTop = top;
+      appliedTop = scroller.scrollTop;
+    };
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      pinningRef.current = false;
+      window.clearTimeout(timer);
+      observer?.disconnect();
+      article.removeEventListener('load', reapply, true);
+      for (const type of USER_SCROLL_INTENT_EVENTS) stage?.removeEventListener(type, stop, true);
+      window.removeEventListener('keydown', stop, true);
+    };
+    function reapply() {
+      if (!active) return;
+      // Something else moved the view (search hit, outline, scroll anchoring): leave it there.
+      if (appliedTop !== null && Math.abs(scroller!.scrollTop - appliedTop) > 2) {
+        stop();
+        return;
+      }
+      apply();
+    }
+
+    pinningRef.current = true;
+    apply();
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(reapply);
+      observer.observe(article);
+    }
+    // `load` does not bubble; images report it in the capture phase.
+    article.addEventListener('load', reapply, true);
+    for (const type of USER_SCROLL_INTENT_EVENTS) {
+      stage?.addEventListener(type, stop, { capture: true, passive: true });
+    }
+    window.addEventListener('keydown', stop, true);
+    timer = window.setTimeout(stop, RESTORE_PIN_MS);
+    return stop;
+  }, [html, restoreKey]);
+
   const minLevel = useMemo(
     () => (tocItems.length > 0 ? Math.min(...tocItems.map((i) => i.level)) : 1),
     [tocItems],
@@ -477,6 +602,12 @@ export function MarkdownViewerPane({
     if (!scroller || !article) return;
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     setProgressPct(maxScroll > 0 ? Math.min(100, Math.round((scroller.scrollTop / maxScroll) * 100)) : 0);
+
+    // Scrolls caused by a pinned restore are not the user's position.
+    if (!pinningRef.current && onReaderAnchorChangeRef.current) {
+      if (captureTimerRef.current !== null) window.clearTimeout(captureTimerRef.current);
+      captureTimerRef.current = window.setTimeout(flushPendingCapture, POSITION_CAPTURE_DEBOUNCE_MS);
+    }
 
     if (tocItems.length === 0) return;
     const containerTop = scroller.getBoundingClientRect().top;
@@ -534,6 +665,7 @@ export function MarkdownViewerPane({
       )}
 
       <div
+        ref={stageRef}
         className="ov-md-stage relative flex min-h-0 min-w-0 flex-1"
         data-side={tocSide}
         data-open={tocOpen && tocItems.length > 0}

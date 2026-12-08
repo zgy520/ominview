@@ -51,6 +51,13 @@ export interface TabViewState {
   forceLogMode?: boolean;
   mdTocOpen?: boolean;
   mdWidthMode?: MarkdownWidthMode;
+  /** Exact rendered-Markdown position; `startLine` holds the shared source line. */
+  mdReaderAnchor?: {
+    line: number;
+    nth: number;
+    ratio: number;
+    topLine: number;
+  };
 }
 
 export interface TextDocumentInfo {
