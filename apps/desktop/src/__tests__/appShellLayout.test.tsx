@@ -430,4 +430,102 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     findInput.dispatchEvent(inputCtx);
     expect(inputCtx.defaultPrevented).toBe(false);
   });
+
+  it('clears stale error banner and shows skipped filename toast when stepping over a corrupted sibling image', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'docClose').mockResolvedValue();
+    vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
+
+    const aTab = {
+      doc_id: 201,
+      file_id: 'img-a',
+      uri: 'file:///D:/images/a.png',
+      viewer_kind: 'image',
+      capabilities: {
+        read: true,
+        search: false,
+        outline: false,
+        text_extract: false,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'a.png', mime_or_ext: 'png', size_bytes: 1024 },
+      fast_fingerprint: 'fp-a',
+      canonical_key: null,
+      last_anchor: null,
+      open_ms: 1,
+    };
+    const webpTab = {
+      ...aTab,
+      doc_id: 202,
+      file_id: 'img-webp',
+      uri: 'file:///D:/images/sample.webp',
+      metadata: { title: 'sample.webp', mime_or_ext: 'webp', size_bytes: 512 },
+      fast_fingerprint: 'fp-webp',
+    };
+
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
+      { uri: aTab.uri, display_name: 'a.png' },
+      { uri: 'file:///D:/images/corrupted.png', display_name: 'corrupted.png' },
+      { uri: webpTab.uri, display_name: 'sample.webp' },
+    ]);
+    vi.spyOn(engineClient, 'imageGetInfo').mockImplementation(async (docId) => ({
+      width: docId === webpTab.doc_id ? 16 : 64,
+      height: docId === webpTab.doc_id ? 16 : 64,
+      format: docId === webpTab.doc_id ? 'WebP' : 'PNG',
+      color_space: 'Rgba8',
+      has_alpha: true,
+      file_size: 512,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 512,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 16,
+      preview_height: 16,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+      },
+    }));
+
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      if (uri.endsWith('corrupted.png')) {
+        throw { code: 'CORRUPTED_DOCUMENT', params: {}, recoverable: true };
+      }
+      return webpTab;
+    });
+
+    useAppStore.setState({
+      tabs: [aTab],
+      activeDocId: aTab.doc_id,
+      lastError: { code: 'CORRUPTED_DOCUMENT', params: {}, recoverable: true },
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText(/64 × 64 · PNG/)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+
+    expect(await screen.findByText(/16 × 16 · WebP/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shell-toast')).toHaveTextContent(
+      'corrupted.png: The document appears corrupted or unreadable',
+    );
+  });
 });

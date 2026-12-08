@@ -2884,6 +2884,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "omniview-core",
+ "roxmltree",
  "serde",
  "serde_json",
 ]

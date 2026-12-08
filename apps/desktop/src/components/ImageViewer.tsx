@@ -21,10 +21,17 @@ import {
   IconRotateCw,
 } from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
+import { ImageAnimationBar } from './image/ImageAnimationBar';
+import { ImageContextMenu } from './image/ImageContextMenu';
 import { ImageExifSidebar } from './image/ImageExifSidebar';
 import { ImageFilmstrip } from './image/ImageFilmstrip';
-import { ImageMinimap } from './image/ImageMinimap';
+import { computeMinimapMetrics, ImageMinimap } from './image/ImageMinimap';
 import { ImageViewMenu } from './image/ImageViewMenu';
+import { renderImageElementToRgba } from './image/imageClipboard';
+import {
+  getCachedImageSiblings,
+  setCachedImageSiblings,
+} from './image/imageDirectoryCache';
 import {
   MAX_IMAGE_SCALE,
   MIN_IMAGE_SCALE,
@@ -35,13 +42,18 @@ import {
   computeImageFitTransform,
   computeVisibleImageTiles,
   computeWheelZoomFactor,
+  normalizeRotation,
   parsePersistedImageState,
   resolveStageBackdropStyle,
+  screenPointToImagePixel,
   shouldRenderCheckerboard,
+  sortImageSiblings,
+  type TileCoord,
 } from './image/imageGeometry';
 import { useImageSessionPrefs } from './image/imageSessionPrefs';
 import { buildImageAssetUrl, engineClient } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
+import { formatResourceUriLocation } from '../utils/resourceUri';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type {
@@ -64,12 +76,69 @@ function nextCheckerMode(cur: ImageCheckerMode): ImageCheckerMode {
   return 'auto';
 }
 
+interface WebImageDecoderInstance {
+  tracks: {
+    ready: Promise<void>;
+    selectedTrack: { frameCount: number } | null;
+  };
+  decode: (opts: { frameIndex: number }) => Promise<{
+    image: CanvasImageSource & { close(): void };
+  }>;
+  close: () => void;
+}
+
+type WebImageDecoderCtor = new (init: {
+  data: BufferSource;
+  type: string;
+}) => WebImageDecoderInstance;
+
+function mimeForAnimFormat(fmt: string): string {
+  const upper = fmt.toUpperCase();
+  if (upper === 'WEBP') return 'image/webp';
+  if (upper === 'PNG') return 'image/png';
+  if (upper === 'AVIF') return 'image/avif';
+  return 'image/gif';
+}
+
+function toHexByte(n: number): string {
+  return n.toString(16).padStart(2, '0').toUpperCase();
+}
+
+function loadOffscreenImage(src: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
 export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const { t, i18n } = useTranslation('common');
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const transformLayerRef = useRef<HTMLDivElement | null>(null);
+  const minimapViewportRef = useRef<HTMLDivElement | null>(null);
+  const lastTileSignatureRef = useRef<string>('');
+  const loadedTilesRef = useRef<Set<string>>(new Set());
+  const prevTilesRef = useRef<TileCoord[]>([]);
   const baseImgRef = useRef<HTMLImageElement | null>(null);
+  const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animDecoderRef = useRef<WebImageDecoderInstance | null>(null);
+  const animDecoderPromiseRef = useRef<Promise<WebImageDecoderInstance | null> | null>(null);
+  const animDecoderEpochRef = useRef<number>(0);
+  const animSeqRef = useRef<number>(0);
+  const eyedropperCacheRef = useRef<{
+    key: string;
+    canvas: HTMLCanvasElement;
+    scaleX: number;
+    scaleY: number;
+  } | null>(null);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const inertiaRafRef = useRef<number | null>(null);
+  const mountPerfRef = useRef<number>(performance.now());
+  const firstFrameRecordedRef = useRef<boolean>(false);
   const dragRef = useRef<{
     active: boolean;
     lastX: number;
@@ -83,11 +152,19 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     parsePersistedImageState(tab.view_state);
 
   const [info, setInfo] = useState<ImageDocumentInfo | null>(null);
-  const [siblings, setSiblings] = useState<ImageSiblingItem[]>([]);
+  const [rawSiblings, setRawSiblings] = useState<ImageSiblingItem[]>(
+    () => getCachedImageSiblings(tab.uri)?.items ?? [],
+  );
+  const sortMode = useImageSessionPrefs((s) => s.sortMode);
+  const setSortMode = useImageSessionPrefs((s) => s.setSortMode);
+  const siblings = useMemo(
+    () => sortImageSiblings(rawSiblings, sortMode, i18n.language),
+    [rawSiblings, sortMode, i18n.language],
+  );
   const [scale, setScale] = useState<number>(savedView?.scale ?? 1);
   const [tx, setTx] = useState<number>(savedView?.tx ?? 450);
   const [ty, setTy] = useState<number>(savedView?.ty ?? 310);
-  const [rotation, setRotation] = useState<number>(savedView?.rotation ?? 0);
+  const [rotation, setRotation] = useState<number>(normalizeRotation(savedView?.rotation ?? 0));
   const [flipH, setFlipH] = useState<boolean>(savedView?.flipH ?? false);
   const [flipV, setFlipV] = useState<boolean>(savedView?.flipV ?? false);
   const stageBg = useImageSessionPrefs((s) => s.stageBg);
@@ -100,6 +177,24 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const showInfo = useImageSessionPrefs((s) => s.infoOpen);
   const setShowInfo = useImageSessionPrefs((s) => s.setInfoOpen);
   const [zoomMenuOpen, setZoomMenuOpen] = useState<boolean>(false);
+  const [baseImgLoaded, setBaseImgLoaded] = useState<boolean>(false);
+  const [imageLoadError, setImageLoadError] = useState<boolean>(false);
+  const [showLoadingHint, setShowLoadingHint] = useState<boolean>(false);
+  const [hudText, setHudText] = useState<string | null>(null);
+  const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const [animPaused, setAnimPaused] = useState<boolean>(false);
+  const [animFrameIndex, setAnimFrameIndex] = useState<number>(0);
+  const [animFrameCount, setAnimFrameCount] = useState<number | null>(null);
+  const [eyedropperLocked, setEyedropperLocked] = useState<boolean>(false);
+  const [altHeld, setAltHeld] = useState<boolean>(false);
+  const [probeSample, setProbeSample] = useState<{
+    x: number;
+    y: number;
+    hex: string | null;
+    rgba: string | null;
+  } | null>(null);
+  const [heldTiles, setHeldTiles] = useState<TileCoord[]>([]);
+  const hudTimerRef = useRef<number | null>(null);
 
   const initialFitKind: ImageFitKind = savedView?.fitKind
     ? savedView.fitKind
@@ -149,7 +244,20 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     if (inertiaRafRef.current !== null) {
       window.cancelAnimationFrame(inertiaRafRef.current);
       inertiaRafRef.current = null;
+      setTx(latestRef.current.tx);
+      setTy(latestRef.current.ty);
     }
+  }, []);
+
+  const flashHud = useCallback((label: string) => {
+    setHudText(label);
+    if (hudTimerRef.current !== null) {
+      window.clearTimeout(hudTimerRef.current);
+    }
+    hudTimerRef.current = window.setTimeout(() => {
+      setHudText(null);
+      hudTimerRef.current = null;
+    }, 900);
   }, []);
 
   const persistImageState = useCallback(async () => {
@@ -183,13 +291,55 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   }, [tab.doc_id]);
 
   useEffect(() => {
+    mountPerfRef.current = performance.now();
+    firstFrameRecordedRef.current = false;
+    setBaseImgLoaded(false);
+    setImageLoadError(false);
+    setShowLoadingHint(false);
+    setContextMenuPos(null);
+    setAnimPaused(false);
+    setAnimFrameIndex(0);
+    setAnimFrameCount(null);
+    setProbeSample(null);
+    eyedropperCacheRef.current = null;
+    lastTileSignatureRef.current = '';
+    loadedTilesRef.current.clear();
+    prevTilesRef.current = [];
+    setHeldTiles([]);
+    animDecoderEpochRef.current += 1;
+    animDecoderPromiseRef.current = null;
+    animDecoderRef.current?.close();
+    animDecoderRef.current = null;
     const unregister = registerViewerFlusher(tab.doc_id, persistImageState);
     return () => {
       stopInertia();
+      animSeqRef.current += 1;
+      animDecoderEpochRef.current += 1;
+      animDecoderPromiseRef.current = null;
+      animDecoderRef.current?.close();
+      animDecoderRef.current = null;
+      if (typeof document !== 'undefined' && document.documentElement.dataset.ovPrint === 'image') {
+        delete document.documentElement.dataset.ovPrint;
+      }
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+        hudTimerRef.current = null;
+      }
       unregister();
       void persistImageState();
     };
   }, [tab.doc_id, stopInertia, persistImageState]);
+
+  useEffect(() => {
+    if (info && (baseImgLoaded || imageLoadError)) {
+      setShowLoadingHint(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setShowLoadingHint(true);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [info, baseImgLoaded, imageLoadError]);
 
   useEffect(() => {
     if (!info) return;
@@ -252,16 +402,9 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
 
   useEffect(() => {
     let cancelled = false;
-    async function initImage() {
-      const [docInfo, rawSiblings] = await Promise.all([
-        engineClient.imageGetInfo(tab.doc_id),
-        engineClient.imageListSiblings(tab.doc_id),
-      ]);
-      if (cancelled) return;
 
-      const collator = new Intl.Collator(i18n.language, { numeric: true, sensitivity: 'base' });
-      const sorted = [...rawSiblings].sort((a, b) => collator.compare(a.display_name, b.display_name));
-      setSiblings(sorted);
+    void engineClient.imageGetInfo(tab.doc_id).then((docInfo) => {
+      if (cancelled) return;
       setInfo(docInfo);
 
       const curSaved =
@@ -285,6 +428,20 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           setFitKind(targetKind);
         }
       }
+    });
+
+    const cachedSiblings = getCachedImageSiblings(tab.uri)?.items ?? [];
+    setRawSiblings(cachedSiblings);
+
+    void engineClient.imageListSiblings(tab.doc_id).then((fetchedSiblings) => {
+      if (cancelled) return;
+      setCachedImageSiblings(tab.uri, fetchedSiblings);
+      const sorted = sortImageSiblings(
+        fetchedSiblings,
+        useImageSessionPrefs.getState().sortMode,
+        i18n.language,
+      );
+      setRawSiblings(fetchedSiblings);
 
       const idx = sorted.findIndex((s) => s.uri === tab.uri);
       if (idx >= 0) {
@@ -294,8 +451,8 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
         const neighborUris = neighborIndices.map((i) => sorted[i].uri);
         void engineClient.imagePrefetch(neighborUris);
       }
-    }
-    void initImage();
+    });
+
     return () => {
       cancelled = true;
     };
@@ -335,26 +492,34 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
 
   const selectSiblingUri = useCallback(
     (targetUri: string) => {
-      const others = siblings.filter((s) => s.uri !== targetUri && s.uri !== tab.uri).map((s) => s.uri);
-      onNavigateUri(targetUri, others.slice(0, 3));
+      onNavigateUri(targetUri, []);
     },
-    [siblings, tab.uri, onNavigateUri],
+    [onNavigateUri],
   );
 
   const zoomAtPoint = useCallback(
-    (nextScaleRaw: number, cx: number, cy: number) => {
+    (nextScaleRaw: number, cx: number, cy: number, showHud = true) => {
       stopInertia();
+      const curScale = latestRef.current.scale;
+      const curTx = latestRef.current.tx;
+      const curTy = latestRef.current.ty;
       const nextScale = clampImageScale(nextScaleRaw);
-      const ratio = nextScale / Math.max(MIN_IMAGE_SCALE, scale);
-      const rawTx = cx - (cx - tx) * ratio;
-      const rawTy = cy - (cy - ty) * ratio;
+      const ratio = nextScale / Math.max(MIN_IMAGE_SCALE, curScale);
+      const rawTx = cx - (cx - curTx) * ratio;
+      const rawTy = cy - (cy - curTy) * ratio;
       const clamped = clampImagePan(rawTx, rawTy, nextScale, info, rotation, stageSize.w, stageSize.h);
       setFitKind('custom');
+      latestRef.current.tx = clamped.tx;
+      latestRef.current.ty = clamped.ty;
+      latestRef.current.scale = nextScale;
       setTx(clamped.tx);
       setTy(clamped.ty);
       setScale(nextScale);
+      if (showHud) {
+        flashHud(t('image_viewer.zoom_percent', { zoom: Math.round(nextScale * 100) }));
+      }
     },
-    [scale, tx, ty, info, rotation, stageSize.w, stageSize.h, stopInertia],
+    [info, rotation, stageSize.w, stageSize.h, stopInertia, flashHud, t],
   );
 
   const applyFit = useCallback(() => {
@@ -362,28 +527,40 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     stopInertia();
     const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'window');
     setFitKind('window');
+    latestRef.current.tx = fit.tx;
+    latestRef.current.ty = fit.ty;
+    latestRef.current.scale = fit.scale;
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
-  }, [info, rotation, stageSize.w, stageSize.h, stopInertia]);
+    flashHud(t('image_viewer.fit_window'));
+  }, [info, rotation, stageSize.w, stageSize.h, stopInertia, flashHud, t]);
 
   const applyFitWidth = useCallback(() => {
     if (!info) return;
     stopInertia();
     const fit = computeImageFitTransform(info, rotation, stageSize.w, stageSize.h, 'width');
     setFitKind('width');
+    latestRef.current.tx = fit.tx;
+    latestRef.current.ty = fit.ty;
+    latestRef.current.scale = fit.scale;
     setScale(fit.scale);
     setTx(fit.tx);
     setTy(fit.ty);
-  }, [info, rotation, stageSize.w, stageSize.h, stopInertia]);
+    flashHud(t('image_viewer.fit_width'));
+  }, [info, rotation, stageSize.w, stageSize.h, stopInertia, flashHud, t]);
 
   const applyActualSize = useCallback(() => {
     stopInertia();
     setFitKind('custom');
+    latestRef.current.tx = stageSize.w / 2;
+    latestRef.current.ty = stageSize.h / 2;
+    latestRef.current.scale = 1;
     setScale(1);
     setTx(stageSize.w / 2);
     setTy(stageSize.h / 2);
-  }, [stageSize.w, stageSize.h, stopInertia]);
+    flashHud(t('image_viewer.actual_size'));
+  }, [stageSize.w, stageSize.h, stopInertia, flashHud, t]);
 
   useEffect(() => {
     return registerViewportFitController(tab.doc_id, {
@@ -398,32 +575,303 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const rotateBy = useCallback(
     (deltaDeg: number) => {
       stopInertia();
-      setRotation((r) => {
-        const next = r + deltaDeg;
-        if (info && fitKind !== 'custom') {
-          const fit = computeImageFitTransform(info, next, stageSize.w, stageSize.h, fitKind);
-          setScale(fit.scale);
-          setTx(fit.tx);
-          setTy(fit.ty);
-        }
-        return next;
-      });
+      const next = normalizeRotation(latestRef.current.rotation + deltaDeg);
+      latestRef.current.rotation = next;
+      setRotation(next);
+      if (info && fitKind !== 'custom') {
+        const fit = computeImageFitTransform(info, next, stageSize.w, stageSize.h, fitKind);
+        latestRef.current.scale = fit.scale;
+        latestRef.current.tx = fit.tx;
+        latestRef.current.ty = fit.ty;
+        setScale(fit.scale);
+        setTx(fit.tx);
+        setTy(fit.ty);
+      }
+      flashHud(`${next}°`);
     },
-    [info, fitKind, stageSize.w, stageSize.h, stopInertia],
+    [info, fitKind, stageSize.w, stageSize.h, stopInertia, flashHud],
   );
 
+  const animSupported = Boolean(
+    info?.is_animated &&
+      !info?.is_tiled &&
+      typeof window !== 'undefined' &&
+      'ImageDecoder' in window,
+  );
+  const eyedropperActive = Boolean(info && (eyedropperLocked || altHeld));
+
+  const ensureAnimDecoder = useCallback(async (): Promise<WebImageDecoderInstance | null> => {
+    if (!info || !animSupported) return null;
+    if (animDecoderRef.current) return animDecoderRef.current;
+    if (animDecoderPromiseRef.current) return animDecoderPromiseRef.current;
+    const Ctor = (window as unknown as { ImageDecoder?: WebImageDecoderCtor }).ImageDecoder;
+    if (!Ctor) return null;
+    const docIdAtStart = tab.doc_id;
+    const epoch = ++animDecoderEpochRef.current;
+    const task = (async () => {
+      const src = buildImageAssetUrl(docIdAtStart, 'raw');
+      const resp = await fetch(src, { cache: 'force-cache' });
+      if (!resp.ok) return null;
+      const buf = await resp.arrayBuffer();
+      const decoder = new Ctor({
+        data: buf,
+        type: mimeForAnimFormat(info.format),
+      });
+      await decoder.tracks.ready;
+      if (animDecoderEpochRef.current !== epoch) {
+        decoder.close();
+        return null;
+      }
+      animDecoderRef.current = decoder;
+      const count = decoder.tracks.selectedTrack?.frameCount ?? null;
+      setAnimFrameCount(count);
+      return decoder;
+    })().finally(() => {
+      if (animDecoderEpochRef.current === epoch) {
+        animDecoderPromiseRef.current = null;
+      }
+    });
+    animDecoderPromiseRef.current = task;
+    return task;
+  }, [info, animSupported, tab.doc_id]);
+
+  const showAnimFrame = useCallback(
+    async (targetIdx: number) => {
+      if (!info) return;
+      const seq = ++animSeqRef.current;
+      try {
+        const decoder = await ensureAnimDecoder();
+        if (!decoder || seq !== animSeqRef.current) return;
+        const total = decoder.tracks.selectedTrack?.frameCount ?? animFrameCount ?? 1;
+        const wrapped = ((targetIdx % total) + total) % total;
+        const decoded = await decoder.decode({ frameIndex: wrapped });
+        if (seq !== animSeqRef.current) {
+          decoded.image.close();
+          return;
+        }
+        const canvas = animCanvasRef.current;
+        if (canvas) {
+          canvas.width = info.width;
+          canvas.height = info.height;
+          const ctx = canvas.getContext('2d');
+          ctx?.clearRect(0, 0, info.width, info.height);
+          ctx?.drawImage(decoded.image, 0, 0, info.width, info.height);
+        }
+        decoded.image.close();
+        eyedropperCacheRef.current = null;
+        setAnimFrameIndex(wrapped);
+        setAnimFrameCount(total);
+      } catch {
+        // Ignore decode errors on malformed/unsupported animated frames
+      }
+    },
+    [info, ensureAnimDecoder, animFrameCount],
+  );
+
+  const toggleAnimPause = useCallback(() => {
+    if (!animSupported) return;
+    if (animPaused) {
+      setAnimPaused(false);
+      eyedropperCacheRef.current = null;
+    } else {
+      setAnimPaused(true);
+      void showAnimFrame(animFrameIndex);
+    }
+  }, [animSupported, animPaused, animFrameIndex, showAnimFrame]);
+
+  const stepAnimFrame = useCallback(
+    (delta: number) => {
+      if (!animSupported) return;
+      const nextBase = animFrameIndex + delta;
+      setAnimPaused(true);
+      void showAnimFrame(nextBase);
+    },
+    [animSupported, animFrameIndex, showAnimFrame],
+  );
+
+  const handleCopyImage = useCallback(async () => {
+    if (!info) return;
+    let source: HTMLImageElement | HTMLCanvasElement | null =
+      animPaused && animCanvasRef.current ? animCanvasRef.current : baseImgRef.current;
+    if (info.is_tiled) {
+      const highRes = await loadOffscreenImage(buildImageAssetUrl(tab.doc_id, 'copy-image'));
+      if (highRes) {
+        source = highRes;
+      }
+    }
+    if (!source) return;
+    const rendered = renderImageElementToRgba(
+      source,
+      info.width,
+      info.height,
+      rotation,
+      flipH,
+      flipV,
+    );
+    if (!rendered) return;
+    try {
+      const copied = await engineClient.copySnapshotToClipboard(
+        rendered.width,
+        rendered.height,
+        rendered.rgba,
+      );
+      if (copied) {
+        flashHud(t('image_viewer.copied_image'));
+      }
+    } catch {
+      // Ignore clipboard write errors in restricted environments
+    }
+  }, [info, tab.doc_id, animPaused, rotation, flipH, flipV, flashHud, t]);
+
+  const handleCopyPath = useCallback(async () => {
+    const loc = formatResourceUriLocation(tab.uri, tab.metadata.title);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(loc.fullPath);
+        flashHud(t('menu.path_copied'));
+      } catch {
+        // Ignore clipboard denial
+      }
+    }
+  }, [tab.uri, tab.metadata.title, flashHud, t]);
+
+  const handleRevealInFolder = useCallback(() => {
+    void engineClient.revealInFileManager(tab.uri);
+  }, [tab.uri]);
+
+  const handleResetView = useCallback(() => {
+    stopInertia();
+    setRotation(0);
+    latestRef.current.rotation = 0;
+    setFlipH(false);
+    setFlipV(false);
+    setPixelated(false);
+    setEyedropperLocked(false);
+    setStageBg('auto');
+    setCheckerMode('auto');
+    if (info) {
+      const fit = computeImageFitTransform(info, 0, stageSize.w, stageSize.h, 'window');
+      setFitKind('window');
+      latestRef.current.scale = fit.scale;
+      latestRef.current.tx = fit.tx;
+      latestRef.current.ty = fit.ty;
+      setScale(fit.scale);
+      setTx(fit.tx);
+      setTy(fit.ty);
+    }
+    flashHud(t('image_viewer.reset_view'));
+  }, [info, stageSize.w, stageSize.h, stopInertia, setStageBg, setCheckerMode, flashHud, t]);
+
+  const handlePrintImage = useCallback(() => {
+    if (!info || imageLoadError || typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+    const rootEl = document.documentElement;
+    rootEl.dataset.ovPrint = 'image';
+    const cleanup = () => {
+      if (rootEl.dataset.ovPrint === 'image') {
+        delete rootEl.dataset.ovPrint;
+      }
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    try {
+      window.print();
+    } catch {
+      cleanup();
+    }
+  }, [info, imageLoadError]);
+
   useEffect(() => {
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        setAltHeld(false);
+      }
+    };
+    const onBlur = () => setAltHeld(false);
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
         return;
       }
-      if (e.key === 'ArrowLeft') {
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        return;
+      }
+      if (e.key === 'Alt' && !e.ctrlKey && !e.metaKey) {
+        setAltHeld(true);
+        return;
+      }
+      if (e.key === 'Escape' && eyedropperLocked && !zoomMenuOpen && !contextMenuPos) {
+        e.preventDefault();
+        setEyedropperLocked(false);
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        handlePrintImage();
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+        if (!window.getSelection()?.toString()) {
+          e.preventDefault();
+          void handleCopyImage();
+        }
+        return;
+      }
+      if (mod && !e.altKey && e.key === '0') {
+        e.preventDefault();
+        applyFit();
+        return;
+      }
+      if (e.key === 'F11' && !mod && !e.altKey) {
+        e.preventDefault();
+        const st = useAppStore.getState();
+        st.setZenMode(!st.zenMode);
+        return;
+      }
+      if (mod || e.altKey) {
+        return;
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'Backspace') {
         e.preventDefault();
         stepSibling(-1);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         stepSibling(1);
+      } else if (e.key === ' ' || e.code === 'Space') {
+        if (siblings.length > 1) {
+          e.preventDefault();
+          stepSibling(e.shiftKey ? -1 : 1);
+        }
+      } else if (e.key === 'Home') {
+        if (siblings.length > 1) {
+          e.preventDefault();
+          selectSiblingUri(siblings[0].uri);
+        }
+      } else if (e.key === 'End') {
+        if (siblings.length > 1) {
+          e.preventDefault();
+          selectSiblingUri(siblings[siblings.length - 1].uri);
+        }
+      } else if (e.key === 'k' || e.key === 'K') {
+        if (animSupported) {
+          e.preventDefault();
+          toggleAnimPause();
+        }
+      } else if (e.key === ',') {
+        if (animSupported) {
+          e.preventDefault();
+          stepAnimFrame(-1);
+        }
+      } else if (e.key === '.') {
+        if (animSupported) {
+          e.preventDefault();
+          stepAnimFrame(1);
+        }
+      } else if (e.key === 'e' || e.key === 'E') {
+        e.preventDefault();
+        setEyedropperLocked((v) => !v);
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         zoomAtPoint(scale * 1.25, stageSize.w / 2, stageSize.h / 2);
@@ -465,9 +913,17 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [
     stepSibling,
+    selectSiblingUri,
+    siblings,
     zoomAtPoint,
     scale,
     stageSize.w,
@@ -476,7 +932,14 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     applyFitWidth,
     applyActualSize,
     rotateBy,
-    siblings.length,
+    handleCopyImage,
+    handlePrintImage,
+    eyedropperLocked,
+    zoomMenuOpen,
+    contextMenuPos,
+    animSupported,
+    toggleAnimPause,
+    stepAnimFrame,
     checkerMode,
     showFilmstrip,
     showInfo,
@@ -487,6 +950,26 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
 
   function handleWheel(e: WheelEvent<HTMLDivElement>) {
     e.preventDefault();
+    if (fitKind === 'width' && panCaps.y && !e.ctrlKey && !e.metaKey) {
+      stopInertia();
+      const delta = e.deltaY * (e.deltaMode === 1 ? 36 : 1);
+      const dx = e.shiftKey && panCaps.x ? -delta : -e.deltaX;
+      const dy = e.shiftKey && panCaps.x ? 0 : -delta;
+      const clamped = clampImagePan(
+        latestRef.current.tx + dx,
+        latestRef.current.ty + dy,
+        latestRef.current.scale,
+        info,
+        latestRef.current.rotation,
+        stageSize.w,
+        stageSize.h,
+      );
+      latestRef.current.tx = clamped.tx;
+      latestRef.current.ty = clamped.ty;
+      setTx(clamped.tx);
+      setTy(clamped.ty);
+      return;
+    }
     const rect = stageRef.current?.getBoundingClientRect();
     const cx = rect ? e.clientX - rect.left : stageSize.w / 2;
     const cy = rect ? e.clientY - rect.top : stageSize.h / 2;
@@ -508,8 +991,97 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     applyFit();
   }
 
+  const maxSvgEdge = info ? Math.max(1, info.width, info.height) : 1;
+  const maxSafeSvgFactor = Math.max(1, Math.floor(4096 / maxSvgEdge));
+  const svgRasterFactor =
+    info?.is_svg && scale > 1
+      ? Math.min(
+          8,
+          maxSafeSvgFactor,
+          Math.max(1, Math.ceil(scale * (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1))),
+        )
+      : 1;
+
+  const samplePixelAtClient = useCallback(
+    (clientX: number, clientY: number) => {
+      if (!info) return null;
+      const rect = stageRef.current?.getBoundingClientRect();
+      const cx = rect ? clientX - rect.left : clientX;
+      const cy = rect ? clientY - rect.top : clientY;
+      const pt = screenPointToImagePixel(cx, cy, tx, ty, scale, rotation, flipH, flipV, info);
+      if (!pt) {
+        setProbeSample(null);
+        return null;
+      }
+
+      let hex: string | null = null;
+      let rgba: string | null = null;
+      try {
+        const source = animPaused && animCanvasRef.current ? animCanvasRef.current : baseImgRef.current;
+        if (source) {
+          const srcKey = `${tab.doc_id}:${animPaused ? animFrameIndex : 'live'}:svg${svgRasterFactor}`;
+          let entry = eyedropperCacheRef.current;
+          if (!entry || entry.key !== srcKey) {
+            const natW =
+              source instanceof HTMLCanvasElement ? source.width : source.naturalWidth;
+            const natH =
+              source instanceof HTMLCanvasElement ? source.height : source.naturalHeight;
+            if (natW > 0 && natH > 0) {
+              const capScale = Math.min(1, 4096 / Math.max(natW, natH));
+              const cw = Math.max(1, Math.round(natW * capScale));
+              const ch = Math.max(1, Math.round(natH * capScale));
+              const off = document.createElement('canvas');
+              off.width = cw;
+              off.height = ch;
+              const octx = off.getContext('2d', { willReadFrequently: true });
+              if (octx) {
+                octx.drawImage(source, 0, 0, cw, ch);
+                entry = {
+                  key: srcKey,
+                  canvas: off,
+                  scaleX: cw / Math.max(1, info.width),
+                  scaleY: ch / Math.max(1, info.height),
+                };
+                eyedropperCacheRef.current = entry;
+              }
+            }
+          }
+          if (entry) {
+            const octx = entry.canvas.getContext('2d', { willReadFrequently: true });
+            const sx = Math.min(entry.canvas.width - 1, Math.max(0, Math.floor(pt.x * entry.scaleX)));
+            const sy = Math.min(entry.canvas.height - 1, Math.max(0, Math.floor(pt.y * entry.scaleY)));
+            const px = octx?.getImageData(sx, sy, 1, 1).data;
+            if (px) {
+              hex = `#${toHexByte(px[0])}${toHexByte(px[1])}${toHexByte(px[2])}`;
+              const alpha = +(px[3] / 255).toFixed(2);
+              rgba = `rgba(${px[0]}, ${px[1]}, ${px[2]}, ${alpha})`;
+            }
+          }
+        }
+      } catch {
+        // Gracefully report coordinates when canvas pixel readout is unavailable
+      }
+      const nextSample = { x: pt.x, y: pt.y, hex, rgba };
+      setProbeSample(nextSample);
+      return nextSample;
+    },
+    [info, tx, ty, scale, rotation, flipH, flipV, animPaused, animFrameIndex, svgRasterFactor, tab.doc_id],
+  );
+
   function handlePointerDown(e: PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || !panCaps.any) return;
+    if (e.button !== 0) return;
+    if (eyedropperActive) {
+      const sample = samplePixelAtClient(e.clientX, e.clientY);
+      const copyVal = sample?.hex ?? (sample ? `${sample.x}, ${sample.y}` : null);
+      if (copyVal && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(copyVal).catch(() => {});
+      }
+      if (sample?.hex) {
+        flashHud(t('image_viewer.copied_color', { hex: sample.hex }));
+      }
+      return;
+    }
+    if (!panCaps.any) return;
     stopInertia();
     dragRef.current = {
       active: true,
@@ -521,7 +1093,58 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     e.currentTarget.setPointerCapture?.(e.pointerId);
   }
 
+  function applyDomPan(nextTx: number, nextTy: number) {
+    latestRef.current.tx = nextTx;
+    latestRef.current.ty = nextTy;
+    if (!info) {
+      setTx(nextTx);
+      setTy(nextTy);
+      return;
+    }
+    const cur = latestRef.current;
+    if (transformLayerRef.current) {
+      transformLayerRef.current.style.transform = `translate3d(${nextTx - info.width / 2}px, ${nextTy - info.height / 2}px, 0) scale(${cur.scale}) scale(${cur.flipH ? -1 : 1}, ${cur.flipV ? -1 : 1}) rotate(${cur.rotation}deg)`;
+    }
+    if (minimapViewportRef.current) {
+      const m = computeMinimapMetrics(
+        info,
+        cur.scale,
+        nextTx,
+        nextTy,
+        cur.rotation,
+        stageSize.w,
+        stageSize.h,
+      );
+      const vpStyle = minimapViewportRef.current.style;
+      vpStyle.left = `${m.rectLeft}px`;
+      vpStyle.top = `${m.rectTop}px`;
+      vpStyle.width = `${m.rectW}px`;
+      vpStyle.height = `${m.rectH}px`;
+    }
+    if (info.is_tiled) {
+      const tiles = computeVisibleImageTiles(
+        info,
+        cur.scale,
+        nextTx,
+        nextTy,
+        cur.rotation,
+        stageSize.w,
+        stageSize.h,
+      );
+      const sig = tiles.map((tile) => `${tile.z}:${tile.x}:${tile.y}`).join(',');
+      if (sig !== lastTileSignatureRef.current) {
+        lastTileSignatureRef.current = sig;
+        setTx(nextTx);
+        setTy(nextTy);
+      }
+    }
+  }
+
   function handlePointerMove(e: PointerEvent<HTMLDivElement>) {
+    if (eyedropperActive && !dragRef.current.active) {
+      samplePixelAtClient(e.clientX, e.clientY);
+      return;
+    }
     if (!dragRef.current.active || !panCaps.any) return;
     const dx = panCaps.x ? e.clientX - dragRef.current.lastX : 0;
     const dy = panCaps.y ? e.clientY - dragRef.current.lastY : 0;
@@ -529,15 +1152,21 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     dragRef.current.lastY = e.clientY;
     dragRef.current.vx = dx;
     dragRef.current.vy = dy;
-    setFitKind('custom');
-    setTx((prevTx) => {
-      const next = prevTx + dx;
-      return clampImagePan(next, ty, scale, info, rotation, stageSize.w, stageSize.h).tx;
-    });
-    setTy((prevTy) => {
-      const next = prevTy + dy;
-      return clampImagePan(tx, next, scale, info, rotation, stageSize.w, stageSize.h).ty;
-    });
+    if (latestRef.current.fitKind !== 'custom') {
+      latestRef.current.fitKind = 'custom';
+      latestRef.current.fitMode = false;
+      setFitKind('custom');
+    }
+    const clamped = clampImagePan(
+      latestRef.current.tx + dx,
+      latestRef.current.ty + dy,
+      latestRef.current.scale,
+      info,
+      latestRef.current.rotation,
+      stageSize.w,
+      stageSize.h,
+    );
+    applyDomPan(clamped.tx, clamped.ty);
   }
 
   function handlePointerUp() {
@@ -546,24 +1175,46 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     if (!panCaps.any) return;
     let vx = dragRef.current.vx;
     let vy = dragRef.current.vy;
-    if (Math.hypot(vx, vy) < 1.8) return;
+    if (Math.hypot(vx, vy) < 1.8) {
+      setTx(latestRef.current.tx);
+      setTy(latestRef.current.ty);
+      return;
+    }
 
     const tick = () => {
       vx *= 0.9;
       vy *= 0.9;
       if (Math.hypot(vx, vy) < 0.25) {
         inertiaRafRef.current = null;
+        setTx(latestRef.current.tx);
+        setTy(latestRef.current.ty);
         return;
       }
-      setTx((prevTx) =>
-        clampImagePan(prevTx + vx, latestRef.current.ty, latestRef.current.scale, info, latestRef.current.rotation, stageSize.w, stageSize.h).tx,
+      const clamped = clampImagePan(
+        latestRef.current.tx + vx,
+        latestRef.current.ty + vy,
+        latestRef.current.scale,
+        info,
+        latestRef.current.rotation,
+        stageSize.w,
+        stageSize.h,
       );
-      setTy((prevTy) =>
-        clampImagePan(latestRef.current.tx, prevTy + vy, latestRef.current.scale, info, latestRef.current.rotation, stageSize.w, stageSize.h).ty,
-      );
+      applyDomPan(clamped.tx, clamped.ty);
       inertiaRafRef.current = window.requestAnimationFrame(tick);
     };
     inertiaRafRef.current = window.requestAnimationFrame(tick);
+  }
+
+  function handleStageContextMenu(e: ReactMouseEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 224;
+    const menuHeight = 264;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const x = Math.max(8, Math.min(e.clientX, vw - menuWidth - 8));
+    const y = Math.max(8, Math.min(e.clientY, vh - menuHeight - 8));
+    setContextMenuPos({ x, y });
   }
 
   const panCaps = canImagePan(info, scale, rotation, stageSize.w, stageSize.h);
@@ -571,6 +1222,48 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
   const visibleTiles = useMemo(
     () => computeVisibleImageTiles(info, scale, tx, ty, rotation, stageSize.w, stageSize.h),
     [info, scale, tx, ty, rotation, stageSize.w, stageSize.h],
+  );
+  lastTileSignatureRef.current = visibleTiles
+    .map((tile) => `${tile.z}:${tile.x}:${tile.y}`)
+    .join(',');
+
+  useEffect(() => {
+    const prev = prevTilesRef.current;
+    const prevZ = prev[0]?.z;
+    const nextZ = visibleTiles[0]?.z;
+    prevTilesRef.current = visibleTiles;
+    if (visibleTiles.length === 0) {
+      setHeldTiles([]);
+      return;
+    }
+    const allNewLoaded = visibleTiles.every((t) =>
+      loadedTilesRef.current.has(`${t.z}-${t.x}-${t.y}`),
+    );
+    if (allNewLoaded) {
+      setHeldTiles([]);
+      return;
+    }
+    if (prevZ !== undefined && nextZ !== undefined && prevZ !== nextZ) {
+      const readyPrev = prev.filter((t) =>
+        loadedTilesRef.current.has(`${t.z}-${t.x}-${t.y}`),
+      );
+      if (readyPrev.length > 0) {
+        setHeldTiles(readyPrev);
+      }
+    }
+  }, [visibleTiles]);
+
+  const handleTileReady = useCallback(
+    (tileKey: string) => {
+      loadedTilesRef.current.add(tileKey);
+      if (
+        visibleTiles.length > 0 &&
+        visibleTiles.every((t) => loadedTilesRef.current.has(`${t.z}-${t.x}-${t.y}`))
+      ) {
+        setHeldTiles([]);
+      }
+    },
+    [visibleTiles],
   );
 
   const backdropStyle = resolveStageBackdropStyle(stageBg);
@@ -593,11 +1286,6 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     ? buildImageAssetUrl(tab.doc_id, info.is_tiled ? 'preview' : 'raw')
     : '';
 
-  const svgRasterFactor =
-    info?.is_svg && scale > 1
-      ? Math.min(8, Math.max(1, Math.ceil(scale * (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1))))
-      : 1;
-
   const imgStyle: CSSProperties = {
     imageOrientation: 'from-image',
     imageRendering: pixelated ? 'pixelated' : 'auto',
@@ -611,11 +1299,45 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     height: info ? `${info.height}px` : undefined,
     transformOrigin: 'center center',
     transform: info
-      ? `translate3d(${tx - info.width / 2}px, ${ty - info.height / 2}px, 0) scale(${scale}) rotate(${rotation}deg) scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1})`
+      ? `translate3d(${tx - info.width / 2}px, ${ty - info.height / 2}px, 0) scale(${scale}) scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1}) rotate(${rotation}deg)`
       : undefined,
     willChange: 'transform',
     '--ov-checker-size': `${screenConstantCheckerPx}px`,
   };
+
+  const handleBaseImageReady = () => {
+    setBaseImgLoaded(true);
+    setImageLoadError(false);
+    if (!firstFrameRecordedRef.current) {
+      firstFrameRecordedRef.current = true;
+      const store = useAppStore.getState();
+      const docStart = store.consumeDocStartPerf(tab.doc_id);
+      if (docStart !== undefined) {
+        const e2eMs = Math.max(1, Math.round(performance.now() - docStart));
+        store.updateTabOpenMs(tab.doc_id, e2eMs);
+      } else {
+        const renderMs = Math.max(0, Math.round(performance.now() - mountPerfRef.current));
+        if (tab.open_ms === 0 && renderMs > 0) {
+          store.updateTabOpenMs(tab.doc_id, renderMs);
+        }
+      }
+    }
+  };
+
+  const handleBaseImageError = () => {
+    setBaseImgLoaded(true);
+    setImageLoadError(true);
+  };
+
+  const hasResettableState =
+    rotation !== 0 ||
+    flipH ||
+    flipV ||
+    pixelated ||
+    eyedropperLocked ||
+    stageBg !== 'auto' ||
+    checkerMode !== 'auto' ||
+    fitKind === 'custom';
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -630,17 +1352,34 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onDoubleClick={handleDoubleClick}
+          onContextMenu={handleStageContextMenu}
           style={{ backgroundColor: backdropStyle.backgroundColor }}
           className={`group relative min-h-0 flex-1 overflow-hidden select-none transition-colors duration-150 ${
-            panCaps.any ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+            eyedropperActive
+              ? 'cursor-crosshair'
+              : panCaps.any
+                ? 'cursor-grab active:cursor-grabbing'
+                : 'cursor-default'
           }`}
         >
-          {!info ? (
-            <div className="flex h-full items-center justify-center text-sm text-[var(--ov-muted)]">
+          {showLoadingHint && (!info || (!baseImgLoaded && !imageLoadError)) && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-sm text-[var(--ov-muted)]">
               {t('image_viewer.loading')}
+            </div>
+          )}
+
+          {!info ? null : imageLoadError ? (
+            <div
+              data-testid="image-load-error"
+              className="flex h-full items-center justify-center p-6 text-center"
+            >
+              <div className="max-w-sm rounded-lg border border-[var(--ov-border)] bg-[var(--ov-surface)] px-4 py-3 text-xs text-[var(--ov-muted)]">
+                {t('image_viewer.load_error')}
+              </div>
             </div>
           ) : (
             <div
+              ref={transformLayerRef}
               data-testid="image-transform-layer"
               className={`ov-image-frame ${showChecker ? 'ov-checkerboard' : ''}`}
               style={layerStyle}
@@ -660,6 +1399,8 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
                     alt={tab.metadata.title}
                     crossOrigin="anonymous"
                     draggable={false}
+                    onLoad={handleBaseImageReady}
+                    onError={handleBaseImageError}
                     className="block h-full w-full select-none object-contain"
                     style={imgStyle}
                   />
@@ -671,15 +1412,26 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
                   alt={tab.metadata.title}
                   crossOrigin="anonymous"
                   draggable={false}
-                  className="block h-full w-full select-none object-contain"
+                  onLoad={handleBaseImageReady}
+                  onError={handleBaseImageError}
+                  className={`block h-full w-full select-none object-contain ${animPaused ? 'invisible' : ''}`}
                   style={imgStyle}
                 />
               )}
-              {visibleTiles.map((tile) => (
+              {animPaused && (
+                <canvas
+                  ref={animCanvasRef}
+                  data-testid="image-anim-paused-canvas"
+                  width={info.width}
+                  height={info.height}
+                  className="pointer-events-none absolute inset-0 block h-full w-full"
+                  style={imgStyle}
+                />
+              )}
+              {heldTiles.map((tile) => (
                 <img
-                  key={`${tile.x}-${tile.y}`}
-                  data-testid={`image-tile-${tile.x}-${tile.y}`}
-                  src={buildImageAssetUrl(tab.doc_id, `tile/0/${tile.x}/${tile.y}`)}
+                  key={`held-${tile.z}-${tile.x}-${tile.y}`}
+                  src={buildImageAssetUrl(tab.doc_id, `tile/${tile.z}/${tile.x}/${tile.y}`)}
                   alt=""
                   draggable={false}
                   style={{
@@ -688,11 +1440,92 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
                     top: `${tile.top}px`,
                     width: `${tile.width}px`,
                     height: `${tile.height}px`,
+                    zIndex: 1,
+                    pointerEvents: 'none',
                     imageRendering: pixelated ? 'pixelated' : 'auto',
                   }}
                 />
               ))}
+              {visibleTiles.map((tile) => {
+                const tileKey = `${tile.z}-${tile.x}-${tile.y}`;
+                return (
+                  <img
+                    key={tileKey}
+                    data-testid={
+                      tile.z === 0
+                        ? `image-tile-${tile.x}-${tile.y}`
+                        : `image-tile-z${tile.z}-${tile.x}-${tile.y}`
+                    }
+                    src={buildImageAssetUrl(tab.doc_id, `tile/${tile.z}/${tile.x}/${tile.y}`)}
+                    alt=""
+                    decoding="async"
+                    draggable={false}
+                    onLoad={() => handleTileReady(tileKey)}
+                    onError={() => handleTileReady(tileKey)}
+                    style={{
+                      position: 'absolute',
+                      left: `${tile.left}px`,
+                      top: `${tile.top}px`,
+                      width: `${tile.width}px`,
+                      height: `${tile.height}px`,
+                      zIndex: 2,
+                      imageRendering: pixelated ? 'pixelated' : 'auto',
+                    }}
+                  />
+                );
+              })}
             </div>
+          )}
+
+          {hudText && (
+            <div
+              data-testid="image-hud-toast"
+              className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center"
+            >
+              <span className="ov-num rounded-full border border-white/15 bg-black/70 px-3 py-1 font-mono text-xs font-medium text-white shadow-md backdrop-blur-sm">
+                {hudText}
+              </span>
+            </div>
+          )}
+
+          {eyedropperActive && (
+            <div
+              data-testid="image-eyedropper-pill"
+              className={`pointer-events-none absolute start-3 z-20 inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/75 px-2.5 py-1 font-mono text-[11px] text-white shadow-lg backdrop-blur-md ${
+                animSupported ? 'bottom-13' : 'bottom-3'
+              }`}
+            >
+              {probeSample ? (
+                <>
+                  {probeSample.hex && (
+                    <span
+                      className="inline-block h-3 w-3 shrink-0 rounded-full border border-white/40"
+                      style={{ backgroundColor: probeSample.hex }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="ov-num">
+                    X:{probeSample.x} Y:{probeSample.y}
+                  </span>
+                  {probeSample.hex && <span className="font-semibold">{probeSample.hex}</span>}
+                  {probeSample.rgba && (
+                    <span className="hidden text-white/75 sm:inline">{probeSample.rgba}</span>
+                  )}
+                </>
+              ) : (
+                <span>{t('image_viewer.eyedropper_hint')}</span>
+              )}
+            </div>
+          )}
+
+          {animSupported && (
+            <ImageAnimationBar
+              paused={animPaused}
+              frameIndex={animFrameIndex}
+              frameCount={animFrameCount}
+              onTogglePause={toggleAnimPause}
+              onStepFrame={stepAnimFrame}
+            />
           )}
 
           {info && siblings.length > 1 && (
@@ -724,6 +1557,22 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
             </>
           )}
 
+          {info && !imageLoadError && (
+            <div data-testid="image-print-surface" className="hidden">
+              <img
+                src={baseSrc}
+                alt={tab.metadata.title}
+                style={{
+                  maxWidth: rotation === 90 || rotation === 270 ? '96vh' : '96vw',
+                  maxHeight: rotation === 90 || rotation === 270 ? '96vw' : '96vh',
+                  objectFit: 'contain',
+                  transform: `scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1}) rotate(${rotation}deg)`,
+                  imageOrientation: 'from-image',
+                }}
+              />
+            </div>
+          )}
+
           {info && (
             <ImageMinimap
               src={baseSrc}
@@ -736,6 +1585,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
               flipV={flipV}
               stageW={stageSize.w}
               stageH={stageSize.h}
+              viewportRef={minimapViewportRef}
               onPanToImagePoint={(nextTx, nextTy) => {
                 stopInertia();
                 const clamped = clampImagePan(
@@ -769,6 +1619,8 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           docId={tab.doc_id}
           currentUri={tab.uri}
           siblings={siblings}
+          sortMode={sortMode}
+          onChangeSortMode={setSortMode}
           onSelectUri={selectSiblingUri}
         />
       )}
@@ -810,9 +1662,9 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
               type="button"
               data-testid="image-filmstrip-toggle"
               aria-label={t('image_viewer.filmstrip_toggle')}
-              title={`${t('image_viewer.filmstrip_toggle')} (G)`}
+              aria-pressed={showFilmstrip}
               onClick={() => setShowFilmstrip(!showFilmstrip)}
-              className={`ov-btn-ghost shrink-0 px-2 ${showFilmstrip ? 'ov-btn-ghost-active' : ''}`}
+              className={`ov-btn-ghost ov-md-tool shrink-0 px-2 ${showFilmstrip ? 'ov-btn-ghost-active' : ''}`}
             >
               <IconFilmstrip size={14} />
             </button>
@@ -939,11 +1791,6 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
               ? t('image_viewer.fit_width')
               : t('image_viewer.fit_window')
           }
-          title={
-            fitKind === 'window'
-              ? `${t('image_viewer.fit_width')} (W)`
-              : `${t('image_viewer.fit_window')} (0 / F)`
-          }
           onClick={() => {
             if (fitKind === 'window') {
               applyFitWidth();
@@ -951,7 +1798,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
               applyFit();
             }
           }}
-          className={`ov-btn-ghost shrink-0 px-2 ${
+          className={`ov-btn-ghost ov-md-tool shrink-0 px-2 ${
             fitKind === 'width' ? 'ov-btn-ghost-active' : ''
           }`}
         >
@@ -964,18 +1811,16 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
         <button
           type="button"
           aria-label={t('image_viewer.rotate_ccw')}
-          title={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
           onClick={() => rotateBy(-90)}
-          className="ov-btn-ghost shrink-0 px-2"
+          className="ov-btn-ghost ov-md-tool shrink-0 px-2"
         >
           <IconRotateCcw size={14} />
         </button>
         <button
           type="button"
           aria-label={t('image_viewer.rotate_cw')}
-          title={`${t('image_viewer.rotate_cw')} (R)`}
           onClick={() => rotateBy(90)}
-          className="ov-btn-ghost shrink-0 px-2"
+          className="ov-btn-ghost ov-md-tool shrink-0 px-2"
         >
           <IconRotateCw size={14} />
         </button>
@@ -990,23 +1835,43 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           flipH={flipH}
           flipV={flipV}
           pixelated={pixelated}
+          eyedropperActive={eyedropperActive}
+          hasResettableState={hasResettableState}
           onChangeStageBg={setStageBg}
           onChangeCheckerMode={setCheckerMode}
           onToggleFlipH={() => setFlipH((v) => !v)}
           onToggleFlipV={() => setFlipV((v) => !v)}
           onTogglePixelated={() => setPixelated((v) => !v)}
+          onToggleEyedropper={() => setEyedropperLocked((v) => !v)}
+          onResetView={handleResetView}
         />
 
         <button
           type="button"
           aria-label={t('image_viewer.info_toggle')}
-          title={`${t('image_viewer.info_toggle')} (I)`}
+          aria-pressed={showInfo}
           onClick={() => setShowInfo(!showInfo)}
-          className={`ov-btn-ghost shrink-0 px-2 ${showInfo ? 'ov-btn-ghost-active' : ''}`}
+          className={`ov-btn-ghost ov-md-tool shrink-0 px-2 ${showInfo ? 'ov-btn-ghost-active' : ''}`}
         >
           <IconInfo size={14} />
         </button>
       </ViewerMenuControls>
+
+      {contextMenuPos && info && (
+        <ImageContextMenu
+          x={contextMenuPos.x}
+          y={contextMenuPos.y}
+          onClose={() => setContextMenuPos(null)}
+          onCopyImage={() => void handleCopyImage()}
+          onPrint={handlePrintImage}
+          onFitWindow={applyFit}
+          onActualSize={applyActualSize}
+          onRotateCcw={() => rotateBy(-90)}
+          onRotateCw={() => rotateBy(90)}
+          onCopyPath={() => void handleCopyPath()}
+          onRevealInFolder={handleRevealInFolder}
+        />
+      )}
 
       {/* Document-Specific Bottom Status Items */}
       <ViewerStatusItems>

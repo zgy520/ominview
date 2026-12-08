@@ -1,18 +1,22 @@
-use crate::exif_meta::{extract_exif, orientation_swaps_axes, ImageExifMetadata};
-use crate::provider::is_supported_image_name;
+use crate::exif_meta::{
+    extract_exif, extract_icc_profile_name, orientation_swaps_axes, parse_icc_desc_tag,
+    ImageExifMetadata,
+};
+use crate::provider::{is_avif_header, is_supported_image_name};
 use crate::svg_sanitize::sanitize_svg;
 use crate::tile_pyramid::{
-    apply_exif_orientation, build_decode_limits, decode_with_limits, encode_png, resize_max_edge,
-    ByteLruCache, TilePyramid, MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE, TILE_SIZE,
-    TILE_THRESHOLD,
+    apply_exif_orientation, build_cache_stamp, build_decode_limits, decode_with_limits,
+    decode_with_limits_and_icc, encode_png_arc, encode_png_with_icc_arc, resize_max_edge,
+    try_extract_exif_thumbnail, ByteLruCache, DecodedImagePool, SharedPreviewCache, TilePyramid,
+    MAX_THUMB_CACHE_BYTES, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE, TILE_SIZE, TILE_THRESHOLD,
 };
-use image::{AnimationDecoder, ImageDecoder, ImageFormat, ImageReader};
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use omniview_core::{
     AppError, AssetPayload, AssetProvider, DocumentCapabilities, DocumentMetadata, DocumentSession,
     InvokeContext, OutlineNode, ResourceHandle, ResourceUri, TextChunk, VfsAccessor,
 };
 use serde::{Deserialize, Serialize};
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
 const SMALL_IMAGE_THRESHOLD: u64 = 4 * 1024 * 1024;
@@ -27,6 +31,8 @@ pub struct ImageDocumentInfo {
     pub height: u32,
     pub format: String,
     pub color_space: String,
+    pub color_profile: Option<String>,
+    pub bit_depth: Option<u8>,
     pub has_alpha: bool,
     pub file_size: u64,
     pub is_animated: bool,
@@ -50,7 +56,7 @@ pub enum ImageAssetKind {
 
 enum ImagePayload {
     InMemory {
-        bytes: Vec<u8>,
+        bytes: Arc<[u8]>,
         mime: &'static str,
     },
     StreamHandle {
@@ -64,10 +70,13 @@ enum ImagePayload {
 pub struct ImageSiblingItem {
     pub uri: String,
     pub display_name: String,
+    pub size_bytes: Option<u64>,
+    pub modified_at: Option<i64>,
 }
 
 pub struct ImageViewerSession {
     title: String,
+    cache_stamp: String,
     info: ImageDocumentInfo,
     payload: ImagePayload,
     vfs: Option<Arc<dyn VfsAccessor>>,
@@ -75,12 +84,34 @@ pub struct ImageViewerSession {
 }
 
 impl ImageViewerSession {
+    pub(crate) fn cache_stamp(&self) -> &str {
+        &self.cache_stamp
+    }
     pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn VfsAccessor>) {
         self.vfs = Some(vfs);
     }
 
     pub(crate) fn set_thumb_cache(&mut self, cache: SharedThumbCache) {
         self.thumb_cache = cache;
+    }
+
+    pub(crate) fn set_decoded_pool(&mut self, pool: Arc<DecodedImagePool>) {
+        if let ImagePayload::Tiled(pyramid) = &mut self.payload {
+            pyramid.set_decoded_pool(pool);
+        }
+    }
+
+    pub(crate) fn set_preview_cache(&mut self, cache: SharedPreviewCache) {
+        if let ImagePayload::Tiled(pyramid) = &mut self.payload {
+            pyramid.set_shared_preview_cache(cache);
+        }
+    }
+
+    pub(crate) fn warm_preview(&self) -> Result<(), AppError> {
+        if let ImagePayload::Tiled(pyramid) = &self.payload {
+            let _ = pyramid.preview_png()?;
+        }
+        Ok(())
     }
 
     pub fn open(handle: Arc<dyn ResourceHandle>, mime_or_ext: &str) -> Result<Self, AppError> {
@@ -93,6 +124,7 @@ impl ImageViewerSession {
             .unwrap_or("image")
             .to_string();
         let file_size_hint = handle.size_bytes();
+        let cache_stamp = build_cache_stamp(handle.as_ref());
         let thumb_cache = Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES)));
 
         if ext_lower == "svg" {
@@ -109,6 +141,8 @@ impl ImageViewerSession {
                 height: h,
                 format: "SVG".to_string(),
                 color_space: "Vector".to_string(),
+                color_profile: Some("sRGB".to_string()),
+                bit_depth: None,
                 has_alpha: true,
                 file_size: actual_size,
                 is_animated: false,
@@ -123,9 +157,10 @@ impl ImageViewerSession {
             };
             return Ok(Self {
                 title,
+                cache_stamp,
                 info,
                 payload: ImagePayload::InMemory {
-                    bytes: sanitized,
+                    bytes: Arc::from(sanitized.into_boxed_slice()),
                     mime: "image/svg+xml",
                 },
                 vfs: None,
@@ -137,8 +172,16 @@ impl ImageViewerSession {
             .map(|sz| sz < SMALL_IMAGE_THRESHOLD)
             .unwrap_or(false);
 
-        let small_bytes = if is_small {
-            Some(read_all(handle.as_ref(), file_size_hint)?)
+        let small_bytes: Option<Arc<[u8]>> = if is_small {
+            Some(Arc::from(
+                read_all(handle.as_ref(), file_size_hint)?.into_boxed_slice(),
+            ))
+        } else {
+            None
+        };
+
+        let mut large_reader = if small_bytes.is_none() {
+            Some(handle.open_seekable_reader()?)
         } else {
             None
         };
@@ -152,37 +195,91 @@ impl ImageViewerSession {
         let exif_bytes: &[u8] = if small_bytes.is_some() {
             header_sample
         } else {
-            owned_sample = read_up_to(handle.as_ref(), HEADER_SAMPLE_BYTES)?;
+            let reader = large_reader.as_mut().expect("large seekable reader");
+            owned_sample = read_up_to_from_reader(reader, HEADER_SAMPLE_BYTES)?;
+            reader
+                .seek(SeekFrom::Start(0))
+                .map_err(|e| AppError::internal(format!("rewind image reader: {e}")))?;
             &owned_sample
         };
+        let actual_size = small_bytes
+            .as_ref()
+            .map(|b| b.len() as u64)
+            .or(file_size_hint)
+            .unwrap_or(0);
+
+        if ext_lower == "avif" || is_avif_header(exif_bytes) {
+            let avif_meta = parse_avif_metadata(exif_bytes)?;
+            let info = ImageDocumentInfo {
+                width: avif_meta.width,
+                height: avif_meta.height,
+                format: "AVIF".to_string(),
+                color_space: if avif_meta.has_alpha {
+                    "Rgba".to_string()
+                } else {
+                    "Rgb".to_string()
+                },
+                color_profile: None,
+                bit_depth: avif_meta.bit_depth,
+                has_alpha: avif_meta.has_alpha,
+                file_size: actual_size,
+                is_animated: avif_meta.is_animated,
+                is_svg: false,
+                is_tiled: false,
+                tile_size: TILE_SIZE,
+                tile_cols: 0,
+                tile_rows: 0,
+                preview_width: avif_meta.width,
+                preview_height: avif_meta.height,
+                exif: ImageExifMetadata::default(),
+            };
+            let payload = match small_bytes {
+                Some(bytes) => ImagePayload::InMemory {
+                    bytes,
+                    mime: "image/avif",
+                },
+                None => ImagePayload::StreamHandle {
+                    handle,
+                    mime: "image/avif",
+                },
+            };
+            return Ok(Self {
+                title,
+                cache_stamp,
+                info,
+                payload,
+                vfs: None,
+                thumb_cache,
+            });
+        }
+
         let exif = extract_exif(exif_bytes);
+        let header_color_profile = extract_icc_profile_name(exif_bytes);
 
         let format_hint = format_from_ext(&ext_lower);
         let RasterMetadata {
             width: raw_w,
             height: raw_h,
             color_space,
+            color_profile: decoder_color_profile,
+            bit_depth,
             has_alpha,
             format: detected_fmt,
             is_animated,
-        } = probe_raster_metadata(
-            handle.as_ref(),
-            small_bytes.as_deref(),
-            exif_bytes,
-            format_hint,
-        )?;
+        } = match small_bytes.as_deref() {
+            Some(bytes) => inspect_reader(Cursor::new(bytes), format_hint, Some(bytes), exif_bytes)?,
+            None => {
+                let reader = large_reader.take().expect("large seekable reader");
+                inspect_reader(BufReader::new(reader), format_hint, None, exif_bytes)?
+            }
+        };
+        let color_profile = header_color_profile.or(decoder_color_profile);
 
         let (width, height) = if orientation_swaps_axes(exif.orientation) {
             (raw_h, raw_w)
         } else {
             (raw_w, raw_h)
         };
-
-        let actual_size = small_bytes
-            .as_ref()
-            .map(|b| b.len() as u64)
-            .or(file_size_hint)
-            .unwrap_or(0);
 
         let is_tiled = width.max(height) > TILE_THRESHOLD;
         let (tile_cols, tile_rows, preview_width, preview_height) = if is_tiled {
@@ -202,6 +299,8 @@ impl ImageViewerSession {
             height,
             format: format_label.to_string(),
             color_space,
+            color_profile,
+            bit_depth,
             has_alpha,
             file_size: actual_size,
             is_animated,
@@ -218,6 +317,7 @@ impl ImageViewerSession {
         if is_tiled {
             return Ok(Self {
                 title,
+                cache_stamp,
                 info,
                 payload: ImagePayload::Tiled(TilePyramid::new(
                     handle,
@@ -231,20 +331,31 @@ impl ImageViewerSession {
 
         // TIFF is not decoded natively by WebView2; convert <= 4096px TIFF to PNG bytes in memory.
         if detected_fmt == Some(ImageFormat::Tiff) || ext_lower == "tiff" || ext_lower == "tif" {
-            let decoded = match &small_bytes {
+            let (decoded, icc) = match &small_bytes {
                 Some(bytes) => {
-                    let mut r = ImageReader::new(Cursor::new(bytes.as_slice()));
+                    let mut r = ImageReader::new(Cursor::new(bytes.as_ref()));
                     r.set_format(ImageFormat::Tiff);
                     r.limits(build_decode_limits());
-                    r.decode()
-                        .map_err(|e| AppError::corrupted_document(format!("decode tiff: {e}")))?
+                    let mut decoder = r
+                        .into_decoder()
+                        .map_err(|e| AppError::corrupted_document(format!("decode tiff: {e}")))?;
+                    let icc = decoder
+                        .icc_profile()
+                        .ok()
+                        .flatten()
+                        .filter(|v| !v.is_empty())
+                        .map(|v| Arc::from(v.into_boxed_slice()));
+                    let decoded = DynamicImage::from_decoder(decoder)
+                        .map_err(|e| AppError::corrupted_document(format!("decode tiff: {e}")))?;
+                    (decoded, icc)
                 }
-                None => decode_with_limits(handle.as_ref(), Some(ImageFormat::Tiff))?,
+                None => decode_with_limits_and_icc(handle.as_ref(), Some(ImageFormat::Tiff))?,
             };
             let oriented = apply_exif_orientation(decoded, exif.orientation);
-            let png_bytes = encode_png(&oriented)?;
+            let png_bytes = encode_png_with_icc_arc(&oriented, icc.as_deref())?;
             return Ok(Self {
                 title,
+                cache_stamp,
                 info,
                 payload: ImagePayload::InMemory {
                     bytes: png_bytes,
@@ -262,6 +373,7 @@ impl ImageViewerSession {
         };
         Ok(Self {
             title,
+            cache_stamp,
             info,
             payload,
             vfs: None,
@@ -274,41 +386,97 @@ impl ImageViewerSession {
     }
 
     pub fn read_asset(&self, kind: ImageAssetKind) -> Result<(Vec<u8>, &'static str), AppError> {
+        let (bytes, mime) = self.read_asset_arc(kind)?;
+        Ok((bytes.to_vec(), mime))
+    }
+
+    pub(crate) fn read_asset_arc(
+        &self,
+        kind: ImageAssetKind,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
         match (&self.payload, kind) {
             (
                 ImagePayload::InMemory { bytes, mime },
                 ImageAssetKind::Raw | ImageAssetKind::Preview,
-            ) => Ok((bytes.clone(), *mime)),
+            ) => Ok((Arc::clone(bytes), *mime)),
             (
                 ImagePayload::StreamHandle { handle, mime },
                 ImageAssetKind::Raw | ImageAssetKind::Preview,
             ) => {
                 let bytes = read_all(handle.as_ref(), handle.size_bytes())?;
-                Ok((bytes, *mime))
+                Ok((Arc::from(bytes.into_boxed_slice()), *mime))
             }
             (ImagePayload::InMemory { bytes, mime }, ImageAssetKind::Thumb) => {
-                if self.info.is_svg {
-                    return Ok((bytes.clone(), *mime));
+                if self.info.is_svg || *mime == "image/avif" {
+                    return Ok((Arc::clone(bytes), *mime));
                 }
-                generate_thumb_from_bytes(bytes, self.info.exif.orientation, None)
+                let cache_key = format!("self-thumb:{}", self.cache_stamp);
+                {
+                    let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(hit) = cache.get(&cache_key) {
+                        return Ok((hit, "image/png"));
+                    }
+                }
+                let (png_bytes, out_mime) =
+                    generate_thumb_from_bytes(bytes, self.info.exif.orientation, None)?;
+                let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
+                cache.insert(cache_key, Arc::clone(&png_bytes));
+                Ok((png_bytes, out_mime))
             }
-            (ImagePayload::StreamHandle { handle, .. }, ImageAssetKind::Thumb) => {
-                let decoded = decode_with_limits(handle.as_ref(), None)?;
-                let oriented = apply_exif_orientation(decoded, self.info.exif.orientation);
-                let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
-                Ok((encode_png(&thumb)?, "image/png"))
+            (ImagePayload::StreamHandle { handle, mime }, ImageAssetKind::Thumb) => {
+                let cache_key = format!("self-thumb:{}", self.cache_stamp);
+                {
+                    let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(hit) = cache.get(&cache_key) {
+                        let out_mime = if *mime == "image/avif" {
+                            "image/avif"
+                        } else {
+                            "image/png"
+                        };
+                        return Ok((hit, out_mime));
+                    }
+                }
+                if *mime == "image/avif" {
+                    let bytes: Arc<[u8]> =
+                        Arc::from(read_all(handle.as_ref(), handle.size_bytes())?.into_boxed_slice());
+                    let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
+                    cache.insert(cache_key, Arc::clone(&bytes));
+                    return Ok((bytes, *mime));
+                }
+                let fast_thumb = if *mime == "image/jpeg" {
+                    let header = read_up_to(handle.as_ref(), HEADER_SAMPLE_BYTES)?;
+                    try_extract_exif_thumbnail(
+                        &header,
+                        self.info.exif.orientation,
+                        Some((self.info.width, self.info.height)),
+                    )
+                    .map(|v| Arc::from(v.into_boxed_slice()))
+                } else {
+                    None
+                };
+                let encoded = if let Some(fast) = fast_thumb {
+                    fast
+                } else {
+                    let decoded = decode_with_limits(handle.as_ref(), None)?;
+                    let oriented = apply_exif_orientation(decoded, self.info.exif.orientation);
+                    let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
+                    encode_png_arc(&thumb)?
+                };
+                let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
+                cache.insert(cache_key, Arc::clone(&encoded));
+                Ok((encoded, "image/png"))
             }
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Thumb) => {
-                Ok((pyramid.thumb_png()?, "image/png"))
+                Ok((pyramid.thumb_png_arc()?, "image/png"))
             }
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Preview) => {
-                Ok((pyramid.preview_png()?, "image/png"))
+                Ok((pyramid.preview_png_arc()?, "image/png"))
             }
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Tile { z, x, y }) => {
-                Ok((pyramid.tile_png(z, x, y)?, "image/png"))
+                Ok((pyramid.tile_png_arc(z, x, y)?, "image/png"))
             }
             (ImagePayload::Tiled(pyramid), ImageAssetKind::Raw) => {
-                Ok((pyramid.preview_png()?, "image/png"))
+                Ok((pyramid.preview_png_arc()?, "image/png"))
             }
             (_, ImageAssetKind::Tile { .. }) => {
                 Err(AppError::invalid_uri("tiles only valid for tiled images"))
@@ -316,14 +484,21 @@ impl ImageViewerSession {
         }
     }
 
-    fn read_sibling_thumb(
+    fn read_copy_image_arc(&self) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        match &self.payload {
+            ImagePayload::Tiled(pyramid) => Ok((pyramid.export_copy_png_arc()?, "image/png")),
+            _ => self.read_asset_arc(ImageAssetKind::Raw),
+        }
+    }
+
+    fn read_sibling_thumb_arc(
         &self,
         target_uri_raw: &str,
         doc_uri: &ResourceUri,
-    ) -> Result<(Vec<u8>, &'static str), AppError> {
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
         let target_uri = ResourceUri::parse(target_uri_raw)?;
         if target_uri.as_str() == doc_uri.as_str() {
-            return self.read_asset(ImageAssetKind::Thumb);
+            return self.read_asset_arc(ImageAssetKind::Thumb);
         }
 
         let cache_key = format!("thumb:{}", target_uri.as_str());
@@ -332,6 +507,8 @@ impl ImageViewerSession {
             if let Some(hit) = cache.get(&cache_key) {
                 let mime = if hit.lstrip_svg_like() {
                     "image/svg+xml"
+                } else if is_avif_header(&hit) {
+                    "image/avif"
                 } else {
                     "image/png"
                 };
@@ -360,7 +537,7 @@ impl ImageViewerSession {
             .map(|(_, e)| e.to_ascii_lowercase())
             .unwrap_or_default();
 
-        let (bytes, mime) = if ext_lower == "svg" {
+        let (bytes, mime): (Arc<[u8]>, &'static str) = if ext_lower == "svg" {
             let size_hint = handle.size_bytes();
             if let Some(sz) = size_hint {
                 if sz > MAX_SVG_BYTES {
@@ -369,20 +546,42 @@ impl ImageViewerSession {
             }
             let raw = read_all(handle.as_ref(), size_hint)?;
             let (sanitized, _, _) = sanitize_svg(&raw)?;
-            (sanitized, "image/svg+xml")
+            (Arc::from(sanitized.into_boxed_slice()), "image/svg+xml")
+        } else if ext_lower == "avif" {
+            let raw = read_all(handle.as_ref(), handle.size_bytes())?;
+            (Arc::from(raw.into_boxed_slice()), "image/avif")
         } else {
             let header = read_up_to(handle.as_ref(), HEADER_SAMPLE_BYTES)?;
-            let exif = extract_exif(&header);
-            let format_hint = format_from_ext(&ext_lower);
-            let decoded = decode_with_limits(handle.as_ref(), format_hint)?;
-            let oriented = apply_exif_orientation(decoded, exif.orientation);
-            let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
-            (encode_png(&thumb)?, "image/png")
+            if is_avif_header(&header) {
+                let raw = read_all(handle.as_ref(), handle.size_bytes())?;
+                (Arc::from(raw.into_boxed_slice()), "image/avif")
+            } else {
+                let exif = extract_exif(&header);
+                let format_hint = format_from_ext(&ext_lower);
+                let is_jpeg =
+                    format_hint == Some(ImageFormat::Jpeg) || header.starts_with(&[0xFF, 0xD8]);
+                let fast_thumb = if is_jpeg {
+                    let primary_dims =
+                        probe_dimensions_from_header(&header, Some(ImageFormat::Jpeg));
+                    try_extract_exif_thumbnail(&header, exif.orientation, primary_dims)
+                        .map(|v| Arc::from(v.into_boxed_slice()))
+                } else {
+                    None
+                };
+                if let Some(png_bytes) = fast_thumb {
+                    (png_bytes, "image/png")
+                } else {
+                    let decoded = decode_with_limits(handle.as_ref(), format_hint)?;
+                    let oriented = apply_exif_orientation(decoded, exif.orientation);
+                    let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
+                    (encode_png_arc(&thumb)?, "image/png")
+                }
+            }
         };
 
         {
             let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
-            cache.insert(cache_key, bytes.clone());
+            cache.insert(cache_key, Arc::clone(&bytes));
         }
         Ok((bytes, mime))
     }
@@ -392,7 +591,7 @@ trait BytesSvgHint {
     fn lstrip_svg_like(&self) -> bool;
 }
 
-impl BytesSvgHint for Vec<u8> {
+impl BytesSvgHint for [u8] {
     fn lstrip_svg_like(&self) -> bool {
         let head = &self[..self.len().min(64)];
         let text = String::from_utf8_lossy(head);
@@ -405,7 +604,7 @@ fn generate_thumb_from_bytes(
     bytes: &[u8],
     orientation: u32,
     format_hint: Option<ImageFormat>,
-) -> Result<(Vec<u8>, &'static str), AppError> {
+) -> Result<(Arc<[u8]>, &'static str), AppError> {
     let mut r = ImageReader::new(Cursor::new(bytes));
     if let Some(fmt) = format_hint {
         r.set_format(fmt);
@@ -420,33 +619,18 @@ fn generate_thumb_from_bytes(
         .map_err(|e| AppError::corrupted_document(format!("decode thumb: {e}")))?;
     let oriented = apply_exif_orientation(decoded, orientation);
     let thumb = resize_max_edge(&oriented, THUMB_MAX_EDGE);
-    Ok((encode_png(&thumb)?, "image/png"))
+    Ok((encode_png_arc(&thumb)?, "image/png"))
 }
 
 struct RasterMetadata {
     width: u32,
     height: u32,
     color_space: String,
+    color_profile: Option<String>,
+    bit_depth: Option<u8>,
     has_alpha: bool,
     format: Option<ImageFormat>,
     is_animated: bool,
-}
-
-fn probe_raster_metadata(
-    handle: &dyn ResourceHandle,
-    small_bytes: Option<&[u8]>,
-    header_sample: &[u8],
-    format_hint: Option<ImageFormat>,
-) -> Result<RasterMetadata, AppError> {
-    match small_bytes {
-        Some(bytes) => inspect_reader(Cursor::new(bytes), format_hint, Some(bytes), header_sample),
-        None => inspect_reader(
-            BufReader::new(handle.open_seekable_reader()?),
-            format_hint,
-            None,
-            header_sample,
-        ),
-    }
 }
 
 impl AssetProvider for ImageViewerSession {
@@ -463,22 +647,26 @@ impl AssetProvider for ImageViewerSession {
             .collect();
         match parts.as_slice() {
             ["raw"] => {
-                let (bytes, mime) = self.read_asset(ImageAssetKind::Raw)?;
-                Ok(AssetPayload::from_vec(bytes, mime))
+                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Raw)?;
+                Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["preview"] => {
-                let (bytes, mime) = self.read_asset(ImageAssetKind::Preview)?;
-                Ok(AssetPayload::from_vec(bytes, mime))
+                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Preview)?;
+                Ok(AssetPayload::from_arc(bytes, mime))
+            }
+            ["copy-image"] => {
+                let (bytes, mime) = self.read_copy_image_arc()?;
+                Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["thumb"] => {
-                let (bytes, mime) = self.read_asset(ImageAssetKind::Thumb)?;
-                Ok(AssetPayload::from_vec(bytes, mime))
+                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Thumb)?;
+                Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["sibling-thumb"] => {
                 let raw_uri = extract_query_param(query, "uri")
                     .ok_or_else(|| AppError::invalid_uri("missing sibling-thumb uri"))?;
-                let (bytes, mime) = self.read_sibling_thumb(&raw_uri, ctx.doc_uri)?;
-                Ok(AssetPayload::from_vec(bytes, mime))
+                let (bytes, mime) = self.read_sibling_thumb_arc(&raw_uri, ctx.doc_uri)?;
+                Ok(AssetPayload::from_arc(bytes, mime))
             }
             ["tile", z, x, y] => {
                 let z = z
@@ -490,8 +678,8 @@ impl AssetProvider for ImageViewerSession {
                 let y = y
                     .parse::<u32>()
                     .map_err(|_| AppError::invalid_uri(sub_path))?;
-                let (bytes, mime) = self.read_asset(ImageAssetKind::Tile { z, x, y })?;
-                Ok(AssetPayload::from_vec(bytes, mime))
+                let (bytes, mime) = self.read_asset_arc(ImageAssetKind::Tile { z, x, y })?;
+                Ok(AssetPayload::from_arc(bytes, mime))
             }
             _ => Err(AppError::invalid_uri(sub_path)),
         }
@@ -550,6 +738,8 @@ impl DocumentSession for ImageViewerSession {
                     None => vec![ImageSiblingItem {
                         uri: ctx.doc_uri.as_str().to_string(),
                         display_name: self.title.clone(),
+                        size_bytes: Some(self.info.file_size),
+                        modified_at: None,
                     }],
                 };
                 to_json(serde_json::to_value(siblings))
@@ -579,7 +769,7 @@ fn inspect_reader<R: std::io::BufRead + std::io::Seek>(
     }
     let detected = configured.format();
     configured.limits(build_decode_limits());
-    let decoder = configured
+    let mut decoder = configured
         .into_decoder()
         .map_err(|e| AppError::corrupted_document(format!("corrupted image header: {e}")))?;
     let (w, h) = decoder.dimensions();
@@ -590,6 +780,13 @@ fn inspect_reader<R: std::io::BufRead + std::io::Seek>(
     }
     let color_type = decoder.color_type();
     let color = format!("{color_type:?}");
+    let bit_depth = color_type_bit_depth(color_type);
+    let color_profile = decoder
+        .icc_profile()
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .and_then(|icc| parse_icc_desc_tag(&icc));
     let mut has_alpha = color_type.has_alpha();
     if !has_alpha
         && detected == Some(ImageFormat::Png)
@@ -606,25 +803,251 @@ fn inspect_reader<R: std::io::BufRead + std::io::Seek>(
             has_alpha = true;
         }
     }
-    let is_animated = if detected == Some(ImageFormat::Gif) {
-        if let Some(bytes) = small_bytes {
-            image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
-                .map(|gd| gd.into_frames().take(2).count() > 1)
-                .unwrap_or(false)
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    let is_animated = detect_animated(detected, small_bytes, header_sample);
     Ok(RasterMetadata {
         width: w,
         height: h,
         color_space: color,
+        color_profile,
+        bit_depth,
         has_alpha,
         format: detected,
         is_animated,
     })
+}
+
+fn color_type_bit_depth(ct: image::ColorType) -> Option<u8> {
+    use image::ColorType;
+    match ct {
+        ColorType::L8 | ColorType::La8 | ColorType::Rgb8 | ColorType::Rgba8 => Some(8),
+        ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16 => Some(16),
+        ColorType::Rgb32F | ColorType::Rgba32F => Some(32),
+        _ => None,
+    }
+}
+
+fn detect_animated(
+    detected: Option<ImageFormat>,
+    small_bytes: Option<&[u8]>,
+    header_sample: &[u8],
+) -> bool {
+    match detected {
+        Some(ImageFormat::Gif) => {
+            if let Some(bytes) = small_bytes {
+                if image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+                    .map(|gd| gd.into_frames().take(2).count() > 1)
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            if header_sample
+                .windows(11)
+                .any(|w| w == b"NETSCAPE2.0" || w == b"ANIMEXTS1.0")
+            {
+                return true;
+            }
+            let gce_count = header_sample
+                .windows(3)
+                .filter(|w| w[0] == 0x21 && w[1] == 0xF9 && w[2] == 0x04)
+                .count();
+            gce_count > 1
+        }
+        Some(ImageFormat::WebP) => has_animated_webp(header_sample),
+        Some(ImageFormat::Png) => has_apng_actl(header_sample),
+        _ => false,
+    }
+}
+
+fn has_animated_webp(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return false;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let fourcc = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let data_start = pos + 8;
+        if fourcc == b"ANIM" {
+            return true;
+        }
+        if fourcc == b"VP8X" && data_start < bytes.len() && (bytes[data_start] & 0x02) != 0 {
+            return true;
+        }
+        let Some(next) = data_start
+            .checked_add(size)
+            .map(|end| end.saturating_add(size & 1))
+        else {
+            break;
+        };
+        pos = next;
+    }
+    false
+}
+
+fn has_apng_actl(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return false;
+    }
+    let mut pos = 8usize;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        if kind == b"acTL" {
+            return true;
+        }
+        if kind == b"IDAT" || kind == b"IEND" {
+            break;
+        }
+        let Some(next) = pos.checked_add(12).and_then(|v| v.checked_add(len)) else {
+            break;
+        };
+        pos = next;
+    }
+    false
+}
+
+struct AvifMetadata {
+    width: u32,
+    height: u32,
+    bit_depth: Option<u8>,
+    has_alpha: bool,
+    is_animated: bool,
+}
+
+fn parse_avif_metadata(header: &[u8]) -> Result<AvifMetadata, AppError> {
+    if !is_avif_header(header) {
+        return Err(AppError::corrupted_document("invalid AVIF header"));
+    }
+    let is_animated = header.len() >= 12 && &header[8..12] == b"avis";
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut bit_depth: Option<u8> = None;
+    let mut has_alpha = false;
+
+    scan_isobmff_boxes(
+        header,
+        0,
+        header.len(),
+        &mut width,
+        &mut height,
+        &mut bit_depth,
+        &mut has_alpha,
+    );
+
+    if width == 0 || height == 0 {
+        return Err(AppError::corrupted_document("AVIF missing ispe dimensions"));
+    }
+    if width > 24_000 || height > 24_000 {
+        return Err(AppError::corrupted_document(format!(
+            "invalid image dimensions {width}x{height}"
+        )));
+    }
+    Ok(AvifMetadata {
+        width,
+        height,
+        bit_depth,
+        has_alpha,
+        is_animated,
+    })
+}
+
+fn scan_isobmff_boxes(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    width: &mut u32,
+    height: &mut u32,
+    bit_depth: &mut Option<u8>,
+    has_alpha: &mut bool,
+) {
+    let mut pos = start;
+    while pos + 8 <= end {
+        let raw_size = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+        let kind = &data[pos + 4..pos + 8];
+        let (hdr_size, box_end) = if raw_size == 1 {
+            if pos + 16 > end {
+                break;
+            }
+            let sz64 = u64::from_be_bytes([
+                data[pos + 8],
+                data[pos + 9],
+                data[pos + 10],
+                data[pos + 11],
+                data[pos + 12],
+                data[pos + 13],
+                data[pos + 14],
+                data[pos + 15],
+            ]);
+            let end_u = pos
+                .saturating_add(sz64.min(usize::MAX as u64) as usize)
+                .min(end);
+            (16usize, end_u)
+        } else if raw_size == 0 {
+            (8usize, end)
+        } else {
+            let sz = raw_size as usize;
+            if sz < 8 {
+                break;
+            }
+            (8usize, pos.saturating_add(sz).min(end))
+        };
+        let payload_start = pos + hdr_size;
+        if payload_start > box_end {
+            break;
+        }
+        let payload = &data[payload_start..box_end];
+        if kind == b"ispe" && payload.len() >= 12 && *width == 0 {
+            let w = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+            let h = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]);
+            if w > 0 && h > 0 {
+                *width = w;
+                *height = h;
+            }
+        } else if kind == b"pixi" && payload.len() >= 6 && bit_depth.is_none() {
+            let num_ch = payload[4] as usize;
+            if num_ch > 0 && payload.len() >= 5 + num_ch {
+                *bit_depth = Some(payload[5]);
+                if num_ch >= 4 {
+                    *has_alpha = true;
+                }
+            }
+        } else if kind == b"auxC"
+            && payload
+                .windows(b"auxiliary:alpha".len())
+                .any(|w| w == b"auxiliary:alpha")
+        {
+            *has_alpha = true;
+        } else if kind == b"meta" && payload.len() > 4 {
+            // `meta` is a FullBox (4 bytes version+flags before child boxes).
+            scan_isobmff_boxes(
+                data,
+                payload_start + 4,
+                box_end,
+                width,
+                height,
+                bit_depth,
+                has_alpha,
+            );
+        } else if matches!(kind, b"iprp" | b"ipco" | b"moov" | b"trak") {
+            scan_isobmff_boxes(
+                data,
+                payload_start,
+                box_end,
+                width,
+                height,
+                bit_depth,
+                has_alpha,
+            );
+        }
+        pos = box_end;
+    }
 }
 
 fn extract_query_param(query: Option<&str>, key: &str) -> Option<String> {
@@ -673,8 +1096,7 @@ fn read_all(handle: &dyn ResourceHandle, size_hint: Option<u64>) -> Result<Vec<u
     Ok(buf)
 }
 
-fn read_up_to(handle: &dyn ResourceHandle, limit: usize) -> Result<Vec<u8>, AppError> {
-    let mut reader = handle.open_reader()?;
+fn read_up_to_from_reader(reader: &mut dyn Read, limit: usize) -> Result<Vec<u8>, AppError> {
     let mut buf = vec![0u8; limit];
     let mut total = 0usize;
     while total < limit {
@@ -688,6 +1110,26 @@ fn read_up_to(handle: &dyn ResourceHandle, limit: usize) -> Result<Vec<u8>, AppE
     }
     buf.truncate(total);
     Ok(buf)
+}
+
+fn read_up_to(handle: &dyn ResourceHandle, limit: usize) -> Result<Vec<u8>, AppError> {
+    let mut reader = handle.open_reader()?;
+    read_up_to_from_reader(&mut reader, limit)
+}
+
+fn probe_dimensions_from_header(
+    header: &[u8],
+    format_hint: Option<ImageFormat>,
+) -> Option<(u32, u32)> {
+    let mut reader = ImageReader::new(Cursor::new(header));
+    if let Some(fmt) = format_hint {
+        reader.set_format(fmt);
+    } else {
+        reader = reader.with_guessed_format().ok()?;
+    }
+    reader.limits(build_decode_limits());
+    let decoder = reader.into_decoder().ok()?;
+    Some(decoder.dimensions())
 }
 
 fn format_from_ext(ext: &str) -> Option<ImageFormat> {
@@ -814,14 +1256,105 @@ mod tests {
 
         let (tile, mime_t) = session
             .read_asset(ImageAssetKind::Tile { z: 0, x: 1, y: 1 })
-            .expect("tile");
+            .expect("tile z=0");
         assert_eq!(mime_t, "image/png");
         assert!(tile.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(!info.has_alpha);
 
+        let (half_tile, mime_h) = session
+            .read_asset(ImageAssetKind::Tile { z: 1, x: 1, y: 1 })
+            .expect("tile z=1");
+        assert_eq!(mime_h, "image/png");
+        assert!(half_tile.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let half_decoded = image::load_from_memory(&half_tile).expect("decode z=1 tile");
+        assert_eq!((half_decoded.width(), half_decoded.height()), (512, 512));
+
+        let (q_tile, mime_q) = session
+            .read_asset(ImageAssetKind::Tile { z: 2, x: 0, y: 0 })
+            .expect("tile z=2");
+        assert_eq!(mime_q, "image/png");
+        let q_decoded = image::load_from_memory(&q_tile).expect("decode z=2 tile");
+        assert_eq!((q_decoded.width(), q_decoded.height()), (512, 512));
+
+        let (e_tile, mime_e) = session
+            .read_asset(ImageAssetKind::Tile { z: 3, x: 0, y: 0 })
+            .expect("tile z=3");
+        assert_eq!(mime_e, "image/png");
+        let e_decoded = image::load_from_memory(&e_tile).expect("decode z=3 tile");
+        assert_eq!((e_decoded.width(), e_decoded.height()), (512, 512));
+
+        assert!(session
+            .read_asset(ImageAssetKind::Tile { z: 4, x: 0, y: 0 })
+            .is_err());
+
+        let (copy_png, copy_mime) = session.read_copy_image_arc().expect("copy-image");
+        assert_eq!(copy_mime, "image/png");
+        let copy_decoded = image::load_from_memory(&copy_png).expect("decode copy-image");
+        assert_eq!(copy_decoded.width().max(copy_decoded.height()), 4096);
+
         let (thumb, mime_thumb) = session.read_asset(ImageAssetKind::Thumb).expect("thumb");
         assert_eq!(mime_thumb, "image/png");
         assert!(thumb.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn extracts_embedded_exif_thumbnail_when_present_and_aspect_matches() {
+        let thumb_img = image::DynamicImage::new_rgb8(160, 120);
+        let mut thumb_jpeg = Vec::new();
+        thumb_img
+            .write_to(&mut Cursor::new(&mut thumb_jpeg), ImageFormat::Jpeg)
+            .expect("encode embedded thumb jpeg");
+
+        // Build minimal little-endian TIFF container inside APP1 Exif header:
+        // IFD0: 1 entry (Orientation = 6, SHORT, count=1, value=6), next_ifd -> IFD1
+        // IFD1: 2 entries (JPEGInterchangeFormat, JPEGInterchangeFormatLength), next_ifd=0
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II\x2a\x00");
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // offset to IFD0
+
+        // IFD0 starts at 8: 2 + 12*1 + 4 = 18 bytes -> ends at 26
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&6u16.to_le_bytes());
+        tiff.extend_from_slice(&0u16.to_le_bytes());
+        tiff.extend_from_slice(&26u32.to_le_bytes()); // next IFD = IFD1 at offset 26
+
+        // IFD1 starts at 26: 2 + 12*2 + 4 = 30 bytes -> thumb_jpeg starts at 56
+        let thumb_offset = 56u32;
+        let thumb_len = thumb_jpeg.len() as u32;
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        // Tag 0x0201 JPEGInterchangeFormat
+        tiff.extend_from_slice(&0x0201u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&thumb_offset.to_le_bytes());
+        // Tag 0x0202 JPEGInterchangeFormatLength
+        tiff.extend_from_slice(&0x0202u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&thumb_len.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+        tiff.extend_from_slice(&thumb_jpeg);
+
+        // Wrap in minimal JPEG SOI + APP1(Exif)
+        let mut jpeg = Vec::new();
+        jpeg.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE1]);
+        let app1_len = (2 + 6 + tiff.len()) as u16;
+        jpeg.extend_from_slice(&app1_len.to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\x00\x00");
+        jpeg.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+
+        // Matching 4:3 raw primary dims -> fast thumbnail succeeds and applies orientation=6 (120x160)
+        let png =
+            try_extract_exif_thumbnail(&jpeg, 6, Some((1600, 1200))).expect("exif thumb extracted");
+        let decoded = image::load_from_memory(&png).expect("valid png");
+        assert_eq!((decoded.width(), decoded.height()), (120, 160));
+
+        // Mismatched 16:9 primary dims -> rejected cleanly so caller falls back to full decode
+        assert!(try_extract_exif_thumbnail(&jpeg, 1, Some((1920, 1080))).is_none());
     }
 
     #[test]
@@ -839,5 +1372,203 @@ mod tests {
             .expect("open svg");
         assert!(svg_session.info().has_alpha);
         assert!(svg_session.info().is_svg);
+    }
+
+    #[test]
+    fn detects_apng_animated_webp_and_parses_avif_ispe_metadata() {
+        // 1. APNG acTL detection
+        let mut apng = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        apng.extend_from_slice(&8u32.to_be_bytes());
+        apng.extend_from_slice(b"acTL");
+        apng.extend_from_slice(&[0u8; 8]);
+        apng.extend_from_slice(&[0u8; 4]);
+        assert!(has_apng_actl(&apng));
+
+        // 2. Animated WebP VP8X flag & ANIM detection
+        let mut webp = b"RIFF\x24\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00".to_vec();
+        webp.push(0x02); // animation flag
+        webp.extend_from_slice(&[0u8; 9]);
+        assert!(has_animated_webp(&webp));
+
+        // 3. AVIF ftyp + meta/iprp/ipco/ispe/pixi box parsing
+        let mut ispe = Vec::new();
+        ispe.extend_from_slice(&20u32.to_be_bytes());
+        ispe.extend_from_slice(b"ispe");
+        ispe.extend_from_slice(&[0u8; 4]); // fullbox version+flags
+        ispe.extend_from_slice(&1920u32.to_be_bytes());
+        ispe.extend_from_slice(&1080u32.to_be_bytes());
+
+        let mut pixi = Vec::new();
+        pixi.extend_from_slice(&17u32.to_be_bytes());
+        pixi.extend_from_slice(b"pixi");
+        pixi.extend_from_slice(&[0u8; 4]); // fullbox
+        pixi.push(4); // 4 channels -> alpha
+        pixi.extend_from_slice(&[10, 10, 10, 10]); // 10-bit
+
+        let mut ipco = Vec::new();
+        let ipco_len = (8 + ispe.len() + pixi.len()) as u32;
+        ipco.extend_from_slice(&ipco_len.to_be_bytes());
+        ipco.extend_from_slice(b"ipco");
+        ipco.extend_from_slice(&ispe);
+        ipco.extend_from_slice(&pixi);
+
+        let mut iprp = Vec::new();
+        iprp.extend_from_slice(&((8 + ipco.len()) as u32).to_be_bytes());
+        iprp.extend_from_slice(b"iprp");
+        iprp.extend_from_slice(&ipco);
+
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&((12 + iprp.len()) as u32).to_be_bytes());
+        meta.extend_from_slice(b"meta");
+        meta.extend_from_slice(&[0u8; 4]);
+        meta.extend_from_slice(&iprp);
+
+        let mut avif = Vec::new();
+        avif.extend_from_slice(&20u32.to_be_bytes());
+        avif.extend_from_slice(b"ftypavif");
+        avif.extend_from_slice(&0u32.to_be_bytes());
+        avif.extend_from_slice(b"mif1");
+        avif.extend_from_slice(&meta);
+
+        let session =
+            ImageViewerSession::open(handle_for("photo.avif", avif), "avif").expect("open avif");
+        let info = session.info();
+        assert_eq!(info.format, "AVIF");
+        assert_eq!((info.width, info.height), (1920, 1080));
+        assert_eq!(info.bit_depth, Some(10));
+        assert!(info.has_alpha);
+        assert!(!info.is_tiled);
+        let (_, mime) = session.read_asset(ImageAssetKind::Raw).expect("avif raw");
+        assert_eq!(mime, "image/avif");
+    }
+
+    #[test]
+    fn stream_handle_thumb_caches_and_reuses_arc_payload_without_redecode() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingStreamHandle {
+            uri: ResourceUri,
+            bytes: Arc<Vec<u8>>,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl ResourceHandle for CountingStreamHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                // Exceeds SMALL_IMAGE_THRESHOLD so session uses StreamHandle
+                Some(5 * 1024 * 1024)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+        }
+
+        let img = image::DynamicImage::new_rgb8(240, 180);
+        let mut raw = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .expect("encode png");
+        let reads = Arc::new(AtomicUsize::new(0));
+        let h: Arc<dyn ResourceHandle> = Arc::new(CountingStreamHandle {
+            uri: ResourceUri::parse("file:///D:/large_stream.png").unwrap(),
+            bytes: Arc::new(raw),
+            reads: Arc::clone(&reads),
+        });
+        let session = ImageViewerSession::open(h, "png").expect("open stream session");
+        // open() reads once via single seekable reader
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+        let (t1, m1) = session.read_asset_arc(ImageAssetKind::Thumb).expect("thumb 1");
+        assert_eq!(m1, "image/png");
+        let reads_after_first = reads.load(Ordering::SeqCst);
+        let (t2, m2) = session.read_asset_arc(ImageAssetKind::Thumb).expect("thumb 2");
+        assert_eq!(m2, "image/png");
+        assert!(Arc::ptr_eq(&t1, &t2));
+        assert_eq!(reads.load(Ordering::SeqCst), reads_after_first);
+    }
+
+    #[test]
+    fn preserves_wide_gamut_icc_profile_across_tiled_outputs_and_tiff_conversion() {
+        use image::ImageEncoder;
+
+        // Build minimal ICC v4 mluc profile describing "Display P3"
+        let mut icc = vec![0u8; 256];
+        icc[36..40].copy_from_slice(b"acsp");
+        icc[128..132].copy_from_slice(&1u32.to_be_bytes());
+        icc[132..136].copy_from_slice(b"desc");
+        icc[136..140].copy_from_slice(&144u32.to_be_bytes());
+        icc[140..144].copy_from_slice(&48u32.to_be_bytes());
+        let tag = &mut icc[144..192];
+        tag[0..4].copy_from_slice(b"mluc");
+        tag[8..12].copy_from_slice(&1u32.to_be_bytes());
+        tag[12..16].copy_from_slice(&12u32.to_be_bytes());
+        let utf16: Vec<u8> = "Display P3"
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        tag[20..24].copy_from_slice(&(utf16.len() as u32).to_be_bytes());
+        tag[24..28].copy_from_slice(&28u32.to_be_bytes());
+        tag[28..28 + utf16.len()].copy_from_slice(&utf16);
+
+        // 1. Tiled 4200x4100 PNG preserves ICC in preview, tile, and copy-image
+        let huge = image::DynamicImage::new_rgb8(4200, 4100);
+        let huge_png = crate::tile_pyramid::encode_png_with_icc(&huge, Some(&icc))
+            .expect("encode wide-gamut png");
+        let tiled_session =
+            ImageViewerSession::open(handle_for("p3_huge.png", huge_png), "png").expect("open");
+        for bytes in [
+            tiled_session
+                .read_asset(ImageAssetKind::Preview)
+                .expect("preview")
+                .0,
+            tiled_session
+                .read_asset(ImageAssetKind::Tile { z: 0, x: 0, y: 0 })
+                .expect("tile")
+                .0,
+            tiled_session
+                .read_copy_image_arc()
+                .expect("copy-image")
+                .0
+                .to_vec(),
+        ] {
+            let mut dec = image::codecs::png::PngDecoder::new(Cursor::new(&bytes)).expect("png");
+            let out_icc = dec.icc_profile().expect("icc").expect("icc present");
+            assert_eq!(out_icc, icc);
+            assert_eq!(parse_icc_desc_tag(&out_icc).as_deref(), Some("Display P3"));
+        }
+
+        // 2. TIFF <= 4096px exposes color_profile and preserves ICC in converted PNG
+        let small = image::DynamicImage::new_rgb8(120, 80);
+        let mut tiff_bytes = Vec::new();
+        let mut tiff_enc = image::codecs::tiff::TiffEncoder::new(Cursor::new(&mut tiff_bytes));
+        tiff_enc.set_icc_profile(icc.clone()).expect("set tiff icc");
+        small
+            .write_with_encoder(tiff_enc)
+            .expect("encode tiff with icc");
+
+        let tiff_session =
+            ImageViewerSession::open(handle_for("p3_photo.tiff", tiff_bytes), "tiff")
+                .expect("open tiff");
+        assert_eq!(
+            tiff_session.info().color_profile.as_deref(),
+            Some("Display P3")
+        );
+        let (converted_png, mime) = tiff_session
+            .read_asset(ImageAssetKind::Raw)
+            .expect("tiff raw");
+        assert_eq!(mime, "image/png");
+        let mut dec =
+            image::codecs::png::PngDecoder::new(Cursor::new(&converted_png)).expect("png");
+        let tiff_out_icc = dec.icc_profile().expect("icc").expect("icc present");
+        assert_eq!(tiff_out_icc, icc);
     }
 }

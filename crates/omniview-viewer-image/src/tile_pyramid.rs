@@ -1,19 +1,42 @@
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{
+    DynamicImage, GrayAlphaImage, GrayImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader,
+    Limits, RgbImage, RgbaImage,
+};
 use omniview_core::{AppError, ResourceHandle};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::io::{BufReader, Cursor};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 pub const TILE_THRESHOLD: u32 = 4096;
 pub const PREVIEW_MAX_EDGE: u32 = 1600;
+pub const MAX_COPY_EDGE: u32 = 4096;
 pub const THUMB_MAX_EDGE: u32 = 180;
 pub const TILE_SIZE: u32 = 512;
+pub const MAX_TILE_LEVEL: u32 = 3;
 pub const MAX_TILE_CACHE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_THUMB_CACHE_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_PREVIEW_CACHE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_DECODED_POOL_BYTES: usize = 384 * 1024 * 1024;
 pub const MAX_DECODE_DIMENSION: u32 = 24_000;
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
+
+pub type SharedPreviewCache = Arc<Mutex<ByteLruCache<String>>>;
+
+pub fn build_cache_stamp(handle: &dyn ResourceHandle) -> String {
+    let stat = handle.live_stat().ok().flatten();
+    let sz = stat
+        .map(|s| s.size_bytes)
+        .or_else(|| handle.size_bytes())
+        .unwrap_or(0);
+    let mtime = stat.and_then(|s| s.modified_unix_nanos).unwrap_or(0);
+    format!("{}|{sz}|{mtime}", handle.uri().as_str())
+}
+
+static NEXT_PYRAMID_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn build_decode_limits() -> Limits {
     let mut limits = Limits::default();
@@ -38,16 +61,91 @@ pub fn apply_exif_orientation(img: DynamicImage, orientation: u32) -> DynamicIma
 }
 
 pub fn encode_png(img: &DynamicImage) -> Result<Vec<u8>, AppError> {
+    encode_png_with_icc(img, None)
+}
+
+pub fn encode_png_with_icc(
+    img: &DynamicImage,
+    icc_profile: Option<&[u8]>,
+) -> Result<Vec<u8>, AppError> {
     let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, ImageFormat::Png)
+    let mut encoder =
+        PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilterType::NoFilter);
+    if let Some(icc) = icc_profile {
+        if !icc.is_empty() {
+            let _ = encoder.set_icc_profile(icc.to_vec());
+        }
+    }
+    img.write_with_encoder(encoder)
         .map_err(|e| AppError::internal(format!("encode png: {e}")))?;
     Ok(out.into_inner())
 }
 
-pub fn decode_with_limits(
+pub fn encode_png_arc(img: &DynamicImage) -> Result<Arc<[u8]>, AppError> {
+    encode_png(img).map(|v| Arc::from(v.into_boxed_slice()))
+}
+
+pub fn encode_png_with_icc_arc(
+    img: &DynamicImage,
+    icc_profile: Option<&[u8]>,
+) -> Result<Arc<[u8]>, AppError> {
+    encode_png_with_icc(img, icc_profile).map(|v| Arc::from(v.into_boxed_slice()))
+}
+
+/// Attempts to extract and orient an embedded EXIF IFD1 JPEG thumbnail from container header bytes.
+/// Falls back (`None`) when absent, too small (< 120px), or mismatched in aspect ratio.
+pub fn try_extract_exif_thumbnail(
+    header_bytes: &[u8],
+    orientation: u32,
+    primary_raw_dims: Option<(u32, u32)>,
+) -> Option<Vec<u8>> {
+    let mut cursor = Cursor::new(header_bytes);
+    let parsed = exif::Reader::new().read_from_container(&mut cursor).ok()?;
+    let offset = parsed
+        .get_field(exif::Tag::JPEGInterchangeFormat, exif::In::THUMBNAIL)?
+        .value
+        .get_uint(0)? as usize;
+    let len = parsed
+        .get_field(exif::Tag::JPEGInterchangeFormatLength, exif::In::THUMBNAIL)?
+        .value
+        .get_uint(0)? as usize;
+    if len < 64 {
+        return None;
+    }
+    let tiff_buf = parsed.buf();
+    let end = offset.checked_add(len)?;
+    let thumb_bytes = tiff_buf.get(offset..end)?;
+    if !thumb_bytes.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+
+    let mut reader = ImageReader::new(Cursor::new(thumb_bytes));
+    reader.set_format(ImageFormat::Jpeg);
+    reader.limits(build_decode_limits());
+    let decoded = reader.decode().ok()?;
+    let (tw, th) = (decoded.width(), decoded.height());
+    if tw.max(th) < 120 {
+        return None;
+    }
+    if let Some((pw, ph)) = primary_raw_dims {
+        if pw > 0 && ph > 0 && tw > 0 && th > 0 {
+            let primary_ratio = f64::from(pw) / f64::from(ph);
+            let thumb_ratio = f64::from(tw) / f64::from(th);
+            let rel_diff = (primary_ratio - thumb_ratio).abs() / primary_ratio.max(0.01);
+            if rel_diff > 0.18 {
+                return None;
+            }
+        }
+    }
+    let oriented = apply_exif_orientation(decoded, orientation);
+    let resized = resize_max_edge(&oriented, THUMB_MAX_EDGE);
+    encode_png(&resized).ok()
+}
+
+pub fn decode_with_limits_and_icc(
     handle: &dyn ResourceHandle,
     format_hint: Option<ImageFormat>,
-) -> Result<DynamicImage, AppError> {
+) -> Result<(DynamicImage, Option<Arc<[u8]>>), AppError> {
     let reader = BufReader::new(handle.open_seekable_reader()?);
     let mut img_reader = ImageReader::new(reader);
     if let Some(fmt) = format_hint {
@@ -58,7 +156,7 @@ pub fn decode_with_limits(
             .map_err(|e| AppError::corrupted_document(format!("guess image format: {e}")))?;
     }
     img_reader.limits(build_decode_limits());
-    let decoder = img_reader
+    let mut decoder = img_reader
         .into_decoder()
         .map_err(|e| AppError::corrupted_document(format!("image decoder: {e}")))?;
     let (w, h) = decoder.dimensions();
@@ -74,12 +172,26 @@ pub fn decode_with_limits(
             "image dimensions {w}x{h} exceed safety limits"
         )));
     }
-    DynamicImage::from_decoder(decoder)
-        .map_err(|e| AppError::corrupted_document(format!("decode image: {e}")))
+    let icc = decoder
+        .icc_profile()
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .map(|v| Arc::from(v.into_boxed_slice()));
+    let img = DynamicImage::from_decoder(decoder)
+        .map_err(|e| AppError::corrupted_document(format!("decode image: {e}")))?;
+    Ok((img, icc))
+}
+
+pub fn decode_with_limits(
+    handle: &dyn ResourceHandle,
+    format_hint: Option<ImageFormat>,
+) -> Result<DynamicImage, AppError> {
+    decode_with_limits_and_icc(handle, format_hint).map(|(img, _)| img)
 }
 
 pub struct ByteLruCache<K> {
-    map: HashMap<K, Vec<u8>>,
+    map: HashMap<K, Arc<[u8]>>,
     order: VecDeque<K>,
     total_bytes: usize,
     max_bytes: usize,
@@ -95,8 +207,8 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         }
     }
 
-    pub fn get(&mut self, key: &K) -> Option<Vec<u8>> {
-        if let Some(val) = self.map.get(key).cloned() {
+    pub fn get(&mut self, key: &K) -> Option<Arc<[u8]>> {
+        if let Some(val) = self.map.get(key).map(Arc::clone) {
             if let Some(pos) = self.order.iter().position(|k| k == key) {
                 self.order.remove(pos);
             }
@@ -106,7 +218,7 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
         None
     }
 
-    pub fn insert(&mut self, key: K, bytes: Vec<u8>) {
+    pub fn insert(&mut self, key: K, bytes: Arc<[u8]>) {
         if bytes.len() > self.max_bytes {
             return;
         }
@@ -130,6 +242,75 @@ impl<K: Eq + Hash + Clone> ByteLruCache<K> {
     }
 }
 
+fn downsample_2x2_raw(src: &[u8], w: u32, h: u32, channels: usize) -> Vec<u8> {
+    let hw = w.div_ceil(2).max(1) as usize;
+    let hh = h.div_ceil(2).max(1) as usize;
+    let src_w = w as usize;
+    let src_h = h as usize;
+    let row_stride = src_w * channels;
+    let mut dst = vec![0u8; hw * hh * channels];
+
+    for oy in 0..hh {
+        let sy0 = oy * 2;
+        let sy1 = (sy0 + 1).min(src_h - 1);
+        let row0 = &src[sy0 * row_stride..(sy0 + 1) * row_stride];
+        let row1 = &src[sy1 * row_stride..(sy1 + 1) * row_stride];
+        let dst_row = &mut dst[oy * hw * channels..(oy + 1) * hw * channels];
+
+        for ox in 0..hw {
+            let sx0 = ox * 2;
+            let sx1 = (sx0 + 1).min(src_w - 1);
+            let i0 = sx0 * channels;
+            let i1 = sx1 * channels;
+            let d = ox * channels;
+            for c in 0..channels {
+                let sum = u16::from(row0[i0 + c])
+                    + u16::from(row0[i1 + c])
+                    + u16::from(row1[i0 + c])
+                    + u16::from(row1[i1 + c]);
+                dst_row[d + c] = ((sum + 2) >> 2) as u8;
+            }
+        }
+    }
+    dst
+}
+
+/// Fast 2x2 box-filter half-resolution downsample for 8-bit raster buffers,
+/// avoiding expensive separable Triangle convolution on 64MP+ images.
+pub fn downsample_half_fast(img: &DynamicImage) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let hw = w.div_ceil(2).max(1);
+    let hh = h.div_ceil(2).max(1);
+    match img {
+        DynamicImage::ImageRgb8(buf) => {
+            let raw = downsample_2x2_raw(buf.as_raw(), w, h, 3);
+            if let Some(out) = RgbImage::from_raw(hw, hh, raw) {
+                return DynamicImage::ImageRgb8(out);
+            }
+        }
+        DynamicImage::ImageRgba8(buf) => {
+            let raw = downsample_2x2_raw(buf.as_raw(), w, h, 4);
+            if let Some(out) = RgbaImage::from_raw(hw, hh, raw) {
+                return DynamicImage::ImageRgba8(out);
+            }
+        }
+        DynamicImage::ImageLuma8(buf) => {
+            let raw = downsample_2x2_raw(buf.as_raw(), w, h, 1);
+            if let Some(out) = GrayImage::from_raw(hw, hh, raw) {
+                return DynamicImage::ImageLuma8(out);
+            }
+        }
+        DynamicImage::ImageLumaA8(buf) => {
+            let raw = downsample_2x2_raw(buf.as_raw(), w, h, 2);
+            if let Some(out) = GrayAlphaImage::from_raw(hw, hh, raw) {
+                return DynamicImage::ImageLumaA8(out);
+            }
+        }
+        _ => {}
+    }
+    img.resize_exact(hw, hh, FilterType::Triangle)
+}
+
 pub fn resize_max_edge(img: &DynamicImage, max_edge: u32) -> DynamicImage {
     let (w, h) = (img.width(), img.height());
     let cur_max = w.max(h);
@@ -139,15 +320,161 @@ pub fn resize_max_edge(img: &DynamicImage, max_edge: u32) -> DynamicImage {
     let scale = f64::from(max_edge) / f64::from(cur_max);
     let tw = (f64::from(w) * scale).round().max(1.0) as u32;
     let th = (f64::from(h) * scale).round().max(1.0) as u32;
+    // Two-stage downscale for >=3x reductions avoids running separable Triangle convolution over 64MP+ pixels.
+    if cur_max >= max_edge.saturating_mul(3) {
+        let mid_w = tw.saturating_mul(2).min(w);
+        let mid_h = th.saturating_mul(2).min(h);
+        if mid_w > tw && mid_h > th {
+            let decimated = img.resize_exact(mid_w, mid_h, FilterType::Nearest);
+            return decimated.resize_exact(tw, th, FilterType::Triangle);
+        }
+    }
     img.resize(tw, th, FilterType::Triangle)
 }
 
+type DecodedSlot = Arc<Mutex<Option<Arc<DynamicImage>>>>;
+
+struct DecodedPoolEntry {
+    id: u64,
+    cache_key: Option<String>,
+    bytes: usize,
+    cached_full: Option<Arc<DynamicImage>>,
+    cached_half: Option<Arc<DynamicImage>>,
+    cached_icc: Option<Arc<[u8]>>,
+    slots: [Weak<Mutex<Option<Arc<DynamicImage>>>>; 4],
+}
+
+pub struct DecodedImagePool {
+    max_bytes: usize,
+    entries: Mutex<VecDeque<DecodedPoolEntry>>,
+}
+
+impl Default for DecodedImagePool {
+    fn default() -> Self {
+        Self::new(MAX_DECODED_POOL_BYTES)
+    }
+}
+
+impl DecodedImagePool {
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub fn get_cached(
+        &self,
+        cache_key: &str,
+    ) -> Option<(Arc<DynamicImage>, Option<Arc<DynamicImage>>, Option<Arc<[u8]>>)> {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let pos = entries
+            .iter()
+            .position(|e| e.cache_key.as_deref() == Some(cache_key) && e.cached_full.is_some())?;
+        let entry = entries.remove(pos)?;
+        let full = entry.cached_full.as_ref().map(Arc::clone)?;
+        let half = entry.cached_half.as_ref().map(Arc::clone);
+        let icc = entry.cached_icc.as_ref().map(Arc::clone);
+        entries.push_back(entry);
+        Some((full, half, icc))
+    }
+
+    pub fn touch_and_evict(
+        &self,
+        id: u64,
+        cache_key: Option<&str>,
+        bytes: usize,
+        full_img: Option<&Arc<DynamicImage>>,
+        half_img: Option<&Arc<DynamicImage>>,
+        icc_profile: Option<&Arc<[u8]>>,
+        slots: [&DecodedSlot; 4],
+    ) {
+        let mut to_clear: Vec<Weak<Mutex<Option<Arc<DynamicImage>>>>> = Vec::new();
+        let mut dropped_cached: Vec<Arc<DynamicImage>> = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            entries.retain(|e| {
+                e.cached_full.is_some() || e.slots.iter().any(|s| s.strong_count() > 0)
+            });
+            let mut prev_full = None;
+            let mut prev_half = None;
+            let mut prev_icc = None;
+            if let Some(pos) = entries.iter().position(|e| {
+                e.id == id || (cache_key.is_some() && e.cache_key.as_deref() == cache_key)
+            }) {
+                if let Some(old) = entries.remove(pos) {
+                    prev_full = old.cached_full;
+                    prev_half = old.cached_half;
+                    prev_icc = old.cached_icc;
+                    if old.id != id {
+                        to_clear.extend(old.slots);
+                    }
+                }
+            }
+            entries.push_back(DecodedPoolEntry {
+                id,
+                cache_key: cache_key.map(ToString::to_string),
+                bytes,
+                cached_full: full_img.map(Arc::clone).or(prev_full),
+                cached_half: half_img.map(Arc::clone).or(prev_half),
+                cached_icc: icc_profile.map(Arc::clone).or(prev_icc),
+                slots: slots.map(Arc::downgrade),
+            });
+            let mut total: usize = entries.iter().map(|e| e.bytes).sum();
+            while total > self.max_bytes && entries.len() > 1 {
+                let Some(evict) = entries.pop_front() else {
+                    break;
+                };
+                if evict.id == id {
+                    entries.push_back(evict);
+                    break;
+                }
+                total = total.saturating_sub(evict.bytes);
+                to_clear.extend(evict.slots);
+                if let Some(f) = evict.cached_full {
+                    dropped_cached.push(f);
+                }
+                if let Some(h) = evict.cached_half {
+                    dropped_cached.push(h);
+                }
+            }
+        }
+        drop(dropped_cached);
+        for weak in to_clear {
+            if let Some(slot) = weak.upgrade() {
+                let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+                *guard = None;
+            }
+        }
+    }
+}
+
+fn estimate_image_bytes(img: &DynamicImage) -> usize {
+    let bpp = usize::from(img.color().bytes_per_pixel().max(1));
+    (img.width() as usize)
+        .saturating_mul(img.height() as usize)
+        .saturating_mul(bpp)
+}
+
 pub struct TilePyramid {
+    pyramid_id: u64,
+    cache_key: String,
     handle: Arc<dyn ResourceHandle>,
     orientation: u32,
     format_hint: Option<ImageFormat>,
-    decoded: Mutex<Option<Arc<DynamicImage>>>,
-    preview_cache: Mutex<Option<Vec<u8>>>,
+    decoded: DecodedSlot,
+    half_decoded: DecodedSlot,
+    quarter_decoded: DecodedSlot,
+    eighth_decoded: DecodedSlot,
+    icc_profile: Mutex<Option<Arc<[u8]>>>,
+    decode_gate: Mutex<()>,
+    half_gate: Mutex<()>,
+    quarter_gate: Mutex<()>,
+    eighth_gate: Mutex<()>,
+    preview_gate: Mutex<()>,
+    decoded_pool: Option<Arc<DecodedImagePool>>,
+    shared_preview_cache: Option<SharedPreviewCache>,
+    preview_cache: Mutex<Option<Arc<[u8]>>>,
     tile_cache: Mutex<ByteLruCache<(u32, u32, u32)>>,
 }
 
@@ -157,53 +484,267 @@ impl TilePyramid {
         orientation: u32,
         format_hint: Option<ImageFormat>,
     ) -> Self {
+        let cache_key = build_cache_stamp(handle.as_ref());
         Self {
+            pyramid_id: NEXT_PYRAMID_ID.fetch_add(1, Ordering::Relaxed),
+            cache_key,
             handle,
             orientation,
             format_hint,
-            decoded: Mutex::new(None),
+            decoded: Arc::new(Mutex::new(None)),
+            half_decoded: Arc::new(Mutex::new(None)),
+            quarter_decoded: Arc::new(Mutex::new(None)),
+            eighth_decoded: Arc::new(Mutex::new(None)),
+            icc_profile: Mutex::new(None),
+            decode_gate: Mutex::new(()),
+            half_gate: Mutex::new(()),
+            quarter_gate: Mutex::new(()),
+            eighth_gate: Mutex::new(()),
+            preview_gate: Mutex::new(()),
+            decoded_pool: None,
+            shared_preview_cache: None,
             preview_cache: Mutex::new(None),
             tile_cache: Mutex::new(ByteLruCache::new(MAX_TILE_CACHE_BYTES)),
         }
     }
 
-    fn ensure_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
-        {
-            let guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(existing) = guard.as_ref() {
-                return Ok(Arc::clone(existing));
-            }
-        }
-        let raw = decode_with_limits(self.handle.as_ref(), self.format_hint)?;
-        let oriented = Arc::new(apply_exif_orientation(raw, self.orientation));
-        let mut guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
-        let arc = guard.get_or_insert_with(|| Arc::clone(&oriented));
-        Ok(Arc::clone(arc))
+    pub fn set_decoded_pool(&mut self, pool: Arc<DecodedImagePool>) {
+        self.decoded_pool = Some(pool);
     }
 
-    pub fn preview_png(&self) -> Result<Vec<u8>, AppError> {
+    pub fn set_shared_preview_cache(&mut self, cache: SharedPreviewCache) {
+        self.shared_preview_cache = Some(cache);
+    }
+
+    fn persist_key(&self) -> Option<&str> {
+        if self.shared_preview_cache.is_some() {
+            Some(self.cache_key.as_str())
+        } else {
+            None
+        }
+    }
+
+    fn current_icc(&self) -> Option<Arc<[u8]>> {
+        self.icc_profile
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+    }
+
+    fn touch_pool(&self, full_img: &Arc<DynamicImage>, half_opt: Option<&Arc<DynamicImage>>) {
+        let Some(pool) = &self.decoded_pool else {
+            return;
+        };
+        let bytes = estimate_image_bytes(full_img)
+            .saturating_add(half_opt.map(|h| estimate_image_bytes(h)).unwrap_or(0));
+        let icc = self.current_icc();
+        pool.touch_and_evict(
+            self.pyramid_id,
+            self.persist_key(),
+            bytes,
+            Some(full_img),
+            half_opt,
+            icc.as_ref(),
+            [
+                &self.decoded,
+                &self.half_decoded,
+                &self.quarter_decoded,
+                &self.eighth_decoded,
+            ],
+        );
+    }
+
+    fn ensure_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
+        let existing = {
+            let guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_ref().map(Arc::clone)
+        };
+        if let Some(img) = existing {
+            self.touch_pool(&img, None);
+            return Ok(img);
+        }
+
+        let _gate = self.decode_gate.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(img) = self
+            .decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+        {
+            self.touch_pool(&img, None);
+            return Ok(img);
+        }
+
+        if let (Some(key), Some(pool)) = (self.persist_key(), &self.decoded_pool) {
+            if let Some((cached_full, cached_half, cached_icc)) = pool.get_cached(key) {
+                {
+                    let mut guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
+                    *guard = Some(Arc::clone(&cached_full));
+                }
+                if let Some(half) = &cached_half {
+                    let mut hguard = self.half_decoded.lock().unwrap_or_else(|p| p.into_inner());
+                    *hguard = Some(Arc::clone(half));
+                }
+                if let Some(icc) = &cached_icc {
+                    let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
+                    *ig = Some(Arc::clone(icc));
+                }
+                self.touch_pool(&cached_full, cached_half.as_ref());
+                return Ok(cached_full);
+            }
+        }
+
+        let (raw, icc) = decode_with_limits_and_icc(self.handle.as_ref(), self.format_hint)?;
+        if let Some(icc_bytes) = icc {
+            let mut ig = self.icc_profile.lock().unwrap_or_else(|p| p.into_inner());
+            *ig = Some(icc_bytes);
+        }
+        let oriented = Arc::new(apply_exif_orientation(raw, self.orientation));
+        let arc = {
+            let mut guard = self.decoded.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(guard.get_or_insert_with(|| Arc::clone(&oriented)))
+        };
+        self.touch_pool(&arc, None);
+        Ok(arc)
+    }
+
+    fn ensure_downsampled_level<F>(
+        &self,
+        slot: &DecodedSlot,
+        gate: &Mutex<()>,
+        parent_fn: F,
+    ) -> Result<Arc<DynamicImage>, AppError>
+    where
+        F: FnOnce() -> Result<Arc<DynamicImage>, AppError>,
+    {
+        if let Some(img) = slot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+        {
+            return Ok(img);
+        }
+        let _gate = gate.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(img) = slot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+        {
+            return Ok(img);
+        }
+        let parent = parent_fn()?;
+        if let Some(img) = slot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+        {
+            return Ok(img);
+        }
+        let downsampled = Arc::new(downsample_half_fast(&parent));
+        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(Arc::clone(
+            guard.get_or_insert_with(|| Arc::clone(&downsampled)),
+        ))
+    }
+
+    fn ensure_half_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
+        let half = self.ensure_downsampled_level(&self.half_decoded, &self.half_gate, || {
+            self.ensure_decoded()
+        })?;
+        if let Some(full) = self
+            .decoded
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+        {
+            self.touch_pool(&full, Some(&half));
+        }
+        Ok(half)
+    }
+
+    fn ensure_quarter_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
+        self.ensure_downsampled_level(&self.quarter_decoded, &self.quarter_gate, || {
+            self.ensure_half_decoded()
+        })
+    }
+
+    fn ensure_eighth_decoded(&self) -> Result<Arc<DynamicImage>, AppError> {
+        self.ensure_downsampled_level(&self.eighth_decoded, &self.eighth_gate, || {
+            self.ensure_quarter_decoded()
+        })
+    }
+
+    fn lookup_preview_cache(&self) -> Option<Arc<[u8]>> {
         {
             let guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(bytes) = guard.as_ref() {
-                return Ok(bytes.clone());
+                return Some(Arc::clone(bytes));
             }
+        }
+        if let Some(shared) = &self.shared_preview_cache {
+            let mut cache = shared.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(&self.cache_key) {
+                let mut guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
+                *guard = Some(Arc::clone(&hit));
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    pub fn preview_png_arc(&self) -> Result<Arc<[u8]>, AppError> {
+        if let Some(hit) = self.lookup_preview_cache() {
+            return Ok(hit);
+        }
+        let _gate = self.preview_gate.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(hit) = self.lookup_preview_cache() {
+            return Ok(hit);
         }
         let img = self.ensure_decoded()?;
         let preview = resize_max_edge(&img, PREVIEW_MAX_EDGE);
-        let encoded = encode_png(&preview)?;
-        let mut guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
-        *guard = Some(encoded.clone());
+        let icc = self.current_icc();
+        let encoded = encode_png_with_icc_arc(&preview, icc.as_deref())?;
+        {
+            let mut guard = self.preview_cache.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = Some(Arc::clone(&encoded));
+        }
+        if let Some(shared) = &self.shared_preview_cache {
+            let mut cache = shared.lock().unwrap_or_else(|p| p.into_inner());
+            cache.insert(self.cache_key.clone(), Arc::clone(&encoded));
+        }
         Ok(encoded)
     }
 
-    pub fn thumb_png(&self) -> Result<Vec<u8>, AppError> {
-        let img = self.ensure_decoded()?;
-        let thumb = resize_max_edge(&img, THUMB_MAX_EDGE);
-        encode_png(&thumb)
+    pub fn preview_png(&self) -> Result<Vec<u8>, AppError> {
+        Ok(self.preview_png_arc()?.to_vec())
     }
 
-    pub fn tile_png(&self, z: u32, x: u32, y: u32) -> Result<Vec<u8>, AppError> {
-        if z != 0 {
+    pub fn thumb_png_arc(&self) -> Result<Arc<[u8]>, AppError> {
+        let img = self.ensure_decoded()?;
+        let thumb = resize_max_edge(&img, THUMB_MAX_EDGE);
+        let icc = self.current_icc();
+        encode_png_with_icc_arc(&thumb, icc.as_deref())
+    }
+
+    pub fn thumb_png(&self) -> Result<Vec<u8>, AppError> {
+        Ok(self.thumb_png_arc()?.to_vec())
+    }
+
+    pub fn export_copy_png_arc(&self) -> Result<Arc<[u8]>, AppError> {
+        let img = self.ensure_decoded()?;
+        let resized = resize_max_edge(&img, MAX_COPY_EDGE);
+        let icc = self.current_icc();
+        encode_png_with_icc_arc(&resized, icc.as_deref())
+    }
+
+    pub fn tile_png_arc(&self, z: u32, x: u32, y: u32) -> Result<Arc<[u8]>, AppError> {
+        if z > MAX_TILE_LEVEL {
             return Err(AppError::invalid_uri(&format!("tile z={z}")));
         }
         {
@@ -213,7 +754,13 @@ impl TilePyramid {
             }
         }
 
-        let img = self.ensure_decoded()?;
+        let img = match z {
+            0 => self.ensure_decoded()?,
+            1 => self.ensure_half_decoded()?,
+            2 => self.ensure_quarter_decoded()?,
+            3 => self.ensure_eighth_decoded()?,
+            _ => return Err(AppError::invalid_uri(&format!("tile z={z}"))),
+        };
         let px_x = x.saturating_mul(TILE_SIZE);
         let px_y = y.saturating_mul(TILE_SIZE);
         if px_x >= img.width() || px_y >= img.height() {
@@ -224,10 +771,184 @@ impl TilePyramid {
         let tw = (img.width() - px_x).min(TILE_SIZE);
         let th = (img.height() - px_y).min(TILE_SIZE);
         let cropped = img.crop_imm(px_x, px_y, tw, th);
-        let encoded = encode_png(&cropped)?;
+        let icc = self.current_icc();
+        let encoded = encode_png_with_icc_arc(&cropped, icc.as_deref())?;
 
         let mut cache = self.tile_cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.insert((z, x, y), encoded.clone());
+        cache.insert((z, x, y), Arc::clone(&encoded));
         Ok(encoded)
+    }
+
+    pub fn tile_png(&self, z: u32, x: u32, y: u32) -> Result<Vec<u8>, AppError> {
+        Ok(self.tile_png_arc(z, x, y)?.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::{ReadSeek, ResourceUri};
+    use std::io::Read;
+    use std::path::Path;
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Arc<Vec<u8>>,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+        }
+    }
+
+    fn make_png_handle(name: &str, w: u32, h: u32) -> Arc<dyn ResourceHandle> {
+        let img = DynamicImage::new_rgba8(w, h);
+        let mut raw = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .expect("png");
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse(&format!("file:///D:/{name}")).unwrap(),
+            bytes: Arc::new(raw),
+        })
+    }
+
+    #[test]
+    fn decoded_image_pool_evicts_oldest_pyramid_when_budget_exceeded() {
+        // Each 600x600 RGBA image is ~1.44 MB; budget of 2_000_000 bytes retains only the latest one.
+        let pool = Arc::new(DecodedImagePool::new(2_000_000));
+        let mut p1 = TilePyramid::new(
+            make_png_handle("one.png", 600, 600),
+            1,
+            Some(ImageFormat::Png),
+        );
+        p1.set_decoded_pool(Arc::clone(&pool));
+        let mut p2 = TilePyramid::new(
+            make_png_handle("two.png", 600, 600),
+            1,
+            Some(ImageFormat::Png),
+        );
+        p2.set_decoded_pool(Arc::clone(&pool));
+
+        assert!(p1.tile_png(0, 0, 0).is_ok());
+        assert!(p1.decoded.lock().unwrap().is_some());
+
+        assert!(p2.tile_png(0, 0, 0).is_ok());
+        assert!(p2.decoded.lock().unwrap().is_some());
+        assert!(
+            p1.decoded.lock().unwrap().is_none(),
+            "oldest pyramid decoded buffer should be evicted when pool budget exceeded"
+        );
+
+        // Transparently re-decodes p1 on demand when accessed again, evicting p2.
+        assert!(p1.tile_png(0, 0, 1).is_ok());
+        assert!(p1.decoded.lock().unwrap().is_some());
+        assert!(p2.decoded.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn shared_preview_and_decoded_pool_survive_session_drop_without_redecode() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingHandle {
+            uri: ResourceUri,
+            bytes: Arc<Vec<u8>>,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl ResourceHandle for CountingHandle {
+            fn uri(&self) -> &ResourceUri {
+                &self.uri
+            }
+            fn try_local_path(&self) -> Option<&Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.bytes.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+            }
+        }
+
+        let img = DynamicImage::new_rgba8(600, 600);
+        let mut raw = Vec::new();
+        img.write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .expect("png");
+        let raw = Arc::new(raw);
+
+        let pool = Arc::new(DecodedImagePool::new(16 * 1024 * 1024));
+        let preview_cache: SharedPreviewCache =
+            Arc::new(Mutex::new(ByteLruCache::new(4 * 1024 * 1024)));
+
+        let reads_first = Arc::new(AtomicUsize::new(0));
+        let h1: Arc<dyn ResourceHandle> = Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///D:/huge.png").unwrap(),
+            bytes: Arc::clone(&raw),
+            reads: Arc::clone(&reads_first),
+        });
+        let mut p1 = TilePyramid::new(h1, 1, Some(ImageFormat::Png));
+        p1.set_decoded_pool(Arc::clone(&pool));
+        p1.set_shared_preview_cache(Arc::clone(&preview_cache));
+
+        let first_preview = p1.preview_png().expect("first preview");
+        assert!(first_preview.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(reads_first.load(Ordering::SeqCst), 1);
+
+        // Simulate docClose dropping the first TilePyramid completely.
+        drop(p1);
+
+        // Simulate reopening the same file in a new session: zero disk/stream reads!
+        let reads_second = Arc::new(AtomicUsize::new(0));
+        let h2: Arc<dyn ResourceHandle> = Arc::new(CountingHandle {
+            uri: ResourceUri::parse("file:///D:/huge.png").unwrap(),
+            bytes: raw,
+            reads: Arc::clone(&reads_second),
+        });
+        let mut p2 = TilePyramid::new(h2, 1, Some(ImageFormat::Png));
+        p2.set_decoded_pool(Arc::clone(&pool));
+        p2.set_shared_preview_cache(Arc::clone(&preview_cache));
+
+        let second_preview = p2.preview_png().expect("cached preview");
+        assert_eq!(second_preview, first_preview);
+        assert!(p2.tile_png(0, 0, 0).is_ok());
+        assert_eq!(
+            reads_second.load(Ordering::SeqCst),
+            0,
+            "reopening must reuse shared preview and decoded pool without re-decoding"
+        );
+    }
+
+    #[test]
+    fn downsample_half_fast_averages_2x2_blocks_and_handles_odd_edges() {
+        let mut rgb = RgbImage::new(5, 3);
+        for y in 0..3 {
+            for x in 0..5 {
+                let v = if x < 2 && y < 2 { 100 } else { 200 };
+                rgb.put_pixel(x, y, image::Rgb([v, 40, 80]));
+            }
+        }
+        let half = downsample_half_fast(&DynamicImage::ImageRgb8(rgb));
+        assert_eq!((half.width(), half.height()), (3, 2));
+        let out = half.to_rgb8();
+        assert_eq!(out.get_pixel(0, 0).0, [100, 40, 80]);
+        assert_eq!(out.get_pixel(2, 1).0, [200, 40, 80]);
     }
 }

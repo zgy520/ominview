@@ -16,6 +16,7 @@ export interface AppState {
   tabs: DocOpenResponse[];
   activeDocId: number | null;
   viewerStates: Record<number, Record<string, unknown>>;
+  docStartPerf: Record<number, number>;
   recentFiles: RecentFileSummary[];
   theme: ThemeId;
   locale: string;
@@ -43,6 +44,9 @@ export interface AppState {
   selectTab: (docId: number | null) => void;
   closeTab: (docId: number) => void;
   setViewerState: (docId: number, viewState: Record<string, unknown>) => void;
+  setDocStartPerf: (docId: number, startPerfMs: number) => void;
+  consumeDocStartPerf: (docId: number) => number | undefined;
+  updateTabOpenMs: (docId: number, openMs: number) => void;
   updateTabAnchor: (docId: number, anchor: AnchorCoordinate) => void;
   updateTabViewState: (
     docId: number,
@@ -56,6 +60,7 @@ export const useAppStore = create<AppState>((set) => ({
   tabs: [],
   activeDocId: null,
   viewerStates: {},
+  docStartPerf: {},
   recentFiles: [],
   theme: 'light',
   locale: 'en',
@@ -106,6 +111,7 @@ export const useAppStore = create<AppState>((set) => ({
       const nextTabs =
         idx >= 0 ? state.tabs.map((t, i) => (i === idx ? newDoc : t)) : [...state.tabs, newDoc];
       const { [oldDocId]: _removed, ...restViewerStates } = state.viewerStates;
+      const { [oldDocId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       const nextActive =
         state.activeDocId === oldDocId || state.activeDocId === null
           ? newDoc.doc_id
@@ -114,6 +120,7 @@ export const useAppStore = create<AppState>((set) => ({
         tabs: nextTabs,
         activeDocId: nextActive,
         viewerStates: restViewerStates,
+        docStartPerf: restDocStartPerf,
         lastError: null,
       };
     }),
@@ -128,16 +135,39 @@ export const useAppStore = create<AppState>((set) => ({
             : null
           : state.activeDocId;
       const { [docId]: _removed, ...restViewerStates } = state.viewerStates;
+      const { [docId]: _removedPerf, ...restDocStartPerf } = state.docStartPerf;
       return {
         tabs: next,
         activeDocId: nextActive,
         viewerStates: restViewerStates,
+        docStartPerf: restDocStartPerf,
       };
     }),
 
   setViewerState: (docId, viewState) =>
     set((state) => ({
       viewerStates: { ...state.viewerStates, [docId]: viewState },
+    })),
+
+  setDocStartPerf: (docId, startPerfMs) =>
+    set((state) => ({
+      docStartPerf: { ...state.docStartPerf, [docId]: startPerfMs },
+    })),
+
+  consumeDocStartPerf: (docId) => {
+    let found: number | undefined;
+    set((state) => {
+      found = state.docStartPerf[docId];
+      if (found === undefined) return state;
+      const { [docId]: _consumed, ...rest } = state.docStartPerf;
+      return { docStartPerf: rest };
+    });
+    return found;
+  },
+
+  updateTabOpenMs: (docId, openMs) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) => (tab.doc_id === docId ? { ...tab, open_ms: openMs } : tab)),
     })),
 
   updateTabAnchor: (docId, anchor) =>

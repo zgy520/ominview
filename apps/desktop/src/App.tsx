@@ -281,8 +281,10 @@ export function App() {
         for (const uri of uniqueUris) {
           if (cancelled) return;
           try {
+            const startPerf = performance.now();
             const opened = await engineClient.docOpen(uri);
             if (cancelled) return;
+            useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
             openTab(opened);
             restoredTabs.push(opened);
             anyRestored = true;
@@ -414,11 +416,15 @@ export function App() {
   async function handleOpenUri(uri: string) {
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing) {
+      setLastError(null);
       selectTab(existing.doc_id);
       return;
     }
     try {
+      const startPerf = performance.now();
       const opened = await engineClient.docOpen(uri);
+      useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+      setLastError(null);
       openTab(opened);
       const recent = await engineClient.docListRecent(12);
       setRecentFiles(recent);
@@ -446,7 +452,9 @@ export function App() {
     reloadingDocIdRef.current = docId;
     try {
       await flushViewerState(docId);
+      const startPerf = performance.now();
       const reopened = await engineClient.docOpen(target.uri);
+      useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
       replaceTab(docId, reopened);
       await engineClient.docClose(docId);
       const recent = await engineClient.docListRecent(12);
@@ -734,27 +742,36 @@ export function App() {
   ) {
     const candidates = [primaryUri, ...fallbackUris];
     let skippedErr: AppErrorPayload | null = null;
+    let skippedUri: string | null = null;
 
     for (const nextUri of candidates) {
       const existing = useAppStore.getState().tabs.find((tb) => tb.uri === nextUri);
       if (existing) {
+        setLastError(null);
         if (existing.doc_id !== oldDocId) {
           selectTab(existing.doc_id);
         }
         return;
       }
       try {
+        const startPerf = performance.now();
         const opened = await engineClient.docOpen(nextUri);
-        await flushViewerState(oldDocId);
+        useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+        setLastError(null);
         replaceTab(oldDocId, opened);
-        await engineClient.docClose(oldDocId);
-        const recent = await engineClient.docListRecent(12);
-        setRecentFiles(recent);
-        if (skippedErr) {
-          setLastError(skippedErr);
+        if (skippedErr && skippedUri) {
+          const skippedName = formatResourceUriLocation(skippedUri).fileName;
+          showShellToast(`${skippedName}: ${t(`errors.${skippedErr.code}`, skippedErr.params)}`);
         }
+        void (async () => {
+          await flushViewerState(oldDocId);
+          await engineClient.docClose(oldDocId);
+          const recent = await engineClient.docListRecent(12);
+          setRecentFiles(recent);
+        })().catch(() => {});
         return;
       } catch (err) {
+        skippedUri = nextUri;
         skippedErr = (err as AppErrorPayload) ?? {
           code: 'INTERNAL_ERROR',
           params: { detail: String(err) },

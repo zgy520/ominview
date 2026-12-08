@@ -993,6 +993,22 @@ body,
   html[data-ov-print="markdown"] [data-ov-print-root] :is(h1, h2, h3, h4, h5, h6) {
     break-after: avoid;
   }
+
+  /* Single-image print (`handlePrintImage` sets `data-ov-print="image"` on <html>) */
+  html[data-ov-print="image"] body :not(:has([data-testid="image-print-surface"])):not([data-testid="image-print-surface"]):not([data-testid="image-print-surface"] *) {
+    display: none !important;
+  }
+  html[data-ov-print="image"] [data-testid="image-stage"] > :not([data-testid="image-print-surface"]) {
+    display: none !important;
+  }
+  html[data-ov-print="image"] [data-testid="image-print-surface"] {
+    display: flex !important;
+    position: fixed !important;
+    inset: 0 !important;
+    align-items: center !important;
+    justify-content: center !important;
+    background: #ffffff !important;
+  }
 }
 
 .ov-epub-content {
