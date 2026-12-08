@@ -131,8 +131,11 @@ describe('Text Reading Experience Suite (T1–T4)', () => {
     );
 
     expect(await screen.findByTestId('code-outline-toggle-btn')).toBeInTheDocument();
-    // Indent guide present on indented Rust line
-    expect(document.querySelector('[data-indent-guide="1"]')).not.toBeNull();
+    // Indent guide present on indented Rust line. The toolbar renders before the first lines
+    // have arrived, so wait for them instead of assuming they are already on screen.
+    await waitFor(() => {
+      expect(document.querySelector('[data-indent-guide="1"]')).not.toBeNull();
+    });
 
     // Open Symbol Outline sidebar and jump to `run`
     fireEvent.click(screen.getByTestId('code-outline-toggle-btn'));
