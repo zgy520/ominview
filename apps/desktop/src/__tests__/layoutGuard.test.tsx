@@ -366,7 +366,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(wheel(await screen.findByTestId('markdown-toc-panel'), -100)).toBe(true);
     expect(article.style.fontSize).toBe('25px');
 
-    expect(wheel(article, -100)).toBe(false);
+    // The wheel listener is attached in an effect that may still be pending (see below).
+    await waitFor(() => expect(wheel(article, -100)).toBe(false));
     expect(article.style.fontSize).toBe('26px');
     expect(wheel(article, -100)).toBe(false); // Do not fall through to browser zoom at the limit.
     expect(article.style.fontSize).toBe('26px');

@@ -87,7 +87,9 @@ describe('TextViewer component', () => {
     const fontWheel = { ctrlKey: true, cancelable: true, deltaY: -120 };
     expect(fireEvent.wheel(article, { ...fontWheel, ctrlKey: false })).toBe(true);
     expect(article.style.fontSize).toBe('14px');
-    expect(fireEvent.wheel(article, fontWheel)).toBe(false);
+    // The reader attaches its wheel listener in an effect, which may not have run yet right
+    // after the article appears. An unhandled Ctrl+wheel changes nothing, so retry until handled.
+    await waitFor(() => expect(fireEvent.wheel(article, fontWheel)).toBe(false));
     expect(article.style.fontSize).toBe('15px');
     expect(fireEvent.wheel(article, fontWheel)).toBe(false);
     expect(article.style.fontSize).toBe('16px');
@@ -280,7 +282,8 @@ describe('TextViewer component', () => {
     });
     const reopened = screen.getByTestId('md-article');
     expect(reopened.style.fontSize).toBe('14px');
-    expect(fireEvent.wheel(reopened, fontWheel)).toBe(false);
+    // Same as above: the remounted reader attaches its wheel listener in an effect.
+    await waitFor(() => expect(fireEvent.wheel(reopened, fontWheel)).toBe(false));
     expect(reopened.style.fontSize).toBe('15px');
     expect(fireEvent.wheel(reopened, { ...fontWheel, deltaY: 120 })).toBe(false);
     expect(reopened.style.fontSize).toBe('14px');
