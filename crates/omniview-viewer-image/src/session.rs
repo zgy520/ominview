@@ -63,7 +63,7 @@ enum ImagePayload {
         handle: Arc<dyn ResourceHandle>,
         mime: &'static str,
     },
-    Tiled(TilePyramid),
+    Tiled(Box<TilePyramid>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,7 +267,9 @@ impl ImageViewerSession {
             format: detected_fmt,
             is_animated,
         } = match small_bytes.as_deref() {
-            Some(bytes) => inspect_reader(Cursor::new(bytes), format_hint, Some(bytes), exif_bytes)?,
+            Some(bytes) => {
+                inspect_reader(Cursor::new(bytes), format_hint, Some(bytes), exif_bytes)?
+            }
             None => {
                 let reader = large_reader.take().expect("large seekable reader");
                 inspect_reader(BufReader::new(reader), format_hint, None, exif_bytes)?
@@ -319,11 +321,11 @@ impl ImageViewerSession {
                 title,
                 cache_stamp,
                 info,
-                payload: ImagePayload::Tiled(TilePyramid::new(
+                payload: ImagePayload::Tiled(Box::new(TilePyramid::new(
                     handle,
                     exif.orientation,
                     detected_fmt,
-                )),
+                ))),
                 vfs: None,
                 thumb_cache,
             });
@@ -437,8 +439,9 @@ impl ImageViewerSession {
                     }
                 }
                 if *mime == "image/avif" {
-                    let bytes: Arc<[u8]> =
-                        Arc::from(read_all(handle.as_ref(), handle.size_bytes())?.into_boxed_slice());
+                    let bytes: Arc<[u8]> = Arc::from(
+                        read_all(handle.as_ref(), handle.size_bytes())?.into_boxed_slice(),
+                    );
                     let mut cache = self.thumb_cache.lock().unwrap_or_else(|p| p.into_inner());
                     cache.insert(cache_key, Arc::clone(&bytes));
                     return Ok((bytes, *mime));
@@ -1487,10 +1490,14 @@ mod tests {
         // open() reads once via single seekable reader
         assert_eq!(reads.load(Ordering::SeqCst), 1);
 
-        let (t1, m1) = session.read_asset_arc(ImageAssetKind::Thumb).expect("thumb 1");
+        let (t1, m1) = session
+            .read_asset_arc(ImageAssetKind::Thumb)
+            .expect("thumb 1");
         assert_eq!(m1, "image/png");
         let reads_after_first = reads.load(Ordering::SeqCst);
-        let (t2, m2) = session.read_asset_arc(ImageAssetKind::Thumb).expect("thumb 2");
+        let (t2, m2) = session
+            .read_asset_arc(ImageAssetKind::Thumb)
+            .expect("thumb 2");
         assert_eq!(m2, "image/png");
         assert!(Arc::ptr_eq(&t1, &t2));
         assert_eq!(reads.load(Ordering::SeqCst), reads_after_first);

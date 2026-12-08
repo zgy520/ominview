@@ -924,8 +924,14 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
             .expect("rich info");
         assert_eq!(rich_info.author, "Ada Lovelace, Grace Hopper");
         assert_eq!(rich_info.publisher, "O'Reilly Technical QA");
-        assert_eq!(rich_info.cover_href.as_deref(), Some("OEBPS/images/cover.png"));
-        assert!(rich_info.toc.iter().any(|t| t.title == "Part I · Foundations"));
+        assert_eq!(
+            rich_info.cover_href.as_deref(),
+            Some("OEBPS/images/cover.png")
+        );
+        assert!(rich_info
+            .toc
+            .iter()
+            .any(|t| t.title == "Part I · Foundations"));
         assert!(rich_info
             .toc
             .iter()
@@ -936,7 +942,9 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
             .expect("read rich ch1");
         assert!(rich_ch.css.contains("@layer ov-epub-pub"));
         assert!(rich_ch.css.contains(".ov-epub-publisher .callout"));
-        assert!(rich_ch.css.contains("omniview-epub://res/OEBPS/fonts/book.woff2"));
+        assert!(rich_ch
+            .css
+            .contains("omniview-epub://res/OEBPS/fonts/book.woff2"));
         assert!(!rich_ch.css.contains("tracker.example"));
         assert!(rich_ch.html.contains("class=\"callout\""));
         assert!(rich_ch.html.contains("<svg"));

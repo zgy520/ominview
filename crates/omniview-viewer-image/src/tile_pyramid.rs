@@ -142,10 +142,17 @@ pub fn try_extract_exif_thumbnail(
     encode_png(&resized).ok()
 }
 
+pub type DecodedImageWithIcc = (DynamicImage, Option<Arc<[u8]>>);
+pub type CachedPyramidLayers = (
+    Arc<DynamicImage>,
+    Option<Arc<DynamicImage>>,
+    Option<Arc<[u8]>>,
+);
+
 pub fn decode_with_limits_and_icc(
     handle: &dyn ResourceHandle,
     format_hint: Option<ImageFormat>,
-) -> Result<(DynamicImage, Option<Arc<[u8]>>), AppError> {
+) -> Result<DecodedImageWithIcc, AppError> {
     let reader = BufReader::new(handle.open_seekable_reader()?);
     let mut img_reader = ImageReader::new(reader);
     if let Some(fmt) = format_hint {
@@ -363,10 +370,7 @@ impl DecodedImagePool {
         }
     }
 
-    pub fn get_cached(
-        &self,
-        cache_key: &str,
-    ) -> Option<(Arc<DynamicImage>, Option<Arc<DynamicImage>>, Option<Arc<[u8]>>)> {
+    pub fn get_cached(&self, cache_key: &str) -> Option<CachedPyramidLayers> {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         let pos = entries
             .iter()
@@ -379,6 +383,7 @@ impl DecodedImagePool {
         Some((full, half, icc))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn touch_and_evict(
         &self,
         id: u64,
