@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SnapshotStudioOverlay } from './SnapshotStudioOverlay';
-import type { SnapshotCapture } from './snapshotCanvas';
-import { applyLocaleToDocument, defaultManifest } from '../i18n';
-import { engineClient } from '../services/engineClient';
+import { applyLocaleToDocument, defaultManifest } from '../../i18n';
+import { engineClient } from '../../services/engineClient';
+import { buildSnapshotFrame, type SnapshotFrame } from './model/frame';
+import { SnapshotStudio } from './SnapshotStudio';
 
 /**
- * Minimal standalone React root mounted inside the dedicated borderless topmost
- * `snapshot-overlay` Tauri window. Pulls the frozen desktop RGBA frame over raw
- * binary IPC, lets the user crop/annotate/copy/save, and immediately hides the
- * overlay without pulling the OmniView main window to the foreground.
+ * Root of the dedicated `snapshot-overlay` window, which the shell stretches over the frozen
+ * part of the desktop. Fetches the frame as raw bytes, runs the capture UI on it and hides the
+ * window again without bringing the main window to the front.
  */
 export function SnapshotOverlayApp() {
   const { i18n } = useTranslation('common');
-  const [capture, setCapture] = useState<SnapshotCapture | null>(null);
+  const [frame, setFrame] = useState<SnapshotFrame | null>(null);
 
   const syncShellPrefs = useCallback(async () => {
     try {
@@ -40,18 +39,18 @@ export function SnapshotOverlayApp() {
   const loadPendingFrame = useCallback(async () => {
     void syncShellPrefs();
     try {
-      const frame = await engineClient.takePendingScreenSnapshot();
-      if (frame) {
-        setCapture(frame);
+      const payload = await engineClient.takePendingScreenSnapshot();
+      if (payload) {
+        setFrame(buildSnapshotFrame(payload, window.devicePixelRatio));
       }
     } catch {
-      setCapture(null);
+      setFrame(null);
       await engineClient.closeSnapshotOverlay();
     }
   }, [syncShellPrefs]);
 
   const dismissOverlay = useCallback(() => {
-    setCapture(null);
+    setFrame(null);
     void engineClient.closeSnapshotOverlay();
   }, []);
 
@@ -78,7 +77,7 @@ export function SnapshotOverlayApp() {
 
   // Fallback Esc guard while the frozen frame is still transferring
   useEffect(() => {
-    if (capture) return;
+    if (frame) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -87,7 +86,7 @@ export function SnapshotOverlayApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [capture, dismissOverlay]);
+  }, [frame, dismissOverlay]);
 
   const handleFramePainted = useCallback(() => {
     void engineClient.showSnapshotOverlay();
@@ -98,8 +97,8 @@ export function SnapshotOverlayApp() {
       data-testid="system-snapshot-overlay-root"
       className="fixed inset-0 h-screen w-screen overflow-hidden bg-transparent select-none"
     >
-      <SnapshotStudioOverlay
-        capture={capture}
+      <SnapshotStudio
+        frame={frame}
         onFramePainted={handleFramePainted}
         onClose={dismissOverlay}
         onCopied={dismissOverlay}

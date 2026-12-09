@@ -52,14 +52,7 @@ pub fn run() {
                 let state = window.state::<AppState>();
                 if window.label() == SNAPSHOT_OVERLAY_LABEL {
                     api.prevent_close();
-                    {
-                        let mut guard = state
-                            .pending_screen_snapshot
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
-                        *guard = None;
-                    }
-                    state.snapshot_overlay_active.store(false, Ordering::SeqCst);
+                    commands::snapshot::release_snapshot(&state);
                     let _ = window.set_always_on_top(false);
                     let _ = window.hide();
                     return;
@@ -164,11 +157,11 @@ pub fn run() {
             commands::system::window_close,
             commands::system::window_hide_to_tray,
             commands::system::tray_set_labels,
-            commands::snapshot::capture_window_snapshot,
             commands::snapshot::trigger_system_snapshot,
             commands::snapshot::take_pending_screen_snapshot,
             commands::snapshot::show_snapshot_overlay,
             commands::snapshot::close_snapshot_overlay,
+            commands::snapshot::snapshot_nudge_cursor,
             commands::snapshot::snapshot_hotkey_status,
             commands::snapshot::snapshot_set_hotkey,
             commands::snapshot::copy_snapshot_to_clipboard,

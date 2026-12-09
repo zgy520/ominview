@@ -16,7 +16,7 @@ async function start() {
     if (rootEl) rootEl.style.backgroundColor = 'transparent';
   }
   const RootComponent = isSnapshotOverlay
-    ? (await import('./components/SnapshotOverlayApp')).SnapshotOverlayApp
+    ? (await import('./components/snapshot/SnapshotOverlayApp')).SnapshotOverlayApp
     : (await import('./App')).App;
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

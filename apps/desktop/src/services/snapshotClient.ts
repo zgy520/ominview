@@ -1,34 +1,114 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { GlobalHotkeyStatus } from '../types/snapshot';
+import type {
+  GlobalHotkeyStatus,
+  RectTuple,
+  SnapshotCaptureMeta,
+  SnapshotFramePayload,
+  SnapshotMonitorMeta,
+  SnapshotWindowMeta,
+} from '../types/snapshot';
 import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
-import { decodeRgbaBinaryPayload, isTauriRuntime } from './transport';
+import { isTauriRuntime } from './transport';
+
+const FRAME_HEADER_BYTES = 8;
+/** Deeper nesting than any real window hierarchy; guards the recursion against bad input. */
+const MAX_WINDOW_DEPTH = 32;
+
+function isNumberTuple(value: unknown, length: number): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length === length &&
+    value.every((n) => typeof n === 'number' && Number.isFinite(n))
+  );
+}
+
+function parseWindows(value: unknown, depth: number): SnapshotWindowMeta[] {
+  if (!Array.isArray(value) || depth > MAX_WINDOW_DEPTH) return [];
+  const out: SnapshotWindowMeta[] = [];
+  for (const item of value as unknown[]) {
+    if (!item || typeof item !== 'object') continue;
+    const { r, c } = item as { r?: unknown; c?: unknown };
+    if (!isNumberTuple(r, 4)) continue;
+    const children = parseWindows(c, depth + 1);
+    out.push(children.length > 0 ? { r: r as RectTuple, c: children } : { r: r as RectTuple });
+  }
+  return out;
+}
+
+function parseCaptureMeta(json: string): SnapshotCaptureMeta | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const { origin, monitors, cursor, windows } = raw as Record<string, unknown>;
+  if (!isNumberTuple(origin, 2) || !isNumberTuple(cursor, 2) || !Array.isArray(monitors)) {
+    return null;
+  }
+  const parsedMonitors: SnapshotMonitorMeta[] = [];
+  for (const item of monitors as unknown[]) {
+    if (!item || typeof item !== 'object') continue;
+    const { rect, scale, primary } = item as Record<string, unknown>;
+    if (!isNumberTuple(rect, 4)) continue;
+    parsedMonitors.push({
+      rect: rect as RectTuple,
+      scale: typeof scale === 'number' && scale > 0 ? scale : 1,
+      primary: primary === true,
+    });
+  }
+  return {
+    origin: origin as [number, number],
+    monitors: parsedMonitors,
+    cursor: cursor as [number, number],
+    windows: parseWindows(windows, 0),
+  };
+}
+
+/**
+ * Decodes a frozen frame: `[u32 width][u32 height][RGBA][metadata JSON]`, integers
+ * little-endian. The pixels are a view into the received buffer, not a copy.
+ */
+export function decodeSnapshotFramePayload(
+  raw: ArrayBuffer | Uint8Array | number[],
+): SnapshotFramePayload | null {
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  if (bytes.byteLength < FRAME_HEADER_BYTES) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(0, true);
+  const height = view.getUint32(4, true);
+  const pixelBytes = width * height * 4;
+  if (width === 0 || height === 0 || bytes.byteLength < FRAME_HEADER_BYTES + pixelBytes) {
+    return null;
+  }
+  const metaBytes = bytes.subarray(FRAME_HEADER_BYTES + pixelBytes);
+  return {
+    width,
+    height,
+    rgba: new Uint8ClampedArray(bytes.buffer, bytes.byteOffset + FRAME_HEADER_BYTES, pixelBytes),
+    meta: metaBytes.byteLength > 0 ? parseCaptureMeta(new TextDecoder().decode(metaBytes)) : null,
+  };
+}
 
 export const snapshotClient = {
-  async captureWindowSnapshot(): Promise<{
-    width: number;
-    height: number;
-    rgba: Uint8ClampedArray;
-  } | null> {
-    if (!isTauriRuntime()) return null;
-    const raw = await invoke<ArrayBuffer | number[]>('capture_window_snapshot');
-    return decodeRgbaBinaryPayload(raw);
-  },
-
   async triggerSystemSnapshot(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     await invoke('trigger_system_snapshot');
     return true;
   },
 
-  async takePendingScreenSnapshot(): Promise<{
-    width: number;
-    height: number;
-    rgba: Uint8ClampedArray;
-  } | null> {
+  async takePendingScreenSnapshot(): Promise<SnapshotFramePayload | null> {
     if (!isTauriRuntime()) return null;
     const raw = await invoke<ArrayBuffer | number[]>('take_pending_screen_snapshot');
-    return decodeRgbaBinaryPayload(raw);
+    return decodeSnapshotFramePayload(raw);
+  },
+
+  /** Moves the mouse pointer by whole pixels while the overlay is open. */
+  async nudgeSnapshotCursor(dx: number, dy: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('snapshot_nudge_cursor', { dx, dy });
   },
 
   async showSnapshotOverlay(): Promise<void> {

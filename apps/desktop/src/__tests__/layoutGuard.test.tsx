@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,8 @@ import { ImageViewer } from '../components/ImageViewer';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { PdfViewer } from '../components/PdfViewer';
 import { PdfPropertiesModal } from '../components/pdf/PdfPropertiesModal';
+import type { SnapshotFrame } from '../components/snapshot/model/frame';
+import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { TextViewer } from '../components/TextViewer';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { initI18nWithManifest } from '../i18n';
@@ -913,6 +915,58 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     );
     // With all sections the modal is taller than a small window: it must scroll, not get clipped.
     expect(modal).toHaveClass('max-h-full', 'overflow-y-auto');
+    assertNoLayoutViolations();
+  });
+
+  it('snapshot capture UI: shortcut panel, magnifier, size label and toolbar with German labels', async () => {
+    const frame: SnapshotFrame = {
+      width: 1400,
+      height: 600,
+      rgba: new Uint8ClampedArray(1400 * 600 * 4),
+      origin: { x: 0, y: 0 },
+      monitors: [
+        { rect: { left: 0, top: 0, right: 600, bottom: 400 }, scale: 1.5, primary: true },
+        { rect: { left: 600, top: 0, right: 1400, bottom: 600 }, scale: 1, primary: false },
+      ],
+      windows: [{ rect: { left: 700, top: 100, right: 1100, bottom: 420 }, children: [] }],
+      cursor: { x: 710, y: 110 },
+    };
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <SnapshotStudio frame={frame} onClose={() => {}} onCopied={() => {}} onSaved={() => {}} />
+      </I18nextProvider>,
+    );
+    const dispatch = async (type: string, target: EventTarget, x: number, y: number) => {
+      await act(async () => {
+        target.dispatchEvent(
+          new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }),
+        );
+      });
+    };
+
+    // Aiming: the longest descriptions of the panel and both magnifier hints.
+    const panel = await screen.findByTestId('snapshot-shortcut-panel');
+    expect(panel).toHaveTextContent('Quadrat, Kreis oder gerade Linie zeichnen');
+    expect(panel).toHaveTextContent('An den Bildschirm anheften');
+    expect(screen.getByTestId('snapshot-magnifier')).toHaveTextContent('C kopiert die Farbe');
+    expect(screen.getByTestId('snapshot-magnifier')).toHaveTextContent('SHIFT für RGB/HEX');
+    expect(screen.getByTestId('snapshot-size-label')).toHaveTextContent('400×320');
+    assertNoLayoutViolations();
+
+    // The same widgets on the 150 % monitor.
+    await dispatch('pointermove', window, 100, 20);
+    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveAttribute('data-scale', '1.5');
+    assertNoLayoutViolations();
+
+    // Selected: one more row in the panel, the editable label and the toolbar.
+    const overlay = screen.getByTestId('snapshot-studio-overlay');
+    await dispatch('pointerdown', overlay, 720, 150);
+    await dispatch('pointermove', window, 1300, 500);
+    await dispatch('pointerup', window, 1300, 500);
+    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveTextContent('Auswahl verschieben');
+    expect(screen.getByLabelText('Breite')).toHaveValue('581');
+    expect(screen.getByTestId('snapshot-toolbar')).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 

@@ -1,0 +1,8 @@
+[package]
+name = "omniview-snapshot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omniview-core.workspace = true

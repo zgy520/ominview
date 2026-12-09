@@ -2821,6 +2821,7 @@ version = "0.1.0"
 dependencies = [
  "omniview-core",
  "omniview-engine",
+ "omniview-snapshot",
  "omniview-vfs",
  "omniview-wiring",
  "serde",
@@ -2890,6 +2891,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "omniview-snapshot"
+version = "0.1.0"
+dependencies = [
+ "omniview-core",
 ]
 
 [[package]]

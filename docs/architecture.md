@@ -28,6 +28,7 @@ flowchart TD
     Sync["crates/omniview-sync (预留 · HLC/OpLog · E2EE · LAN P2P / WAN BYOS-Relay)"]
     PluginHost["crates/omniview-plugin-host (通用 Descriptor · SHA-256 · in_process / worker_process)"]
     Entitlement["crates/omniview-entitlement (Ed25519 离线凭证 · 广告状态机)"]
+    Snapshot["crates/omniview-snapshot (截图位图载荷 · 剪贴板位图编码 · 无平台依赖)"]
 
     subgraph Viewers["独立格式垂直切片与可插拔扩展 (纯无头 Rust · 仅依赖 core · 彼此零依赖)"]
         V1["viewer-text (分层读取/编码/搜索/编辑)"]
@@ -58,9 +59,13 @@ flowchart TD
     Sync --> Storage
     Viewers --> Core
     PluginHost --> Core
+    S1 -->|"截图：平台能力在壳内，字节格式在此"| Snapshot
+    Snapshot --> Core
 ```
 
 > **微内核依赖倒置说明（见 [ADR-001](adr/001-microkernel-decoupling-and-dual-track-dispatch.md)）**：`omniview-engine` 严禁依赖任何具体 `omniview-viewer-*` 或 `omniview-ext-*` crate；格式查看器与专业洞察扩展由极薄组装根（`omniview-wiring`）在启动时注册至 `EngineBuilder`。
+>
+> **截图说明（见 [ADR-002](adr/002-snapshot-dingtalk-parity-and-tray-residency.md)）**：截图不涉及文档、VFS 与存储，不经过引擎。截屏、窗口枚举、遮罩窗口、剪贴板等平台能力在桌面壳内；与平台无关的字节处理在 `omniview-snapshot`，由桌面壳直接依赖，命令清单见 3.2 节。
 
 ---
 
@@ -453,12 +458,35 @@ pub struct AppError {
 | 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
 | 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` | 首次调用时创建托盘图标，之后每次调用重设菜单文字。文字由前端按当前语言渲染 |
-| 截图 | `trigger_system_snapshot()` | 截屏并打开遮罩窗口 `snapshot-overlay` |
-| 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧，格式 `[u32 宽][u32 高][RGBA]`（小端），取后即释放 |
+| 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |
+| 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧（格式见下），取后即释放 |
 | 截图 | `show_snapshot_overlay()` / `close_snapshot_overlay()` | 前端画好冻结帧后再显示遮罩；关闭时释放像素缓冲 |
+| 截图 | `snapshot_nudge_cursor(dx, dy)` | 把鼠标指针移动若干像素（W A S D 微移），只在遮罩打开时有效，指针不会离开冻结区域 |
 | 截图 | `snapshot_hotkey_status()` / `snapshot_set_hotkey(shortcut)` | 返回 `{ shortcut, enabled, registered, conflict, supported }` |
-| 截图 | `copy_snapshot_to_clipboard(bytes)` / `save_snapshot_png(bytes) -> bool` | 请求体为原始字节；保存被取消时返回 `false` |
-| 截图 | `capture_window_snapshot() -> bytes` | 应用内回退路径，计划在后续截图切片移除 |
+| 截图 | `copy_snapshot_to_clipboard(bytes)` / `save_snapshot_png(bytes) -> bool` | 请求体为原始字节（位图为 `[u32 宽][u32 高][RGBA]`）；保存被取消时返回 `false` |
+
+**冻结帧**：`[u32 宽][u32 高][RGBA 行，自上而下][元信息 JSON（UTF-8）]`，整数为小端。编解码在无头 crate `omniview-snapshot` 内。
+
+- **范围**：默认是整个虚拟桌面（所有显示器的外接矩形）。超过预算（任一边 16,384 像素，或总计 2,000 万像素）时只冻结光标所在的显示器。
+- **元信息**：坐标一律是桌面物理像素，矩形写作 `[左, 上, 右, 下]`，右和下不含。
+
+```json
+{
+  "origin": [0, 0],
+  "monitors": [{ "rect": [0, 0, 1920, 1080], "scale": 1.5, "primary": true }],
+  "cursor": [812, 430],
+  "windows": [{ "r": [100, 80, 900, 640], "c": [{ "r": [120, 140, 880, 620] }] }]
+}
+```
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `origin` | 冻结帧左上角像素的桌面坐标；主屏左侧或上方有显示器时为负 |
+| `monitors` | 帧内的显示器；`scale` 是显示缩放（150% 为 `1.5`） |
+| `cursor` | 冻结时的指针位置 |
+| `windows` | 冻结时可见的顶层窗口，按前后顺序，最前的在先。`r` 是窗口矩形（顶层窗口取可见边框），`c` 是它的子窗口，同样按前后顺序，没有时省略。每个矩形都已裁到父矩形之内 |
+
+前端把这些坐标减去 `origin` 换算成帧内像素，窗口识别的命中判断在前端做。
 
 | 事件 | 方向 | 含义 |
 | :--- | :--- | :--- |

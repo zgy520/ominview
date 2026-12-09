@@ -1,6 +1,5 @@
 import {
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -29,7 +28,6 @@ import {
 } from './components/Icons';
 import { OpenTabsBar } from './components/OpenTabsBar';
 import { ShellSlotsProvider } from './components/ShellSlots';
-import type { SnapshotCapture } from './components/snapshotCanvas';
 import { applyLocaleToDocument, defaultManifest } from './i18n';
 import { shouldShowAdSlot } from './policy/adSlot';
 import { engineClient } from './services/engineClient';
@@ -64,12 +62,6 @@ import {
   type ViewportFitAction,
 } from './utils/viewportFitRegistry';
 import { getViewerComponent } from './viewers/registry';
-
-const SnapshotStudioOverlay = lazy(() =>
-  import('./components/SnapshotStudioOverlay').then((m) => ({
-    default: m.SnapshotStudioOverlay,
-  })),
-);
 
 const THEME_SWATCHES: { id: ThemeId; bg: string; fg: string }[] = [
   { id: 'light', bg: '#ffffff', fg: '#111827' },
@@ -161,7 +153,6 @@ export function App() {
   } | null>(null);
   const [draggingOver, setDraggingOver] = useState<boolean>(false);
   const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(true);
-  const [snapshotCapture, setSnapshotCapture] = useState<SnapshotCapture | null>(null);
   const [snapshotHotkey, setSnapshotHotkey] = useState<GlobalHotkeyStatus | null>(null);
   const [closeToTray, setCloseToTray] = useState<boolean>(true);
   const [trayReady, setTrayReady] = useState<boolean>(false);
@@ -169,8 +160,6 @@ export function App() {
   const [shellToast, setShellToast] = useState<string | null>(null);
   const shellToastTimerRef = useRef<number | null>(null);
   const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
-  const snapshotOpenRef = useRef<boolean>(false);
-  snapshotOpenRef.current = snapshotCapture !== null;
   const closeToTrayRef = useRef<boolean>(true);
   closeToTrayRef.current = closeToTray;
 
@@ -638,7 +627,6 @@ export function App() {
     e.preventDefault();
     if (
       activeTab &&
-      !snapshotCapture &&
       !paletteOpen &&
       !entitlementOpen &&
       target &&
@@ -694,7 +682,6 @@ export function App() {
   }, []);
 
   const triggerWindowSnapshot = useCallback(async () => {
-    if (snapshotOpenRef.current) return;
     setFileMenuOpen(false);
     setViewMenuOpen(false);
     setTabMenuOpen(false);
@@ -703,14 +690,10 @@ export function App() {
     // Allow any open shell or viewer popover to unmount and repaint before capture
     await new Promise<void>((resolve) => window.setTimeout(resolve, 32));
     try {
-      // On native Windows desktop, launch the system-wide borderless monitor overlay
-      // so users can capture OmniView or any external window/desktop region seamlessly.
-      const launchedSystem = await engineClient.triggerSystemSnapshot();
-      if (launchedSystem) return;
-      const captured = await engineClient.captureWindowSnapshot();
-      if (captured) {
-        setSnapshotCapture(captured);
-      } else {
+      // The desktop shell freezes the screen and runs the capture UI in its own overlay
+      // window, so OmniView itself and every other app can be captured alike.
+      const launched = await engineClient.triggerSystemSnapshot();
+      if (!launched) {
         showShellToast(t('snapshot.capture_failed'));
       }
     } catch {
@@ -731,7 +714,6 @@ export function App() {
   // Global keyboard shortcuts: the snapshot shortcut, Ctrl+K, Ctrl+O, Ctrl+W, Ctrl+Tab, Ctrl+1..9
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (snapshotOpenRef.current) return;
       const snapshotKeys = snapshotKeysRef.current;
       if (snapshotKeys && matchesShortcut(e, snapshotKeys)) {
         e.preventDefault();
@@ -1598,18 +1580,6 @@ export function App() {
         }}
         onViewportFit={handleViewportFitAction}
       />
-
-      {snapshotCapture && (
-        <Suspense fallback={null}>
-          <SnapshotStudioOverlay
-            capture={snapshotCapture}
-            onClose={() => setSnapshotCapture(null)}
-            onCopied={() => showShellToast(t('snapshot.toast_copied'))}
-            onSaved={() => showShellToast(t('snapshot.toast_saved'))}
-            onError={() => showShellToast(t('snapshot.capture_failed'))}
-          />
-        </Suspense>
-      )}
 
       {shellToast && (
         <div
