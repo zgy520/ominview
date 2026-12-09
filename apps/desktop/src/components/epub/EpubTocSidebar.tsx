@@ -1,4 +1,4 @@
-import { useMemo, useState, type RefObject } from 'react';
+import { useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
 import type { DocBookmarkItem } from '../../types/core';
@@ -8,6 +8,7 @@ import type {
   EpubSidebarTab,
   EpubTocItem,
 } from '../../types/epub';
+import { buildEpubTocTree, type EpubTocTreeNode } from './epubPagination';
 
 interface EpubTocSidebarProps {
   docId: number;
@@ -48,15 +49,86 @@ export function EpubTocSidebar({
 }: EpubTocSidebarProps) {
   const { t } = useTranslation('common');
   const [filterText, setFilterText] = useState('');
+  const [collapsedNodes, setCollapsedNodes] = useState<Record<number, boolean>>({});
+  const [landmarksOpen, setLandmarksOpen] = useState(false);
+  const [pageJumpQuery, setPageJumpQuery] = useState('');
+  const navRef = useRef<HTMLElement | null>(null);
   const coverUrl = book.cover_href
     ? rewriteEpubResourceUrls(`omniview-epub://res/${book.cover_href}`, docId)
     : null;
+
+  const tocTree = useMemo(() => buildEpubTocTree(book.toc), [book.toc]);
+  const landmarks = book.landmarks ?? [];
+  const pageList = book.page_list ?? [];
 
   const filteredToc = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     if (!q) return book.toc;
     return book.toc.filter((item) => item.title.toLowerCase().includes(q));
   }, [book.toc, filterText]);
+
+  const isTocActive = (item: EpubTocItem) =>
+    hasExactFragmentMatch
+      ? item.spine_index === activeSpineIndex && item.fragment === activeFragment
+      : item.spine_index === activeSpineIndex && item.fragment === null;
+
+  const handlePageJumpSubmit = () => {
+    const q = pageJumpQuery.trim().toLowerCase();
+    if (!q || pageList.length === 0) return;
+    const exact = pageList.find((p) => p.title.trim().toLowerCase() === q);
+    const partial = exact ?? pageList.find((p) => p.title.toLowerCase().includes(q));
+    if (partial) {
+      onSelectToc(partial);
+      setPageJumpQuery('');
+    }
+  };
+
+  const renderTreeNodes = (nodes: EpubTocTreeNode[]) =>
+    nodes.map((node) => {
+      const hasChildren = node.children.length > 0;
+      const isCollapsed = Boolean(collapsedNodes[node.index]);
+      const active = isTocActive(node.item);
+      return (
+        <li key={`${node.item.spine_index}-${node.item.fragment ?? ''}-${node.index}`}>
+          <div
+            className="flex items-center gap-0.5"
+            style={{ paddingInlineStart: `${Math.max(0, node.item.level - 1) * 12 + 4}px` }}
+          >
+            {hasChildren ? (
+              <button
+                type="button"
+                data-testid={`epub-toc-node-toggle-${node.index}`}
+                aria-expanded={!isCollapsed}
+                aria-label={t(isCollapsed ? 'epub_viewer.toc_expand' : 'epub_viewer.toc_collapse')}
+                onClick={() =>
+                  setCollapsedNodes((prev) => ({ ...prev, [node.index]: !prev[node.index] }))
+                }
+                className="ov-btn-ghost h-5 w-5 shrink-0 justify-center p-0 text-[10px] text-[var(--ov-muted)]"
+              >
+                {isCollapsed ? '▸' : '▾'}
+              </button>
+            ) : (
+              <span className="inline-block w-5 shrink-0" aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              aria-current={active ? 'location' : undefined}
+              onClick={() => onSelectToc(node.item)}
+              className={`min-w-0 flex-1 rounded px-1.5 py-1 text-start wrap-anywhere transition-colors hover:bg-[var(--ov-surface)] ${
+                active
+                  ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
+                  : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+              }`}
+            >
+              {node.item.title}
+            </button>
+          </div>
+          {hasChildren && !isCollapsed && (
+            <ul className="flex flex-col gap-0.5">{renderTreeNodes(node.children)}</ul>
+          )}
+        </li>
+      );
+    });
 
   const hasExactFragmentMatch = useMemo(() => {
     if (!activeFragment) return false;
@@ -126,44 +198,127 @@ export function EpubTocSidebar({
 
       {sidebarTab === 'toc' && (
         <>
-          {book.toc.length >= 4 && (
-            <div className="border-b border-[var(--ov-border-subtle)] px-2 py-1.5">
+          <div className="flex items-center gap-1 border-b border-[var(--ov-border-subtle)] px-2 py-1.5">
+            {book.toc.length >= 4 && (
               <input
                 type="text"
                 data-testid="epub-toc-filter-input"
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 placeholder={t('epub_viewer.toc_filter_placeholder')}
-                className="ov-input h-6 w-full text-[11px]"
+                className="ov-input h-6 min-w-0 flex-1 text-[11px]"
               />
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              data-testid="epub-toc-locate-btn"
+              title={t('epub_viewer.toc_locate_active')}
+              aria-label={t('epub_viewer.toc_locate_active')}
+              onClick={() => {
+                setCollapsedNodes({});
+                setFilterText('');
+                window.setTimeout(() => {
+                  const activeEl = navRef.current?.querySelector<HTMLElement>('[aria-current="location"]');
+                  activeEl?.scrollIntoView?.({ block: 'center' });
+                }, 0);
+              }}
+              className="ov-btn-ghost h-6 shrink-0 border border-[var(--ov-border-subtle)] px-1.5 text-[10px]"
+            >
+              ◎
+            </button>
+          </div>
 
-          <nav className="min-h-0 flex-1 overflow-y-auto p-2">
-            <ul className="flex flex-col gap-0.5">
-              {filteredToc.map((item, idx) => {
-                const active = hasExactFragmentMatch
-                  ? item.spine_index === activeSpineIndex && item.fragment === activeFragment
-                  : item.spine_index === activeSpineIndex && item.fragment === null;
-                return (
-                  <li key={`${item.spine_index}-${item.fragment ?? ''}-${idx}`}>
-                    <button
-                      type="button"
-                      aria-current={active ? 'location' : undefined}
-                      onClick={() => onSelectToc(item)}
-                      style={{ paddingInlineStart: `${Math.max(0, item.level - 1) * 12 + 8}px` }}
-                      className={`w-full rounded py-1 pe-2 text-start wrap-anywhere transition-colors hover:bg-[var(--ov-surface)] ${
-                        active
-                          ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
-                          : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
-                      }`}
-                    >
-                      {item.title}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+          <nav ref={navRef} className="min-h-0 flex-1 overflow-y-auto p-2">
+            {landmarks.length > 0 && !filterText.trim() && (
+              <div
+                data-testid="epub-landmarks-section"
+                className="mb-2 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]"
+              >
+                <button
+                  type="button"
+                  data-testid="epub-landmarks-toggle"
+                  aria-expanded={landmarksOpen}
+                  onClick={() => setLandmarksOpen((o) => !o)}
+                  className="flex w-full items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+                >
+                  <span>{t('epub_viewer.landmarks_heading')}</span>
+                  <span>{landmarksOpen ? '▾' : '▸'}</span>
+                </button>
+                {landmarksOpen && (
+                  <ul className="flex flex-wrap gap-1 border-t border-[var(--ov-border-subtle)] p-1.5">
+                    {landmarks.map((lm, i) => (
+                      <li key={`${lm.href}-${lm.fragment ?? ''}-${i}`}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectToc(lm)}
+                          className="rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 py-0.5 text-[10px] text-[var(--ov-fg)] hover:bg-[var(--ov-surface-hover)]"
+                        >
+                          {lm.title}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {pageList.length > 0 && !filterText.trim() && (
+              <div
+                data-testid="epub-pagelist-section"
+                className="mb-2 flex items-center gap-1 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1.5 py-1"
+              >
+                <span className="shrink-0 text-[10px] text-[var(--ov-muted)]">
+                  {t('epub_viewer.page_list_heading')}
+                </span>
+                <input
+                  type="text"
+                  data-testid="epub-pagelist-input"
+                  list={`epub-pagelist-opts-${docId}`}
+                  value={pageJumpQuery}
+                  onChange={(e) => setPageJumpQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handlePageJumpSubmit();
+                    }
+                  }}
+                  placeholder={t('epub_viewer.page_jump_placeholder')}
+                  className="ov-input h-5 min-w-0 flex-1 text-[11px]"
+                />
+                <datalist id={`epub-pagelist-opts-${docId}`}>
+                  {pageList.slice(0, 200).map((p, idx) => (
+                    <option key={`${p.title}-${idx}`} value={p.title} />
+                  ))}
+                </datalist>
+              </div>
+            )}
+
+            {filterText.trim() ? (
+              <ul className="flex flex-col gap-0.5">
+                {filteredToc.map((item, idx) => {
+                  const active = isTocActive(item);
+                  return (
+                    <li key={`${item.spine_index}-${item.fragment ?? ''}-${idx}`}>
+                      <button
+                        type="button"
+                        aria-current={active ? 'location' : undefined}
+                        onClick={() => onSelectToc(item)}
+                        style={{ paddingInlineStart: `${Math.max(0, item.level - 1) * 12 + 8}px` }}
+                        className={`w-full rounded py-1 pe-2 text-start wrap-anywhere transition-colors hover:bg-[var(--ov-surface)] ${
+                          active
+                            ? 'bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-fg)]'
+                            : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+                        }`}
+                      >
+                        {item.title}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <ul className="flex flex-col gap-0.5">{renderTreeNodes(tocTree)}</ul>
+            )}
           </nav>
         </>
       )}

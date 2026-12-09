@@ -5,12 +5,16 @@ interface EpubSearchBarProps {
   inputRef: RefObject<HTMLInputElement | null>;
   query: string;
   caseSensitive: boolean;
+  wholeWord: boolean;
+  scope: 'book' | 'chapter';
   searching: boolean;
   hitCount: number;
   truncated: boolean;
   activeIndex: number;
   onQueryChange: (q: string) => void;
   onToggleCaseSensitive: () => void;
+  onToggleWholeWord: () => void;
+  onToggleScope: () => void;
   onStepHit: (delta: number) => void;
   onOpenResultsSidebar: () => void;
   onClose: () => void;
@@ -20,12 +24,16 @@ export function EpubSearchBar({
   inputRef,
   query,
   caseSensitive,
+  wholeWord,
+  scope,
   searching,
   hitCount,
   truncated,
   activeIndex,
   onQueryChange,
   onToggleCaseSensitive,
+  onToggleWholeWord,
+  onToggleScope,
   onStepHit,
   onOpenResultsSidebar,
   onClose,
@@ -64,6 +72,25 @@ export function EpubSearchBar({
         }`}
       >
         Aa
+      </button>
+      <button
+        type="button"
+        data-testid="epub-search-whole-word"
+        title={t('epub_viewer.search_whole_word')}
+        onClick={onToggleWholeWord}
+        className={`ov-btn-ghost font-mono text-[11px] ${
+          wholeWord ? 'ov-btn-ghost-active' : ''
+        }`}
+      >
+        \b
+      </button>
+      <button
+        type="button"
+        data-testid="epub-search-scope"
+        onClick={onToggleScope}
+        className="ov-btn-ghost text-[11px]"
+      >
+        {t(scope === 'chapter' ? 'epub_viewer.search_scope_chapter' : 'epub_viewer.search_scope_book')}
       </button>
       <span
         data-testid="epub-search-status"

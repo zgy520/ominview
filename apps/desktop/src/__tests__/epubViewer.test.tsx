@@ -740,4 +740,582 @@ describe('EpubViewer component', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('epub-properties-modal')).not.toBeInTheDocument();
   });
+
+  it('highlights search matches spanning inline tags and preserves block anchor across font reflow', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Cross-Tag & Reflow Anchor',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+      ],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Chapter 1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0">Intro paragraph.</p><p data-ov-block="1">Learn <code>Rust</code> programming safely.</p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+      hits: [
+        {
+          spine_index: 0,
+          chapter_title: 'Chapter 1',
+          block_index: 1,
+          occurrence_in_block: 0,
+          char_offset: 6,
+          snippet: 'Learn Rust programming safely.',
+          match_text: 'Rust programming',
+          cfi: 'epubcfi(/6/2!/4/1:6)',
+        },
+      ],
+      truncated: false,
+      scanned_chapters: 1,
+      cancelled: false,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 29,
+            view_state: { spineIndex: 0, layout: 'single', pageIndex: 0, blockIndex: 0 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Intro paragraph.')).toBeInTheDocument();
+
+    const stage = screen.getByTestId('epub-reading-stage');
+    const article = screen.getByTestId('epub-chapter-article');
+    Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
+    // 3 pages at stride 848 (800 + 48 gap): 3 * 848 - 48 = 2496
+    Object.defineProperty(article, 'scrollWidth', { value: 2496, configurable: true });
+
+    let block1Offset = 848;
+    const block0 = article.querySelector('[data-ov-block="0"]') as HTMLElement;
+    const block1 = article.querySelector('[data-ov-block="1"]') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      right: 800,
+      top: 0,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(block0, 'getBoundingClientRect').mockImplementation(() => ({
+      left: 0 - stage.scrollLeft,
+      right: 600 - stage.scrollLeft,
+      top: 20,
+      bottom: 80,
+      width: 600,
+      height: 60,
+      x: 0 - stage.scrollLeft,
+      y: 20,
+      toJSON: () => ({}),
+    }));
+    vi.spyOn(block1, 'getBoundingClientRect').mockImplementation(() => ({
+      left: block1Offset - stage.scrollLeft,
+      right: block1Offset + 600 - stage.scrollLeft,
+      top: 20,
+      bottom: 120,
+      width: 600,
+      height: 100,
+      x: block1Offset - stage.scrollLeft,
+      y: 20,
+      toJSON: () => ({}),
+    }));
+
+    // Trigger search across <code>Rust</code> + " programming"
+    fireEvent.click(screen.getByTestId('epub-search-btn'));
+    fireEvent.change(screen.getByTestId('epub-search-input'), {
+      target: { value: 'Rust programming' },
+    });
+
+    await waitFor(() => {
+      const hits = screen.getAllByTestId('epub-search-hit');
+      expect(hits).toHaveLength(2);
+      expect(hits[0]).toHaveTextContent('Rust');
+      expect(hits[1].textContent).toBe(' programming');
+      expect(hits[0].className).toContain('ov-epub-hit-active');
+      expect(hits[1].className).toContain('ov-epub-hit-active');
+    });
+
+    // Clear search, scroll to Page 2 where block 1 resides (offset 848), then increase font size
+    // which pushes block 1 to Page 3 (offset 1696) and verify viewer anchors to Page 3 / 3.
+    fireEvent.keyDown(screen.getByTestId('epub-search-input'), { key: 'Escape' });
+    stage.scrollLeft = 848;
+    fireEvent.scroll(stage);
+
+    block1Offset = 1696;
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    fireEvent.click(screen.getByLabelText('Larger Font'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+    });
+  });
+
+  it('defaults vertical-rl to classic By Page, supports By Line stepping + PageDown fast jump, and preserves exact vertical line across By Line <-> By Page switches', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: '中文豎排雙步進測試',
+      author: 'QA',
+      language: 'zh-TW',
+      page_progression: 'rtl',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'v1', href: 'OEBPS/v1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: '第一卷', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/v1.xhtml' },
+      ],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: '第一卷',
+      href: 'OEBPS/v1.xhtml',
+      html: '<p data-ov-block="0">卷首。</p><p data-ov-block="1">天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏閏餘成歲律呂調陽。</p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 30 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText(/天地玄黃/)).toBeInTheDocument();
+
+    // Classic default: By Page active
+    const pageModeBtn = screen.getByTestId('epub-vertical-step-page');
+    const lineModeBtn = screen.getByTestId('epub-vertical-step-line');
+    expect(pageModeBtn.className).toContain('ov-seg-item-active');
+    expect(lineModeBtn.className).not.toContain('ov-seg-item-active');
+
+    const stage = screen.getByTestId('epub-reading-stage');
+    const article = screen.getByTestId('epub-chapter-article');
+    Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
+    Object.defineProperty(article, 'scrollWidth', { value: 3200, configurable: true });
+
+    // Trigger re-measure (4 pages at 800px stride)
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    fireEvent.click(screen.getByLabelText('Larger Font')); // fontSize: 18, lineHeight: 1.75 -> linePx = 32
+    await waitFor(() => {
+      expect(screen.getByText('Page 1 / 4')).toBeInTheDocument();
+    });
+
+    // Mock geometry in vertical-rl: article occupies [800 - 3200 + absOffset, 800 + absOffset]
+    // block0 occupies the first 400px on the right, block1 starts at 400px and spans 2000px leftward
+    const block0 = article.querySelector('[data-ov-block="0"]') as HTMLElement;
+    const block1 = article.querySelector('[data-ov-block="1"]') as HTMLElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      right: 800,
+      top: 0,
+      bottom: 600,
+      width: 800,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(article, 'getBoundingClientRect').mockImplementation(() => {
+      const abs = Math.abs(stage.scrollLeft);
+      return {
+        left: 800 - 3200 + abs,
+        right: 800 + abs,
+        top: 0,
+        bottom: 600,
+        width: 3200,
+        height: 600,
+        x: 800 - 3200 + abs,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+    vi.spyOn(block0, 'getBoundingClientRect').mockImplementation(() => {
+      const abs = Math.abs(stage.scrollLeft);
+      const right = 800 + abs;
+      return {
+        left: right - 400,
+        right,
+        top: 0,
+        bottom: 600,
+        width: 400,
+        height: 600,
+        x: right - 400,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+    vi.spyOn(block1, 'getBoundingClientRect').mockImplementation(() => {
+      const abs = Math.abs(stage.scrollLeft);
+      const right = 800 + abs - 400;
+      return {
+        left: right - 2000,
+        right,
+        top: 0,
+        bottom: 600,
+        width: 2000,
+        height: 600,
+        x: right - 2000,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+
+    // Switch to By Line and step forward twice via ArrowLeft (2 lines = 64px per press -> -128px)
+    fireEvent.click(lineModeBtn);
+    expect(lineModeBtn.className).toContain('ov-seg-item-active');
+
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(stage.scrollLeft).toBe(-64);
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(stage.scrollLeft).toBe(-128);
+
+    // PageDown still performs a full-page jump even while in By Line mode
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(stage.scrollLeft).toBe(-928);
+
+    // Fine-step 2 lines further to -992 (inside Page 2 [800..1600))
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(stage.scrollLeft).toBe(-992);
+
+    // Switch to By Page: lands on Page 2 / 4 (-800px, containing -992)
+    fireEvent.click(pageModeBtn);
+    await waitFor(() => {
+      expect(screen.getByText('Page 2 / 4')).toBeInTheDocument();
+      expect(stage.scrollLeft).toBe(-800);
+    });
+
+    // Switch back to By Line without turning pages: must restore exact -992 line!
+    fireEvent.click(lineModeBtn);
+    await waitFor(() => {
+      expect(stage.scrollLeft).toBe(-992);
+    });
+  });
+
+  it('supports collapsible TOC tree, landmarks, print page-list jump, typography controls, scroll footer nav, and Calibre-style footnotes', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Batch 2 Reader Features',
+      author: 'O’Reilly QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Part I', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Section 1.1', level: 2, spine_index: 0, fragment: 's1', href: 'OEBPS/ch1.xhtml' },
+        { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+      landmarks: [
+        { title: 'Start Reading', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+      page_list: [
+        { title: '42', level: 1, spine_index: 1, fragment: 'p42', href: 'OEBPS/ch2.xhtml' },
+      ],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      idx === 0
+        ? {
+            spine_index: 0,
+            title: 'Part I',
+            href: 'OEBPS/ch1.xhtml',
+            html: '<p data-ov-block="0">Body text<a href="#fn1"><sup>1</sup></a></p><p data-ov-block="1"><a id="fn1"></a>Calibre style note body</p>',
+            prev_index: null,
+            next_index: 1,
+          }
+        : {
+            spine_index: 1,
+            title: 'Chapter 2',
+            href: 'OEBPS/ch2.xhtml',
+            html: '<p id="p42" data-ov-block="0">Printed page 42 text.</p>',
+            prev_index: 0,
+            next_index: null,
+          },
+    );
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 31, view_state: { tocOpen: true, layout: 'scroll' } }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Body text')).toBeInTheDocument();
+
+    // Collapsible TOC tree hides/shows child Section 1.1
+    expect(screen.getByText('Section 1.1')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('epub-toc-node-toggle-0'));
+    expect(screen.queryByText('Section 1.1')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('epub-toc-node-toggle-0'));
+    expect(screen.getByText('Section 1.1')).toBeInTheDocument();
+
+    // Landmarks expandable
+    fireEvent.click(screen.getByTestId('epub-landmarks-toggle'));
+    expect(screen.getByText('Start Reading')).toBeInTheDocument();
+
+    // Typography align, measure & hyphens controls
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    fireEvent.click(screen.getByTestId('epub-align-start'));
+    fireEvent.click(screen.getByTestId('epub-measure-narrow'));
+    fireEvent.click(screen.getByTestId('epub-hyphens-toggle'));
+    const article = screen.getByTestId('epub-chapter-article');
+    expect(article).toHaveAttribute('data-ov-align', 'start');
+    expect(article).toHaveAttribute('data-ov-measure', 'narrow');
+    expect(article).toHaveAttribute('data-ov-hyphens', 'auto');
+
+    // Calibre-style <p><a id="fn1"></a>note</p> footnote extraction
+    fireEvent.click(screen.getByText('1'));
+    const pop = await screen.findByTestId('epub-footnote-popover');
+    expect(pop).toHaveTextContent('Calibre style note body');
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // Print page-list jump to page 42
+    const pageInput = screen.getByTestId('epub-pagelist-input');
+    fireEvent.change(pageInput, { target: { value: '42' } });
+    fireEvent.keyDown(pageInput, { key: 'Enter' });
+    expect(await screen.findByText('Printed page 42 text.')).toBeInTheDocument();
+
+    // Scroll footer prev-chapter link returns to Chapter 1
+    fireEvent.click(screen.getByTestId('epub-scroll-prev-chapter'));
+    expect(await screen.findByText('Body text')).toBeInTheDocument();
+  });
+
+  it('scales Fixed-Layout (FXL) pages proportionally from viewport metadata and supports Space paging', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'FXL Comic Book',
+      author: 'Artist',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'pre-paginated',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'p2', href: 'OEBPS/p2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Page 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+      spine_index: idx,
+      title: `Page ${idx + 1}`,
+      href: `OEBPS/p${idx + 1}.xhtml`,
+      html: `<p data-ov-block="0">FXL Page ${idx + 1}</p>`,
+      is_fixed_layout: true,
+      fixed_viewport: [1200, 1600],
+      prev_index: idx > 0 ? idx - 1 : null,
+      next_index: idx < 1 ? idx + 1 : null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 32 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('FXL Page 1')).toBeInTheDocument();
+    const fxlCanvas = screen.getByTestId('epub-fxl-canvas');
+    expect(fxlCanvas).toBeInTheDocument();
+    const article = screen.getByTestId('epub-chapter-article');
+    expect(article.style.transform).toContain('scale(');
+
+    // Space flips to next FXL page
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(await screen.findByText('FXL Page 2')).toBeInTheDocument();
+  });
+
+  it('supports whole-word & chapter-scoped search, extended OPF metadata, TOC locate, and lightbox focus restoration', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Batch 3 Complete Edition',
+      author: 'Ada',
+      language: 'en',
+      epub_version: '3.2',
+      pub_date: '2026-05-01',
+      rights: 'MIT License',
+      subjects: ['Systems', 'Rust'],
+      total_spine_bytes: 7200,
+      page_progression: 'ltr',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Chapter 1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0">We go to good algorithms and go fast.</p><img src="omniview-epub://res/OEBPS/img.png" alt="Chart" />',
+      prev_index: null,
+      next_index: 1,
+    });
+    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+      hits: [
+        {
+          spine_index: 0,
+          chapter_title: 'Chapter 1',
+          block_index: 0,
+          occurrence_in_block: 0,
+          char_offset: 3,
+          snippet: 'We go to good...',
+          match_text: 'go',
+          cfi: 'epubcfi(/6/2!/4/0:3)',
+        },
+      ],
+      truncated: false,
+      scanned_chapters: 1,
+      cancelled: false,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 33, view_state: { tocOpen: true, layout: 'scroll' } }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText(/We go to good/)).toBeInTheDocument();
+    expect(screen.getByTestId('epub-live-status')).toHaveTextContent('Chapter 1');
+
+    // Whole-word + Chapter scope search -> only whole word "go" (2 occurrences) highlighted, NOT "good"
+    fireEvent.click(screen.getByTestId('epub-search-btn'));
+    fireEvent.click(screen.getByTestId('epub-search-whole-word'));
+    fireEvent.click(screen.getByTestId('epub-search-scope'));
+    fireEvent.change(screen.getByTestId('epub-search-input'), { target: { value: 'go' } });
+
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith(33, 'go', false, 200, expect.any(Number), true, 0);
+      expect(screen.getAllByTestId('epub-search-hit')).toHaveLength(2);
+    });
+
+    // Properties modal displays EPUB version, pub_date, rights, subjects & reading time
+    fireEvent.click(screen.getByTestId('epub-properties-btn'));
+    const modal = await screen.findByTestId('epub-properties-modal');
+    expect(modal).toHaveTextContent('EPUB 3.2');
+    expect(modal).toHaveTextContent('2026-05-01');
+    expect(modal).toHaveTextContent('MIT License');
+    expect(modal).toHaveTextContent('Systems, Rust');
+    expect(modal).toHaveTextContent('~4 min');
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // Locate-current button works without errors
+    fireEvent.click(screen.getByTestId('epub-toc-locate-btn'));
+
+    // Lightbox opens, focuses close button, and closes on click
+    const img = screen.getByAltText('Chart');
+    fireEvent.click(img);
+    const closeBtn = await screen.findByTestId('epub-lightbox-close-btn');
+    expect(document.activeElement).toBe(closeBtn);
+    fireEvent.click(closeBtn);
+    expect(screen.queryByTestId('epub-image-lightbox')).not.toBeInTheDocument();
+  });
+
+  it('shows explicit Horizontal/Vertical segmented selector, detects CSS vertical-rl, applies ov-epub-vertical on stage without columnCount, and steps 1 line on wheel/ArrowDown', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'CSS Vertical Book',
+      author: 'QA',
+      language: 'zh-CN',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: '正文', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+      ],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: '正文',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0">繁體直排長段落測試文本。</p>',
+      css: '.ov-epub-publisher { writing-mode: vertical-rl; }',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 34 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText(/繁體直排/)).toBeInTheDocument();
+
+    const stage = screen.getByTestId('epub-reading-stage');
+    const article = screen.getByTestId('epub-chapter-article');
+    await waitFor(() => {
+      expect(stage.className).toContain('ov-epub-vertical');
+    });
+    // Must not inject CSS multi-column splitting in vertical-rl mode
+    expect(article.style.columnCount).toBe('');
+
+    // Popover shows explicit Horizontal | Vertical segmented controls
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    const horzBtn = screen.getByTestId('epub-writing-horizontal');
+    const vertBtn = screen.getByTestId('epub-writing-vertical');
+    expect(horzBtn).toBeInTheDocument();
+    expect(vertBtn.className).toContain('ov-seg-item-active');
+
+    Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
+    Object.defineProperty(article, 'scrollWidth', { value: 2400, configurable: true });
+    Object.defineProperty(stage, 'scrollWidth', { value: 2400, configurable: true });
+
+    // Switch to By Line: wheel and ArrowDown each advance 1 line (17 * 1.75 = 30px)
+    fireEvent.click(screen.getByTestId('epub-vertical-step-line'));
+    fireEvent.wheel(stage, { deltaY: 120 });
+    expect(stage.scrollLeft).toBe(-30);
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(stage.scrollLeft).toBe(-60);
+    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    expect(stage.scrollLeft).toBe(-30);
+  });
 });

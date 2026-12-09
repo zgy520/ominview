@@ -1,7 +1,10 @@
 export type EpubLayoutMode = 'scroll' | 'single' | 'spread';
 export type EpubWritingMode = 'horizontal' | 'vertical';
+export type EpubVerticalStepMode = 'page' | 'line';
 export type EpubFontFamily = 'publisher' | 'serif' | 'sans' | 'mono';
 export type EpubStyleMode = 'publisher' | 'clean';
+export type EpubTextAlign = 'auto' | 'justify' | 'start';
+export type EpubMeasureWidth = 'narrow' | 'normal' | 'wide';
 export type EpubSidebarTab = 'toc' | 'bookmarks' | 'search';
 
 export interface EpubTabViewState {
@@ -9,11 +12,15 @@ export interface EpubTabViewState {
   blockIndex: number;
   layout: EpubLayoutMode;
   writingMode: EpubWritingMode;
+  verticalStepMode?: EpubVerticalStepMode;
   fontSize: number;
   lineHeight: number;
   marginLevel: number;
   fontFamily: EpubFontFamily;
   styleMode?: EpubStyleMode;
+  textAlign?: EpubTextAlign;
+  hyphens?: boolean;
+  measureWidth?: EpubMeasureWidth;
   tocOpen: boolean;
   pageIndex: number;
 }
@@ -51,6 +58,11 @@ export interface EpubBookInfo {
   spine: EpubSpineItem[];
   toc: EpubTocItem[];
   landmarks?: EpubTocItem[];
+  page_list?: EpubTocItem[];
+  epub_version?: string;
+  pub_date?: string;
+  rights?: string;
+  subjects?: string[];
 }
 
 export interface EpubChapterContent {
@@ -60,6 +72,7 @@ export interface EpubChapterContent {
   html: string;
   css?: string;
   is_fixed_layout?: boolean;
+  fixed_viewport?: [number, number] | null;
   prev_index: number | null;
   next_index: number | null;
 }
@@ -68,6 +81,7 @@ export interface EpubResolvedLocation {
   spine_index: number;
   block_index: number;
   char_offset?: number | null;
+  fragment?: string | null;
 }
 
 export interface EpubSearchHit {

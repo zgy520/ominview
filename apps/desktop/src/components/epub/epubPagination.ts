@@ -1,8 +1,12 @@
 import type {
   EpubFontFamily,
   EpubLayoutMode,
+  EpubMeasureWidth,
   EpubStyleMode,
   EpubTabViewState,
+  EpubTextAlign,
+  EpubTocItem,
+  EpubVerticalStepMode,
   EpubWritingMode,
 } from '../../types/epub';
 
@@ -10,6 +14,12 @@ export const DEFAULT_EPUB_FONT_SIZE = 17;
 export const LINE_HEIGHTS = [1.45, 1.75, 2.05] as const;
 export const MARGIN_VALUES = [20, 40, 68] as const;
 export const COLUMN_GAP = 48;
+
+export interface VerticalLineAnchor {
+  blockIndex: number;
+  charOffset: number;
+  intraBlockRatio: number;
+}
 
 export function formatEpubCfi(
   spineIndex: number,
@@ -43,6 +53,10 @@ export function parsePersistedEpubState(
     raw.writingMode === 'horizontal' || raw.writingMode === 'vertical'
       ? raw.writingMode
       : 'horizontal';
+  const verticalStepMode: EpubVerticalStepMode =
+    raw.verticalStepMode === 'line' || raw.verticalStepMode === 'page'
+      ? raw.verticalStepMode
+      : 'page';
   const fontSize =
     typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize)
       ? Math.min(30, Math.max(12, Math.round(raw.fontSize)))
@@ -64,6 +78,15 @@ export function parsePersistedEpubState(
       : 'serif';
   const styleMode: EpubStyleMode =
     raw.styleMode === 'clean' || raw.styleMode === 'publisher' ? raw.styleMode : 'publisher';
+  const textAlign: EpubTextAlign =
+    raw.textAlign === 'justify' || raw.textAlign === 'start' || raw.textAlign === 'auto'
+      ? raw.textAlign
+      : 'auto';
+  const hyphens = typeof raw.hyphens === 'boolean' ? raw.hyphens : false;
+  const measureWidth: EpubMeasureWidth =
+    raw.measureWidth === 'narrow' || raw.measureWidth === 'wide' || raw.measureWidth === 'normal'
+      ? raw.measureWidth
+      : 'normal';
   const tocOpen = typeof raw.tocOpen === 'boolean' ? raw.tocOpen : false;
   const pageIndex =
     typeof raw.pageIndex === 'number' && Number.isFinite(raw.pageIndex)
@@ -74,11 +97,15 @@ export function parsePersistedEpubState(
     blockIndex,
     layout,
     writingMode,
+    verticalStepMode,
     fontSize,
     lineHeight,
     marginLevel,
     fontFamily,
     styleMode,
+    textAlign,
+    hyphens,
+    measureWidth,
     tocOpen,
     pageIndex,
   };
@@ -125,6 +152,42 @@ export function computeBookProgressPercent(
   return Math.min(100, Math.max(0, Math.round((completed / totalWeight) * 100)));
 }
 
+export function computeMeasureMaxWidth(measureWidth: EpubMeasureWidth): string | undefined {
+  switch (measureWidth) {
+    case 'narrow':
+      return '56ch';
+    case 'normal':
+      return '68ch';
+    case 'wide':
+    default:
+      return undefined;
+  }
+}
+
+export interface EpubTocTreeNode {
+  index: number;
+  item: EpubTocItem;
+  children: EpubTocTreeNode[];
+}
+
+export function buildEpubTocTree(items: ReadonlyArray<EpubTocItem>): EpubTocTreeNode[] {
+  const roots: EpubTocTreeNode[] = [];
+  const stack: EpubTocTreeNode[] = [];
+  items.forEach((item, index) => {
+    const node: EpubTocTreeNode = { index, item, children: [] };
+    while (stack.length > 0 && stack[stack.length - 1].item.level >= item.level) {
+      stack.pop();
+    }
+    if (stack.length === 0) {
+      roots.push(node);
+    } else {
+      stack[stack.length - 1].children.push(node);
+    }
+    stack.push(node);
+  });
+  return roots;
+}
+
 export function computeFontStack(fontFamily: EpubFontFamily): string {
   switch (fontFamily) {
     case 'publisher':
@@ -137,4 +200,179 @@ export function computeFontStack(fontFamily: EpubFontFamily): string {
     default:
       return 'Georgia, "Noto Serif CJK SC", "Songti SC", "SimSun", serif';
   }
+}
+
+function clamp01(val: number): number {
+  return Math.min(1, Math.max(0, val));
+}
+
+function computeCharOffsetInBlock(blockEl: Element, container: Node, offset: number): number {
+  try {
+    const preRange = document.createRange();
+    preRange.selectNodeContents(blockEl);
+    preRange.setEnd(container, offset);
+    return preRange.toString().length;
+  } catch {
+    return 0;
+  }
+}
+
+function resolvePointCaretRange(x: number, y: number): Range | null {
+  const doc = document as Document & {
+    caretRangeFromPoint?: (px: number, py: number) => Range | null;
+    caretPositionFromPoint?: (
+      px: number,
+      py: number,
+    ) => { offsetNode: Node; offset: number } | null;
+  };
+  if (typeof doc.caretRangeFromPoint === 'function') {
+    return doc.caretRangeFromPoint(x, y);
+  }
+  if (typeof doc.caretPositionFromPoint === 'function') {
+    const pos = doc.caretPositionFromPoint(x, y);
+    if (!pos) return null;
+    try {
+      const r = document.createRange();
+      r.setStart(pos.offsetNode, pos.offset);
+      r.collapse(true);
+      return r;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Captures the exact vertical reading line near the right edge of `stage` as a
+ * content-relative `(blockIndex, charOffset, intraBlockRatio)` anchor so switching
+ * between page-by-page and line-by-line vertical reading never loses the current line.
+ */
+export function captureVerticalLineAnchor(
+  stage: HTMLElement,
+  article: HTMLElement,
+  fallbackBlockIndex: number,
+): VerticalLineAnchor {
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.width <= 0 || stageRect.height <= 0) {
+    return { blockIndex: fallbackBlockIndex, charOffset: 0, intraBlockRatio: 0 };
+  }
+
+  const probeXs = [stageRect.right - 20, stageRect.right - 36, stageRect.right - 56];
+  const probeYs = [
+    stageRect.top + 36,
+    stageRect.top + stageRect.height * 0.25,
+    stageRect.top + stageRect.height * 0.5,
+  ];
+  for (const x of probeXs) {
+    if (x < stageRect.left) continue;
+    for (const y of probeYs) {
+      if (y > stageRect.bottom) continue;
+      const range = resolvePointCaretRange(x, y);
+      if (!range) continue;
+      const startEl =
+        range.startContainer.nodeType === 1
+          ? (range.startContainer as Element)
+          : range.startContainer.parentElement;
+      const blockEl = startEl?.closest('[data-ov-block]');
+      if (!blockEl || !article.contains(blockEl)) continue;
+      const parsed = Number(blockEl.getAttribute('data-ov-block'));
+      const blockIndex = Number.isNaN(parsed) ? fallbackBlockIndex : parsed;
+      const charOffset = computeCharOffsetInBlock(blockEl, range.startContainer, range.startOffset);
+      const blockRect = blockEl.getBoundingClientRect();
+      const intraBlockRatio =
+        blockRect.width > 0
+          ? clamp01((blockRect.right - stageRect.right) / blockRect.width)
+          : 0;
+      return { blockIndex, charOffset, intraBlockRatio };
+    }
+  }
+
+  const blocks = Array.from(article.querySelectorAll<HTMLElement>('[data-ov-block]'));
+  const measured = blocks
+    .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+    .filter(({ rect }) => (rect.width > 0 || rect.height > 0) && rect.right >= stageRect.left && rect.left <= stageRect.right);
+
+  // Prefer the block actually straddling the right reading edge; otherwise pick the rightmost visible block.
+  const target =
+    measured.find(({ rect }) => rect.right >= stageRect.right) ??
+    measured.sort((a, b) => b.rect.right - a.rect.right)[0];
+
+  if (target) {
+    const parsed = Number(target.el.getAttribute('data-ov-block'));
+    const blockIndex = Number.isNaN(parsed) ? fallbackBlockIndex : parsed;
+    const passed = Math.max(0, target.rect.right - stageRect.right);
+    const intraBlockRatio = target.rect.width > 0 ? clamp01(passed / target.rect.width) : 0;
+    const textLen = (target.el.textContent ?? '').length;
+    const charOffset = Math.round(intraBlockRatio * textLen);
+    return { blockIndex, charOffset, intraBlockRatio };
+  }
+
+  return { blockIndex: fallbackBlockIndex, charOffset: 0, intraBlockRatio: 0 };
+}
+
+function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number): Range | null {
+  const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT);
+  let remaining = Math.max(0, targetCharOffset);
+  let lastNode: Text | null = null;
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    const parent = cur.parentElement;
+    if (!parent || parent.closest('rt') || parent.closest('rp') || parent.closest('button')) {
+      continue;
+    }
+    const textNode = cur as Text;
+    const len = textNode.nodeValue?.length ?? 0;
+    if (len === 0) continue;
+    lastNode = textNode;
+    if (remaining < len) {
+      try {
+        const r = document.createRange();
+        r.setStart(textNode, remaining);
+        r.setEnd(textNode, Math.min(len, remaining + 1));
+        return r;
+      } catch {
+        return null;
+      }
+    }
+    remaining -= len;
+  }
+  if (lastNode && (lastNode.nodeValue?.length ?? 0) > 0) {
+    try {
+      const len = lastNode.nodeValue!.length;
+      const r = document.createRange();
+      r.setStart(lastNode, Math.max(0, len - 1));
+      r.setEnd(lastNode, len);
+      return r;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves the positive horizontal pixel distance from the right start edge of `article`
+ * to the vertical line identified by `anchor`.
+ */
+export function resolveVerticalAnchorDistance(
+  article: HTMLElement,
+  anchor: VerticalLineAnchor,
+): number | null {
+  const blockEl = article.querySelector<HTMLElement>(`[data-ov-block="${anchor.blockIndex}"]`);
+  if (!blockEl) return null;
+  const articleRect = article.getBoundingClientRect();
+  const blockRect = blockEl.getBoundingClientRect();
+  if (articleRect.width <= 0 && blockRect.width <= 0) return null;
+
+  const charRange = locateCharRangeInBlock(blockEl, anchor.charOffset);
+  if (charRange && typeof charRange.getBoundingClientRect === 'function') {
+    const charRect = charRange.getBoundingClientRect();
+    if (charRect.width > 0 || charRect.height > 0) {
+      return Math.max(0, articleRect.right - charRect.right);
+    }
+  }
+
+  const blockStartFromRight = Math.max(0, articleRect.right - blockRect.right);
+  return Math.max(0, blockStartFromRight + anchor.intraBlockRatio * blockRect.width);
 }

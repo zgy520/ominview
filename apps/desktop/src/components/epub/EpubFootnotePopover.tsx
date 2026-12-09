@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 export interface EpubFootnoteData {
@@ -11,12 +11,14 @@ export interface EpubFootnoteData {
 interface EpubFootnotePopoverProps {
   footnote: EpubFootnoteData;
   onJumpToSource: () => void;
+  onNavigateLink?: (href: string, anchorEl: HTMLAnchorElement) => void;
   onClose: () => void;
 }
 
 export function EpubFootnotePopover({
   footnote,
   onJumpToSource,
+  onNavigateLink,
   onClose,
 }: EpubFootnotePopoverProps) {
   const { t } = useTranslation('common');
@@ -64,7 +66,16 @@ export function EpubFootnotePopover({
         </div>
       </div>
       <div
-        className="ov-epub-content max-h-48 overflow-auto wrap-anywhere text-[13px] leading-relaxed"
+        className="ov-epub-content ov-epub-publisher max-h-48 overflow-auto wrap-anywhere text-[13px] leading-relaxed"
+        onClick={(e: MouseEvent<HTMLDivElement>) => {
+          const anchor = (e.target as HTMLElement | null)?.closest('a');
+          if (!anchor) return;
+          const href = anchor.getAttribute('href') ?? '';
+          if (href.startsWith('#') && onNavigateLink) {
+            e.preventDefault();
+            onNavigateLink(href, anchor);
+          }
+        }}
         dangerouslySetInnerHTML={{ __html: footnote.html }}
       />
     </div>

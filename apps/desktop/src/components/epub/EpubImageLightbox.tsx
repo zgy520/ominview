@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 export type EpubLightboxMedia =
@@ -13,8 +13,11 @@ interface EpubImageLightboxProps {
 export function EpubImageLightbox({ media, onClose }: EpubImageLightboxProps) {
   const { t } = useTranslation('common');
   const [zoomed, setZoomed] = useState(false);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
+    const prevFocused = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus({ preventScroll: true });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -23,7 +26,10 @@ export function EpubImageLightbox({ media, onClose }: EpubImageLightboxProps) {
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      prevFocused?.focus?.({ preventScroll: true });
+    };
   }, [onClose]);
 
   return (
@@ -35,6 +41,19 @@ export function EpubImageLightbox({ media, onClose }: EpubImageLightboxProps) {
       onClick={onClose}
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-6"
     >
+      <button
+        ref={closeBtnRef}
+        type="button"
+        data-testid="epub-lightbox-close-btn"
+        aria-label={t('epub_viewer.lightbox_close')}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        className="absolute end-4 top-4 rounded-md bg-black/60 px-2.5 py-1 text-xs text-white hover:bg-black/80"
+      >
+        ✕
+      </button>
       <div
         onClick={(e) => {
           e.stopPropagation();

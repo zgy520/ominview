@@ -1182,6 +1182,23 @@ body,
   word-break: break-word;
   line-break: strict;
 }
+.ov-epub-content[data-ov-hyphens="auto"] {
+  hyphens: auto;
+}
+.ov-epub-content[data-ov-align="justify"] p {
+  text-align: justify;
+}
+.ov-epub-content[data-ov-align="start"] p {
+  text-align: start;
+}
+.ov-epub-content[data-ov-measure="narrow"].ov-epub-paginated-single > * {
+  max-inline-size: 56ch;
+  margin-inline: auto;
+}
+.ov-epub-content[data-ov-measure="normal"].ov-epub-paginated-single > * {
+  max-inline-size: 68ch;
+  margin-inline: auto;
+}
 .ov-epub-paginated > :first-child {
   margin-block-start: 0;
 }
@@ -1261,15 +1278,33 @@ mark.ov-epub-hit-active {
 .ov-epub-content a { color: var(--ov-accent); text-decoration: underline; }
 .ov-epub-content ruby { ruby-position: over; }
 .ov-epub-content rt { font-size: 0.56em; color: var(--ov-muted); }
+.ov-epub-content math {
+  font-family: math, "Cambria Math", "STIX Two Math", "Latin Modern Math", serif;
+}
+.ov-epub-content math[display="block"] {
+  display: block math;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin-block: 0.65em;
+  padding-block: 0.25em;
+}
+.ov-epub-paginated math {
+  break-inside: avoid;
+}
 
-/* Dark theme adaptive contrast guard for publisher-styled EPUBs (beats @layer ov-epub-pub) */
-[data-theme="dark"] .ov-epub-publisher :where(p, div, section, article, span, li, dt, dd, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th) {
+/* Dark & sepia theme adaptive contrast guard for publisher-styled EPUBs (beats @layer ov-epub-pub) */
+[data-theme="dark"] .ov-epub-publisher :where(p, div, section, article, span:not(pre *, code *), li, dt, dd, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th) {
   color: inherit;
   background-color: transparent;
 }
-[data-theme="dark"] .ov-epub-publisher :where(pre, code) {
+[data-theme="dark"] .ov-epub-publisher :where(pre, code),
+[data-theme="sepia"] .ov-epub-publisher pre {
   color: var(--ov-fg);
   background-color: var(--ov-surface);
+}
+[data-theme="dark"] .ov-epub-publisher :where(pre, code) span {
+  background-color: transparent;
 }
 
 .ov-epub-fixed-layout svg,
