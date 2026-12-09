@@ -1,207 +1,216 @@
 use omniview_core::AppError;
+use roxmltree::{Document, Node};
 
-const DANGEROUS_ELEMENTS: &[&str] = &["script", "foreignobject", "iframe", "object", "embed"];
+const DANGEROUS_ELEMENTS: &[&str] = &[
+    "script",
+    "foreignobject",
+    "iframe",
+    "object",
+    "embed",
+    "audio",
+    "video",
+    "canvas",
+    "link",
+    "meta",
+    "base",
+];
 
-/// Sanitizes SVG markup by removing active script/foreignObject elements, `on*` event
-/// attributes, and unsafe URI schemes, and extracts intrinsic display dimensions.
+const URI_ATTRS: &[&str] = &["href", "src", "action", "formaction", "poster"];
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+
+/// Sanitizes SVG markup via structured XML DOM parsing (`roxmltree`), removing active scripts,
+/// dangerous elements, `on*` event handlers, external network URLs, and unsafe CSS `@import`/`url(...)`.
 pub fn sanitize_svg(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), AppError> {
     let text = std::str::from_utf8(raw)
         .map_err(|_| AppError::corrupted_document("invalid UTF-8 in SVG document"))?;
-    let lower_init = text.to_ascii_lowercase();
-    if !lower_init.contains("<svg") {
+
+    let doc = Document::parse(text)
+        .map_err(|e| AppError::corrupted_document(format!("malformed SVG XML: {e}")))?;
+    let root = doc.root_element();
+    if !root.tag_name().name().eq_ignore_ascii_case("svg") {
         return Err(AppError::corrupted_document("missing <svg> root element"));
     }
 
-    let mut cleaned = text.to_string();
-    for tag in DANGEROUS_ELEMENTS {
-        cleaned = strip_tag_blocks(&cleaned, tag);
-        cleaned = strip_self_closing_tags(&cleaned, tag);
-    }
-    cleaned = strip_event_attributes(&cleaned);
-    cleaned = strip_dangerous_uris(&cleaned);
-
-    let (width, height) = parse_svg_dimensions(&cleaned);
-    Ok((cleaned.into_bytes(), width, height))
+    let (width, height) = parse_svg_dimensions_from_root(root);
+    let mut out = String::with_capacity(text.len());
+    serialize_safe_node(root, &mut out, true);
+    Ok((out.into_bytes(), width, height))
 }
 
-fn strip_tag_blocks(input: &str, tag_lower: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-    let open_needle = format!("<{tag_lower}");
-    let close_needle = format!("</{tag_lower}>");
+fn serialize_safe_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
+    if node.is_text() {
+        if let Some(txt) = node.text() {
+            push_escaped_text(txt, out);
+        }
+        return;
+    }
+    if !node.is_element() {
+        return;
+    }
 
-    while cursor < input.len() {
-        let lower_rest = input[cursor..].to_ascii_lowercase();
-        let Some(rel_start) = find_tag_start(&lower_rest, &open_needle) else {
-            out.push_str(&input[cursor..]);
-            break;
-        };
-        let abs_start = cursor + rel_start;
-        out.push_str(&input[cursor..abs_start]);
+    let tag_name = node.tag_name().name();
+    let tag_lower = tag_name.to_ascii_lowercase();
+    if DANGEROUS_ELEMENTS.contains(&tag_lower.as_str()) {
+        return;
+    }
 
-        let after_open_lower = &lower_rest[rel_start..];
-        if let Some(gt_rel) = after_open_lower.find('>') {
-            // If self-closing `<tag ... />`, skip only the tag itself.
-            let is_self_closing = after_open_lower[..gt_rel].trim_end().ends_with('/');
-            if is_self_closing {
-                cursor = abs_start + gt_rel + 1;
-                continue;
-            }
-            if let Some(close_rel) = after_open_lower[gt_rel + 1..].find(&close_needle) {
-                cursor = abs_start + gt_rel + 1 + close_rel + close_needle.len();
-                continue;
+    out.push('<');
+    out.push_str(tag_name);
+
+    if is_root {
+        let mut has_default_ns = false;
+        let mut has_xlink_ns = false;
+        for ns in node.namespaces() {
+            match ns.name() {
+                None => {
+                    has_default_ns = true;
+                    out.push_str(" xmlns=\"");
+                    push_escaped_attr(ns.uri(), out);
+                    out.push('"');
+                }
+                Some(prefix) => {
+                    if prefix == "xlink" {
+                        has_xlink_ns = true;
+                    }
+                    out.push_str(" xmlns:");
+                    out.push_str(prefix);
+                    out.push_str("=\"");
+                    push_escaped_attr(ns.uri(), out);
+                    out.push('"');
+                }
             }
         }
-        // Unclosed dangerous element: drop remainder defensively.
-        break;
+        if !has_default_ns {
+            out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+        }
+        if !has_xlink_ns && doc_uses_xlink(node) {
+            out.push_str(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+        }
     }
-    out
-}
 
-fn strip_self_closing_tags(input: &str, tag_lower: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0usize;
-    let open_needle = format!("<{tag_lower}");
-
-    while cursor < input.len() {
-        let lower_rest = input[cursor..].to_ascii_lowercase();
-        let Some(rel_start) = find_tag_start(&lower_rest, &open_needle) else {
-            out.push_str(&input[cursor..]);
-            break;
-        };
-        let abs_start = cursor + rel_start;
-        out.push_str(&input[cursor..abs_start]);
-        if let Some(gt_rel) = input[abs_start..].find('>') {
-            cursor = abs_start + gt_rel + 1;
+    for attr in node.attributes() {
+        let attr_local = attr.name();
+        let attr_lower = attr_local.to_ascii_lowercase();
+        if attr_lower.starts_with("on") {
+            continue;
+        }
+        let is_xlink_attr = attr.namespace() == Some(XLINK_NS);
+        let full_attr_name = if is_xlink_attr {
+            format!("xlink:{attr_local}")
         } else {
-            break;
-        }
-    }
-    out
-}
+            attr_local.to_string()
+        };
 
-fn find_tag_start(lower_haystack: &str, open_needle: &str) -> Option<usize> {
-    let mut offset = 0usize;
-    while let Some(pos) = lower_haystack[offset..].find(open_needle) {
-        let candidate = offset + pos;
-        let next_byte = lower_haystack.as_bytes().get(candidate + open_needle.len());
-        let is_boundary = matches!(
-            next_byte,
-            None | Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')
-        );
-        if is_boundary {
-            return Some(candidate);
-        }
-        offset = candidate + open_needle.len();
-    }
-    None
-}
+        let value = if URI_ATTRS.contains(&attr_lower.as_str()) {
+            sanitize_uri_value(attr.value())
+        } else if attr_lower == "style" {
+            sanitize_css_text(attr.value())
+        } else {
+            sanitize_css_urls_only(attr.value())
+        };
 
-fn strip_event_attributes(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if (bytes[i] as char).is_ascii_whitespace()
-            && i + 3 < bytes.len()
-            && bytes[i + 1..].to_ascii_lowercase().starts_with(b"on")
-        {
-            let mut j = i + 3;
-            while j < bytes.len()
-                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'-')
-            {
-                j += 1;
-            }
-            let mut k = j;
-            while k < bytes.len() && (bytes[k] as char).is_ascii_whitespace() {
-                k += 1;
-            }
-            if j > i + 3 && k < bytes.len() && bytes[k] == b'=' {
-                k += 1;
-                while k < bytes.len() && (bytes[k] as char).is_ascii_whitespace() {
-                    k += 1;
-                }
-                if k < bytes.len() && (bytes[k] == b'"' || bytes[k] == b'\'') {
-                    let quote = bytes[k];
-                    k += 1;
-                    while k < bytes.len() && bytes[k] != quote {
-                        k += 1;
-                    }
-                    if k < bytes.len() {
-                        k += 1;
-                    }
-                } else {
-                    while k < bytes.len()
-                        && !(bytes[k] as char).is_ascii_whitespace()
-                        && bytes[k] != b'>'
-                    {
-                        k += 1;
-                    }
-                }
-                i = k;
-                continue;
+        out.push(' ');
+        out.push_str(&full_attr_name);
+        out.push_str("=\"");
+        push_escaped_attr(&value, out);
+        out.push('"');
+    }
+
+    if !node.has_children() {
+        out.push_str("/>");
+        return;
+    }
+
+    out.push('>');
+    if tag_lower == "style" {
+        let mut css_buf = String::new();
+        for child in node.children() {
+            if let Some(txt) = child.text() {
+                css_buf.push_str(txt);
             }
         }
-        let ch = input[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
+        let safe_css = sanitize_css_text(&css_buf);
+        push_escaped_text(&safe_css, out);
+    } else {
+        for child in node.children() {
+            serialize_safe_node(child, out, false);
+        }
     }
-    out
+    out.push_str("</");
+    out.push_str(tag_name);
+    out.push('>');
 }
 
-fn strip_dangerous_uris(input: &str) -> String {
-    let mut cleaned = input.to_string();
-    for attr in ["href", "xlink:href", "src"] {
-        cleaned = neutralize_attr_schemes(&cleaned, attr);
-    }
-    cleaned
+fn doc_uses_xlink(root: Node<'_, '_>) -> bool {
+    root.descendants()
+        .any(|n| n.is_element() && n.attributes().any(|a| a.namespace() == Some(XLINK_NS)))
 }
 
-fn neutralize_attr_schemes(input: &str, attr_name: &str) -> String {
+fn sanitize_uri_value(raw: &str) -> String {
+    let norm: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+
+    if norm.is_empty() || norm.starts_with('#') {
+        return raw.trim().to_string();
+    }
+    if norm.starts_with("data:image/png;")
+        || norm.starts_with("data:image/jpeg;")
+        || norm.starts_with("data:image/jpg;")
+        || norm.starts_with("data:image/webp;")
+        || norm.starts_with("data:image/gif;")
+    {
+        return raw.trim().to_string();
+    }
+    // Block javascript:, vbscript:, data:text/html, data:image/svg+xml, and external http(s)/ftp/file URIs
+    "#".to_string()
+}
+
+fn is_dangerous_css_url(inner: &str) -> bool {
+    let trimmed = inner
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    if trimmed.starts_with("data:image/png;")
+        || trimmed.starts_with("data:image/jpeg;")
+        || trimmed.starts_with("data:image/jpg;")
+        || trimmed.starts_with("data:image/webp;")
+        || trimmed.starts_with("data:image/gif;")
+    {
+        return false;
+    }
+    true
+}
+
+fn sanitize_css_urls_only(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
     let mut out = String::with_capacity(input.len());
     let mut i = 0usize;
     while i < input.len() {
-        if let Some(pos) = lower[i..].find(attr_name) {
-            let abs = i + pos;
-            let before_ok = abs == 0 || input.as_bytes()[abs - 1].is_ascii_whitespace();
-            let after_start = abs + attr_name.len();
-            if before_ok {
-                let mut k = after_start;
-                let bytes = input.as_bytes();
-                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                    k += 1;
+        if let Some(rel) = lower[i..].find("url(") {
+            let abs = i + rel;
+            out.push_str(&input[i..abs]);
+            if let Some(close_rel) = input[abs + 4..].find(')') {
+                let inner = &input[abs + 4..abs + 4 + close_rel];
+                if is_dangerous_css_url(inner) {
+                    out.push_str("none");
+                } else {
+                    out.push_str(&input[abs..abs + 4 + close_rel + 1]);
                 }
-                if k < bytes.len() && bytes[k] == b'=' {
-                    k += 1;
-                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                        k += 1;
-                    }
-                    if k < bytes.len() && (bytes[k] == b'"' || bytes[k] == b'\'') {
-                        let quote = bytes[k];
-                        let val_start = k + 1;
-                        if let Some(end_rel) = input[val_start..].find(quote as char) {
-                            let val = &input[val_start..val_start + end_rel];
-                            let norm: String = val
-                                .chars()
-                                .filter(|c| !c.is_whitespace() && !c.is_control())
-                                .collect::<String>()
-                                .to_ascii_lowercase();
-                            if norm.starts_with("javascript:")
-                                || norm.starts_with("vbscript:")
-                                || norm.starts_with("data:text/html")
-                            {
-                                out.push_str(&input[i..val_start]);
-                                out.push('#');
-                                i = val_start + end_rel;
-                                continue;
-                            }
-                        }
-                    }
-                }
+                i = abs + 4 + close_rel + 1;
+            } else {
+                out.push_str("none");
+                break;
             }
-            out.push_str(&input[i..after_start]);
-            i = after_start;
         } else {
             out.push_str(&input[i..]);
             break;
@@ -210,20 +219,63 @@ fn neutralize_attr_schemes(input: &str, attr_name: &str) -> String {
     out
 }
 
-fn parse_svg_dimensions(svg: &str) -> (u32, u32) {
-    let svg_tag = svg
-        .find("<svg")
-        .or_else(|| svg.to_ascii_lowercase().find("<svg"))
-        .and_then(|start| svg[start..].find('>').map(|end| &svg[start..start + end]))
-        .unwrap_or("");
+fn sanitize_css_text(input: &str) -> String {
+    let mut cleaned = sanitize_css_urls_only(input);
+    // Strip @import rules completely
+    while let Some(pos) = cleaned.to_ascii_lowercase().find("@import") {
+        let end = cleaned[pos..]
+            .find(';')
+            .map(|r| pos + r + 1)
+            .unwrap_or(cleaned.len());
+        cleaned.replace_range(pos..end, "");
+    }
+    // Neutralize legacy expression(...) and -moz-binding
+    for needle in ["expression(", "-moz-binding"] {
+        while let Some(pos) = cleaned.to_ascii_lowercase().find(needle) {
+            let end = cleaned[pos..]
+                .find(';')
+                .map(|r| pos + r + 1)
+                .unwrap_or(pos + needle.len());
+            cleaned.replace_range(pos..end, "");
+        }
+    }
+    cleaned
+}
 
-    let w = extract_numeric_attr(svg_tag, "width");
-    let h = extract_numeric_attr(svg_tag, "height");
+fn push_escaped_text(s: &str, out: &mut String) {
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn push_escaped_attr(s: &str, out: &mut String) {
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn parse_svg_dimensions_from_root(root: Node<'_, '_>) -> (u32, u32) {
+    let w = root.attribute("width").and_then(parse_numeric_dim);
+    let h = root.attribute("height").and_then(parse_numeric_dim);
     if let (Some(wv), Some(hv)) = (w, h) {
         return (wv.max(1), hv.max(1));
     }
 
-    if let Some(vb) = extract_str_attr(svg_tag, "viewbox") {
+    if let Some(vb) = root
+        .attribute("viewBox")
+        .or_else(|| root.attribute("viewbox"))
+    {
         let nums: Vec<f64> = vb
             .split(|c: char| c.is_whitespace() || c == ',')
             .filter(|s| !s.is_empty())
@@ -237,27 +289,12 @@ fn parse_svg_dimensions(svg: &str) -> (u32, u32) {
     (800, 600)
 }
 
-fn extract_str_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let lower = tag.to_ascii_lowercase();
-    let idx = lower.find(name)?;
-    let rest = &tag[idx + name.len()..];
-    let eq = rest.find('=')?;
-    let after_eq = rest[eq + 1..].trim_start();
-    let quote = after_eq.chars().next()?;
-    if quote != '"' && quote != '\'' {
+fn parse_numeric_dim(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.ends_with('%') {
         return None;
     }
-    let val_start = &after_eq[1..];
-    let end = val_start.find(quote)?;
-    Some(&val_start[..end])
-}
-
-fn extract_numeric_attr(tag: &str, name: &str) -> Option<u32> {
-    let raw = extract_str_attr(tag, name)?.trim();
-    if raw.ends_with('%') {
-        return None;
-    }
-    let digits: String = raw
+    let digits: String = trimmed
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
@@ -270,11 +307,13 @@ mod tests {
 
     #[test]
     fn strips_scripts_event_handlers_foreign_objects_and_javascript_hrefs() {
-        let dirty =
-            br#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" onload="alert(2)">
+        let dirty = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="200" onload="alert(2)">
+            <!-- comment -->
             <script>alert(1)</script>
             <foreignObject width="100" height="50"><body>bad</body></foreignObject>
-            <a href="javascript:alert(3)"><rect width="10" height="10"/></a>
+            <style>@import url('https://evil.com/leak.css'); .a { fill: url(#grad1); background: url(https://evil.com/bg.png); }</style>
+            <a href="javascript:alert(3)"><rect fill="url(#grad1)" width="10" height="10"/></a>
+            <image xlink:href="https://evil.com/track.png" width="20" height="20"/>
         </svg>"#;
         let (clean_bytes, w, h) = sanitize_svg(dirty).expect("valid svg");
         assert_eq!((w, h), (320, 200));
@@ -284,6 +323,9 @@ mod tests {
         assert!(!lower.contains("foreignobject"));
         assert!(!lower.contains("onload"));
         assert!(!lower.contains("javascript:"));
+        assert!(!lower.contains("@import"));
+        assert!(!lower.contains("https://evil.com"));
+        assert!(lower.contains("url(#grad1)"));
         assert!(lower.contains("<rect"));
     }
 }

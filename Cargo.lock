@@ -2870,6 +2870,9 @@ name = "omniview-viewer-epub"
 version = "0.1.0"
 dependencies = [
  "ammonia",
+ "chardetng",
+ "encoding_rs",
+ "memchr",
  "omniview-core",
  "roxmltree",
  "serde",
@@ -2884,6 +2887,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "omniview-core",
+ "roxmltree",
  "serde",
  "serde_json",
 ]

@@ -1,5 +1,8 @@
 use crate::session::SharedThumbCache;
-use crate::tile_pyramid::{ByteLruCache, MAX_THUMB_CACHE_BYTES};
+use crate::tile_pyramid::{
+    build_cache_stamp, ByteLruCache, DecodedImagePool, SharedPreviewCache, MAX_PREVIEW_CACHE_BYTES,
+    MAX_THUMB_CACHE_BYTES,
+};
 use crate::{ImageSiblingItem, ImageViewerSession};
 use omniview_core::{
     AppError, CancelToken, DocumentProvider, DocumentSession, OpenRequest, ProviderInvokeContext,
@@ -17,15 +20,19 @@ pub struct ImageViewerProvider {
     prefetch_cache: ImagePrefetchQueue,
     prefetch_cancel: Mutex<CancelToken>,
     thumb_cache: SharedThumbCache,
+    preview_cache: SharedPreviewCache,
+    decoded_pool: Arc<DecodedImagePool>,
 }
 
 impl ImageViewerProvider {
     pub fn new(vfs: Option<Arc<dyn VfsAccessor>>) -> Self {
         Self {
             vfs,
-            prefetch_cache: Arc::new(Mutex::new(VecDeque::with_capacity(4))),
+            prefetch_cache: Arc::new(Mutex::new(VecDeque::with_capacity(6))),
             prefetch_cancel: Mutex::new(CancelToken::new()),
             thumb_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_THUMB_CACHE_BYTES))),
+            preview_cache: Arc::new(Mutex::new(ByteLruCache::new(MAX_PREVIEW_CACHE_BYTES))),
+            decoded_pool: Arc::new(DecodedImagePool::default()),
         }
     }
 
@@ -45,19 +52,29 @@ impl ImageViewerProvider {
         };
         let cache = Arc::clone(&self.prefetch_cache);
         let thumb_cache = Arc::clone(&self.thumb_cache);
+        let preview_cache = Arc::clone(&self.preview_cache);
+        let decoded_pool = Arc::clone(&self.decoded_pool);
         std::thread::spawn(move || {
-            for raw in uris.into_iter().take(4) {
+            let mut warm_targets: Vec<Arc<ImageViewerSession>> = Vec::new();
+            for (idx, raw) in uris.into_iter().take(4).enumerate() {
                 if cancel.is_cancelled() {
-                    break;
+                    return;
                 }
                 let Ok(uri) = ResourceUri::parse(&raw) else {
                     continue;
                 };
-                {
+                let existing = {
                     let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-                    if guard.iter().any(|(u, _)| u == uri.as_str()) {
-                        continue;
+                    guard
+                        .iter()
+                        .find(|(u, _)| u == uri.as_str())
+                        .map(|(_, s)| Arc::clone(s))
+                };
+                if let Some(session) = existing {
+                    if idx < 2 && session.info().is_tiled {
+                        warm_targets.push(session);
                     }
+                    continue;
                 }
                 let Ok(handle) = vfs.open_read(&uri) else {
                     continue;
@@ -69,14 +86,28 @@ impl ImageViewerProvider {
                 if let Ok(mut session) = ImageViewerSession::open(handle_arc, &mime_or_ext) {
                     session.set_vfs(Arc::clone(&vfs));
                     session.set_thumb_cache(Arc::clone(&thumb_cache));
-                    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-                    if !guard.iter().any(|(u, _)| u == uri.as_str()) {
-                        if guard.len() >= 4 {
-                            guard.pop_front();
+                    session.set_preview_cache(Arc::clone(&preview_cache));
+                    session.set_decoded_pool(Arc::clone(&decoded_pool));
+                    let session_arc = Arc::new(session);
+                    {
+                        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+                        if !guard.iter().any(|(u, _)| u == uri.as_str()) {
+                            if guard.len() >= 6 {
+                                guard.pop_front();
+                            }
+                            guard.push_back((uri.as_str().to_string(), Arc::clone(&session_arc)));
                         }
-                        guard.push_back((uri.as_str().to_string(), Arc::new(session)));
+                    }
+                    if idx < 2 && session_arc.info().is_tiled {
+                        warm_targets.push(session_arc);
                     }
                 }
+            }
+            for session in warm_targets {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let _ = session.warm_preview();
             }
         });
     }
@@ -105,6 +136,7 @@ impl DocumentProvider for ImageViewerProvider {
     }
 
     fn open(&self, req: &OpenRequest<'_>) -> Result<Arc<dyn DocumentSession>, AppError> {
+        let current_stamp = build_cache_stamp(req.handle.as_ref());
         let cached = {
             let mut cache = self
                 .prefetch_cache
@@ -113,8 +145,15 @@ impl DocumentProvider for ImageViewerProvider {
             cache
                 .iter()
                 .position(|(u, _)| u == req.uri.as_str())
-                .and_then(|pos| cache.remove(pos))
-                .map(|(_, s)| s)
+                .and_then(|pos| {
+                    let entry = cache.remove(pos)?;
+                    if entry.1.cache_stamp() == current_stamp {
+                        cache.push_back((entry.0, Arc::clone(&entry.1)));
+                        Some(entry.1)
+                    } else {
+                        None
+                    }
+                })
         };
         let session = match cached {
             Some(s) => s,
@@ -125,6 +164,8 @@ impl DocumentProvider for ImageViewerProvider {
                     opened.set_vfs(Arc::clone(vfs));
                 }
                 opened.set_thumb_cache(Arc::clone(&self.thumb_cache));
+                opened.set_preview_cache(Arc::clone(&self.preview_cache));
+                opened.set_decoded_pool(Arc::clone(&self.decoded_pool));
                 Arc::new(opened)
             }
         };
@@ -173,13 +214,37 @@ pub(crate) fn sniff_image_magic(header: &[u8]) -> Option<String> {
     if header.starts_with(&[0x00, 0x00, 0x01, 0x00]) && header.len() >= 6 {
         return Some("ico".into());
     }
+    if is_avif_header(header) {
+        return Some("avif".into());
+    }
     None
+}
+
+pub(crate) fn is_avif_header(header: &[u8]) -> bool {
+    if header.len() < 12 || &header[4..8] != b"ftyp" {
+        return false;
+    }
+    let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let scan_end = box_size.max(12).min(header.len());
+    let major = &header[8..12];
+    if major == b"avif" || major == b"avis" {
+        return true;
+    }
+    let mut pos = 16usize;
+    while pos + 4 <= scan_end {
+        let brand = &header[pos..pos + 4];
+        if brand == b"avif" || brand == b"avis" {
+            return true;
+        }
+        pos += 4;
+    }
+    false
 }
 
 pub(crate) fn match_image_ext(ext: &str) -> Option<String> {
     match ext {
         "svg" => Some("svg".into()),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "tif" | "ico" => {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tiff" | "tif" | "ico" | "avif" => {
             Some(ext.to_string())
         }
         _ => None,
@@ -215,6 +280,8 @@ pub(crate) fn list_siblings_via_vfs(
         return Ok(vec![ImageSiblingItem {
             uri: uri.as_str().to_string(),
             display_name: entry.name,
+            size_bytes: entry.size_bytes,
+            modified_at: entry.modified_at,
         }]);
     };
     let entries = vfs.list_dir(&parent_uri)?;
@@ -224,13 +291,81 @@ pub(crate) fn list_siblings_via_vfs(
         .map(|e| ImageSiblingItem {
             uri: e.uri.as_str().to_string(),
             display_name: e.name,
+            size_bytes: e.size_bytes,
+            modified_at: e.modified_at,
         })
         .collect();
     if siblings.is_empty() {
         siblings.push(ImageSiblingItem {
             uri: uri.as_str().to_string(),
             display_name: entry.name,
+            size_bytes: entry.size_bytes,
+            modified_at: entry.modified_at,
         });
     }
     Ok(siblings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{DynamicImage, ImageFormat};
+    use omniview_core::ReadSeek;
+    use std::io::Cursor;
+    use std::path::Path;
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Arc<Vec<u8>>,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.as_ref().clone())))
+        }
+    }
+
+    #[test]
+    fn open_retains_prefetched_session_in_cache_for_back_navigation() {
+        let img = DynamicImage::new_rgb8(64, 64);
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("png");
+        let uri = ResourceUri::parse("file:///D:/photos/a.png").unwrap();
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: uri.clone(),
+            bytes: Arc::new(png),
+        });
+        let provider = ImageViewerProvider::new(None);
+        let mut session = ImageViewerSession::open(Arc::clone(&handle), "png").expect("open");
+        session.set_thumb_cache(Arc::clone(&provider.thumb_cache));
+        let session_arc = Arc::new(session);
+        {
+            let mut guard = provider.prefetch_cache.lock().unwrap();
+            guard.push_back((uri.as_str().to_string(), Arc::clone(&session_arc)));
+        }
+
+        let req = OpenRequest {
+            uri: &uri,
+            display_name: "a.png",
+            mime_or_ext: "png",
+            handle,
+        };
+        let first = provider.open(&req).expect("first open");
+        let second = provider.open(&req).expect("second open");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(provider.prefetch_cache.lock().unwrap().len(), 1);
+    }
 }

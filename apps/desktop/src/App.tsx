@@ -13,6 +13,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { EntitlementModal } from './components/EntitlementModal';
 import {
   FileTypeBadgeIcon,
+  IconBrand,
   IconClose,
   IconFolderOpen,
   IconHome,
@@ -321,8 +322,10 @@ export function App() {
         for (const uri of uniqueUris) {
           if (cancelled) return;
           try {
+            const startPerf = performance.now();
             const opened = await engineClient.docOpen(uri);
             if (cancelled) return;
+            useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
             openTab(opened);
             restoredTabs.push(opened);
             anyRestored = true;
@@ -471,13 +474,17 @@ export function App() {
   async function handleOpenUri(uri: string, fragment?: string | null) {
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing) {
+      setLastError(null);
       // Registered before the tab's viewer mounts, which takes it once rendered.
       if (fragment) setPendingFragment(existing.uri, fragment);
       selectTab(existing.doc_id);
       return;
     }
     try {
+      const startPerf = performance.now();
       const opened = await engineClient.docOpen(uri);
+      useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+      setLastError(null);
       if (fragment) setPendingFragment(opened.uri, fragment);
       openTab(opened);
       const recent = await engineClient.docListRecent(12);
@@ -506,7 +513,9 @@ export function App() {
     reloadingDocIdRef.current = docId;
     try {
       await flushViewerState(docId);
+      const startPerf = performance.now();
       const reopened = await engineClient.docOpen(target.uri);
+      useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
       replaceTab(docId, reopened);
       await engineClient.docClose(docId);
       const recent = await engineClient.docListRecent(12);
@@ -832,27 +841,36 @@ export function App() {
   ) {
     const candidates = [primaryUri, ...fallbackUris];
     let skippedErr: AppErrorPayload | null = null;
+    let skippedUri: string | null = null;
 
     for (const nextUri of candidates) {
       const existing = useAppStore.getState().tabs.find((tb) => tb.uri === nextUri);
       if (existing) {
+        setLastError(null);
         if (existing.doc_id !== oldDocId) {
           selectTab(existing.doc_id);
         }
         return;
       }
       try {
+        const startPerf = performance.now();
         const opened = await engineClient.docOpen(nextUri);
-        await flushViewerState(oldDocId);
+        useAppStore.getState().setDocStartPerf(opened.doc_id, startPerf);
+        setLastError(null);
         replaceTab(oldDocId, opened);
-        await engineClient.docClose(oldDocId);
-        const recent = await engineClient.docListRecent(12);
-        setRecentFiles(recent);
-        if (skippedErr) {
-          setLastError(skippedErr);
+        if (skippedErr && skippedUri) {
+          const skippedName = formatResourceUriLocation(skippedUri).fileName;
+          showShellToast(`${skippedName}: ${t(`errors.${skippedErr.code}`, skippedErr.params)}`);
         }
+        void (async () => {
+          await flushViewerState(oldDocId);
+          await engineClient.docClose(oldDocId);
+          const recent = await engineClient.docListRecent(12);
+          setRecentFiles(recent);
+        })().catch(() => {});
         return;
       } catch (err) {
+        skippedUri = nextUri;
         skippedErr = (err as AppErrorPayload) ?? {
           code: 'INTERNAL_ERROR',
           params: { detail: String(err) },
@@ -888,8 +906,9 @@ export function App() {
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="shrink-0 text-xs font-semibold tracking-tight text-[var(--ov-fg)]">
-              {t('app.name')}
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold tracking-tight text-[var(--ov-fg)]">
+              <IconBrand size={16} className="shrink-0" />
+              <span>{t('app.name')}</span>
             </span>
 
             {activeTab && activeLocation && (
@@ -1371,9 +1390,12 @@ export function App() {
             <section className="mx-auto my-auto flex w-full max-w-lg flex-col gap-9">
               {/* Ultra-Calm Monochrome Launchpad Header */}
               <div className="flex flex-col gap-4">
-                <h1 className="text-2xl font-light tracking-tight text-[var(--ov-fg)]">
-                  {t('app.name')}
-                </h1>
+                <div className="flex items-center gap-2.5">
+                  <IconBrand size={26} className="shrink-0" />
+                  <h1 className="text-2xl font-light tracking-tight text-[var(--ov-fg)]">
+                    {t('app.name')}
+                  </h1>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button

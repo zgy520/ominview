@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { IconFlipH, IconFlipV, IconPixelGrid } from '../Icons';
+import {
+  IconEyedropper,
+  IconFlipH,
+  IconFlipV,
+  IconImageTune,
+  IconPixelGrid,
+  IconReset,
+} from '../Icons';
 import type { ImageCheckerMode, ImageStageBackdrop } from '../../types/image';
 
 interface ImageViewMenuProps {
@@ -10,11 +17,15 @@ interface ImageViewMenuProps {
   flipH: boolean;
   flipV: boolean;
   pixelated: boolean;
+  eyedropperActive: boolean;
+  hasResettableState: boolean;
   onChangeStageBg: (bg: ImageStageBackdrop) => void;
   onChangeCheckerMode: (mode: ImageCheckerMode) => void;
   onToggleFlipH: () => void;
   onToggleFlipV: () => void;
   onTogglePixelated: () => void;
+  onToggleEyedropper: () => void;
+  onResetView: () => void;
 }
 
 const BACKDROP_OPTIONS: {
@@ -42,11 +53,15 @@ export function ImageViewMenu({
   flipH,
   flipV,
   pixelated,
+  eyedropperActive,
+  hasResettableState,
   onChangeStageBg,
   onChangeCheckerMode,
   onToggleFlipH,
   onToggleFlipV,
   onTogglePixelated,
+  onToggleEyedropper,
+  onResetView,
 }: ImageViewMenuProps) {
   const { t } = useTranslation('common');
   const [open, setOpen] = useState(false);
@@ -71,7 +86,8 @@ export function ImageViewMenu({
   }, [open]);
 
   const activeOpt = BACKDROP_OPTIONS.find((o) => o.id === stageBg) ?? BACKDROP_OPTIONS[0];
-  const hasActiveAdjustment = flipH || flipV || pixelated || checkerMode !== 'auto';
+  const hasActiveAdjustment =
+    flipH || flipV || pixelated || eyedropperActive || checkerMode !== 'auto' || stageBg !== 'auto';
 
   return (
     <div ref={rootRef} className="relative inline-flex shrink-0 items-center">
@@ -80,19 +96,16 @@ export function ImageViewMenu({
         data-testid="image-view-menu-btn"
         aria-expanded={open}
         aria-haspopup="menu"
-        title={t('image_viewer.view_menu')}
+        aria-label={t('image_viewer.view_menu')}
         onClick={() => setOpen((v) => !v)}
-        className={`ov-btn-ghost gap-1 ${open || hasActiveAdjustment ? 'ov-btn-ghost-active' : ''}`}
+        className={`ov-btn-ghost ov-md-tool px-2 ${open || hasActiveAdjustment ? 'ov-btn-ghost-active' : ''}`}
       >
+        <IconImageTune size={14} />
         <span
-          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-[var(--ov-border)]"
+          className="inline-block h-2 w-2 shrink-0 rounded-full border border-[var(--ov-border)]"
           style={{ background: activeOpt.swatchBg }}
           aria-hidden="true"
         />
-        <span>{t('image_viewer.view_menu')}</span>
-        <span aria-hidden="true" className="text-[9px] text-[var(--ov-muted)]">
-          ▾
-        </span>
       </button>
 
       {open && (
@@ -211,7 +224,40 @@ export function ImageViewMenu({
               </span>
               <kbd className="ov-kbd">P</kbd>
             </button>
+            <button
+              type="button"
+              data-testid="image-eyedropper-btn"
+              aria-pressed={eyedropperActive}
+              onClick={onToggleEyedropper}
+              className={`flex items-center justify-between rounded-md px-2 py-1.5 text-start transition-colors hover:bg-[var(--ov-popover-hover)] ${
+                eyedropperActive ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <IconEyedropper />
+                <span>{t('image_viewer.eyedropper')}</span>
+              </span>
+              <kbd className="ov-kbd">E</kbd>
+            </button>
           </div>
+
+          <div className="my-2 h-px bg-[var(--ov-border-subtle)]" />
+
+          <button
+            type="button"
+            data-testid="image-reset-view-btn"
+            disabled={!hasResettableState}
+            onClick={() => {
+              onResetView();
+              setOpen(false);
+            }}
+            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-start transition-colors hover:bg-[var(--ov-popover-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <span className="flex items-center gap-2">
+              <IconReset />
+              <span>{t('image_viewer.reset_view')}</span>
+            </span>
+          </button>
         </div>
       )}
     </div>

@@ -60,6 +60,9 @@ flate2 = { version = "1.0", default-features = false, features = ["rust_backend"
 calamine = { version = "0.26", default-features = false }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
 
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1

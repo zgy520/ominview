@@ -2,6 +2,8 @@ import type {
   ImageCheckerMode,
   ImageDocumentInfo,
   ImageFitKind,
+  ImageSiblingItem,
+  ImageSiblingSortMode,
   ImageStageBackdrop,
   ImageTabViewState,
 } from '../../types/image';
@@ -12,12 +14,73 @@ export const MAX_VISIBLE_TILES = 36;
 export const ZOOM_PRESETS = [0.25, 0.5, 1, 2, 4, 8] as const;
 
 export interface TileCoord {
+  z: number;
   x: number;
   y: number;
   left: number;
   top: number;
   width: number;
   height: number;
+}
+
+export function normalizeRotation(deg: number): number {
+  const mod = ((Math.round(deg) % 360) + 360) % 360;
+  return mod;
+}
+
+export function screenPointToImagePixel(
+  cx: number,
+  cy: number,
+  tx: number,
+  ty: number,
+  scale: number,
+  rotation: number,
+  flipH: boolean,
+  flipV: boolean,
+  info: Pick<ImageDocumentInfo, 'width' | 'height'> | null,
+): { x: number; y: number } | null {
+  if (!info || scale <= 0) return null;
+  const vx = (cx - tx) / Math.max(MIN_IMAGE_SCALE, scale);
+  const vy = (cy - ty) / Math.max(MIN_IMAGE_SCALE, scale);
+  const rx = vx * (flipH ? -1 : 1);
+  const ry = vy * (flipV ? -1 : 1);
+  const rad = (-rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = rx * cos - ry * sin + info.width / 2;
+  const ly = rx * sin + ry * cos + info.height / 2;
+  if (
+    !Number.isFinite(lx) ||
+    !Number.isFinite(ly) ||
+    lx < 0 ||
+    ly < 0 ||
+    lx >= info.width ||
+    ly >= info.height
+  ) {
+    return null;
+  }
+  return {
+    x: Math.min(info.width - 1, Math.max(0, Math.floor(lx))),
+    y: Math.min(info.height - 1, Math.max(0, Math.floor(ly))),
+  };
+}
+
+export function sortImageSiblings(
+  items: ImageSiblingItem[],
+  sortMode: ImageSiblingSortMode,
+  locale: string,
+): ImageSiblingItem[] {
+  const collator = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' });
+  return [...items].sort((a, b) => {
+    if (sortMode === 'mtime_desc') {
+      const diff = (b.modified_at ?? 0) - (a.modified_at ?? 0);
+      if (diff !== 0) return diff;
+    } else if (sortMode === 'size_desc') {
+      const diff = (b.size_bytes ?? 0) - (a.size_bytes ?? 0);
+      if (diff !== 0) return diff;
+    }
+    return collator.compare(a.display_name, b.display_name);
+  });
 }
 
 export function clampImageScale(s: number): number {
@@ -166,31 +229,51 @@ export function computeVisibleImageTiles(
   if (clampedMaxX <= clampedMinX || clampedMaxY <= clampedMinY) return [];
 
   const ts = Math.max(1, info.tile_size);
-  const tx0 = Math.max(0, Math.floor(clampedMinX / ts));
-  const tx1 = Math.min(info.tile_cols - 1, Math.floor(Math.max(0, clampedMaxX - 1) / ts));
-  const ty0 = Math.max(0, Math.floor(clampedMinY / ts));
-  const ty1 = Math.min(info.tile_rows - 1, Math.floor(Math.max(0, clampedMaxY - 1) / ts));
+  const preferredZ = scale <= 0.14 ? 3 : scale <= 0.28 ? 2 : scale <= 0.55 ? 1 : 0;
 
-  const cols = Math.max(0, tx1 - tx0 + 1);
-  const rows = Math.max(0, ty1 - ty0 + 1);
-  if (cols * rows > MAX_VISIBLE_TILES) return [];
+  for (let z = preferredZ; z <= 3; z += 1) {
+    const levelScale = 1 << z;
+    const levelW = Math.ceil(info.width / levelScale);
+    const levelH = Math.ceil(info.height / levelScale);
+    const levelCols = Math.ceil(levelW / ts);
+    const levelRows = Math.ceil(levelH / ts);
 
-  const out: TileCoord[] = [];
-  for (let y = ty0; y <= ty1; y += 1) {
-    for (let x = tx0; x <= tx1; x += 1) {
-      const left = x * ts;
-      const top = y * ts;
-      out.push({
-        x,
-        y,
-        left,
-        top,
-        width: Math.min(ts, info.width - left),
-        height: Math.min(ts, info.height - top),
-      });
+    const tx0 = Math.max(0, Math.floor(clampedMinX / (ts * levelScale)));
+    const tx1 = Math.min(
+      levelCols - 1,
+      Math.floor(Math.max(0, clampedMaxX - 1) / (ts * levelScale)),
+    );
+    const ty0 = Math.max(0, Math.floor(clampedMinY / (ts * levelScale)));
+    const ty1 = Math.min(
+      levelRows - 1,
+      Math.floor(Math.max(0, clampedMaxY - 1) / (ts * levelScale)),
+    );
+
+    const cols = Math.max(0, tx1 - tx0 + 1);
+    const rows = Math.max(0, ty1 - ty0 + 1);
+    if (cols * rows > MAX_VISIBLE_TILES) {
+      continue;
     }
+
+    const out: TileCoord[] = [];
+    for (let y = ty0; y <= ty1; y += 1) {
+      for (let x = tx0; x <= tx1; x += 1) {
+        const left = x * ts * levelScale;
+        const top = y * ts * levelScale;
+        out.push({
+          z,
+          x,
+          y,
+          left,
+          top,
+          width: Math.min(ts * levelScale, info.width - left),
+          height: Math.min(ts * levelScale, info.height - top),
+        });
+      }
+    }
+    return out;
   }
-  return out;
+  return [];
 }
 
 export function resolveStageBackdropStyle(stageBg: ImageStageBackdrop): {

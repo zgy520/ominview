@@ -1,9 +1,14 @@
 pub mod archive;
+pub mod cfi;
+pub mod css;
+pub mod font;
 pub mod opf;
 pub mod provider;
 pub mod sanitize;
+pub mod search;
 pub mod session;
 
 pub use opf::{EpubSpineItem, EpubTocItem};
 pub use provider::EpubViewerProvider;
+pub use search::{EpubSearchHit, EpubSearchResponse};
 pub use session::{EpubBookInfo, EpubChapterContent, EpubResolvedLocation, EpubViewerSession};

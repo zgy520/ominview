@@ -1,6 +1,66 @@
+import { useId } from 'react';
+
 interface IconProps {
   size?: number;
   className?: string;
+}
+
+export function IconBrand({ size = 16, className = '' }: IconProps) {
+  const uid = useId();
+  const bgId = `${uid}-bg`;
+  const cyanId = `${uid}-cyan`;
+  const indigoId = `${uid}-indigo`;
+  const eyeId = `${uid}-eye`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 1024 1024"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={bgId} x1="96" y1="64" x2="928" y2="960" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1E293B" />
+          <stop offset="55%" stopColor="#0F172A" />
+          <stop offset="100%" stopColor="#090E1A" />
+        </linearGradient>
+        <linearGradient id={cyanId} x1="200" y1="160" x2="640" y2="760" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#0284C7" />
+        </linearGradient>
+        <linearGradient id={indigoId} x1="400" y1="180" x2="840" y2="780" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#818CF8" />
+          <stop offset="100%" stopColor="#4F46E5" />
+        </linearGradient>
+        <linearGradient id={eyeId} x1="340" y1="460" x2="684" y2="630" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0EA5E9" />
+          <stop offset="50%" stopColor="#2563EB" />
+          <stop offset="100%" stopColor="#4F46E5" />
+        </linearGradient>
+      </defs>
+      <rect x="48" y="48" width="928" height="928" rx="216" fill={`url(#${bgId})`} />
+      <g transform="rotate(-11 512 560)">
+        <rect x="248" y="216" width="444" height="580" rx="68" fill={`url(#${cyanId})`} fillOpacity="0.92" />
+      </g>
+      <g transform="rotate(10 512 560)">
+        <rect x="332" y="216" width="444" height="580" rx="68" fill={`url(#${indigoId})`} fillOpacity="0.92" />
+      </g>
+      <path
+        d="M332 192H592L748 348V764C748 803.765 715.765 836 676 836H348C308.235 836 276 803.765 276 764V248C276 217.072 301.072 192 332 192Z"
+        fill="#F8FAFC"
+      />
+      <path d="M592 192V304C592 328.301 611.699 348 636 348H748L592 192Z" fill="#CBD5E1" />
+      <path
+        d="M352 544C398 462 454 422 512 422C570 422 626 462 672 544C626 626 570 666 512 666C454 666 398 626 352 544Z"
+        fill={`url(#${eyeId})`}
+      />
+      <circle cx="512" cy="544" r="64" fill="#FFFFFF" />
+      <circle cx="512" cy="544" r="32" fill="#0F172A" />
+      <circle cx="525" cy="530" r="11" fill="#FFFFFF" />
+    </svg>
+  );
 }
 
 export function IconHome({ size = 15, className = '' }: IconProps) {
@@ -321,6 +381,69 @@ export function IconPixelGrid({ size = 13, className = '' }: IconProps) {
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
       <rect x="2.5" y="2.5" width="11" height="11" rx="1.2" />
       <path d="M6.2 2.5v11M9.8 2.5v11M2.5 6.2h11M2.5 9.8h11" />
+    </svg>
+  );
+}
+
+export function IconCopy({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.3" />
+      <path d="M3.3 10.8H3a1.2 1.2 0 0 1-1.2-1.2V3A1.2 1.2 0 0 1 3 1.8h6.6A1.2 1.2 0 0 1 10.8 3v.3" />
+    </svg>
+  );
+}
+
+export function IconImageTune({ size = 14, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+      <circle cx="5.5" cy="4.5" r="1.4" fill="var(--ov-chrome)" />
+      <circle cx="10.5" cy="8" r="1.4" fill="var(--ov-chrome)" />
+      <circle cx="6.5" cy="11.5" r="1.4" fill="var(--ov-chrome)" />
+    </svg>
+  );
+}
+
+export function IconEyedropper({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="m10.8 2.4 2.8 2.8-1.5 1.5-2.8-2.8 1.5-1.5z" />
+      <path d="m9.3 3.9 2.8 2.8-6.3 6.3-2.9.6.6-2.9 5.8-6.8z" />
+    </svg>
+  );
+}
+
+export function IconPlay({ size = 12, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M4.2 2.8a.6.6 0 0 1 .9-.5l8 5.2a.6.6 0 0 1 0 1l-8 5.2a.6.6 0 0 1-.9-.5V2.8z" />
+    </svg>
+  );
+}
+
+export function IconPause({ size = 12, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" className={className} aria-hidden="true">
+      <rect x="3.5" y="2.8" width="3" height="10.4" rx="0.8" />
+      <rect x="9.5" y="2.8" width="3" height="10.4" rx="0.8" />
+    </svg>
+  );
+}
+
+export function IconSort({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" className={className} aria-hidden="true">
+      <path d="M2.5 4.2h11M4.5 8h7M6.5 11.8h3" />
+    </svg>
+  );
+}
+
+export function IconPrint({ size = 13, className = '' }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M4.5 5.5V2.5h7v3M4.5 11.5H3a1.2 1.2 0 0 1-1.2-1.2V7A1.2 1.2 0 0 1 3 5.8h10A1.2 1.2 0 0 1 14.2 7v3.3a1.2 1.2 0 0 1-1.2 1.2h-1.5" />
+      <rect x="4.5" y="9.5" width="7" height="4" rx="0.6" />
     </svg>
   );
 }

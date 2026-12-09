@@ -589,13 +589,21 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       spine_index: 0,
       title: `${LONG_KEY}${LONG_ID}`,
       href: 'OEBPS/ch1.xhtml',
-      html: `<h1 data-ov-block="0">Body</h1><p data-ov-block="1">${LONG_VALUE}</p>`,
+      html: `<h1 data-ov-block="0">Body</h1><p data-ov-block="1">${LONG_VALUE}</p><pre data-ov-block="2">${LONG_KEY}${LONG_VALUE}</pre>`,
       prev_index: null,
       next_index: null,
     });
     const epubTab: DocOpenResponse = { ...textTab(520, `${LONG_KEY}.epub`, 'epub'), viewer_kind: 'epub' };
     const epub = await renderWithI18n(<EpubViewer tab={epubTab} />);
     expect(await screen.findByText('Body')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
+    expect(await screen.findByTestId('epub-toc-sidebar')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('epub-sidebar-tab-bookmarks'));
+    expect(await screen.findByTestId('epub-bookmarks-panel')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('epub-properties-btn'));
+    expect(await screen.findByTestId('epub-properties-modal')).toBeInTheDocument();
     assertNoLayoutViolations();
     epub.unmount();
 
@@ -604,6 +612,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       height: 1200,
       format: 'JPEG',
       color_space: 'Rgb8',
+      color_profile: `Display_P3_${LONG_ID}`,
+      bit_depth: 10,
       file_size: 102400,
       is_animated: false,
       is_svg: false,
@@ -617,15 +627,18 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         orientation: 1,
         camera_make: LONG_KEY,
         camera_model: LONG_ID,
+        lens_model: `Lens_${LONG_KEY}`,
         date_time: '2026:12:01 12:00:00',
         exposure_time: '1/125 s',
         f_number: 'f/2.8',
         iso: '200',
         focal_length: '35 mm',
+        gps_coords: '31.23042, 121.47370',
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/a.png', display_name: `${LONG_ID}.png` },
+      { uri: 'file:///D:/images/a.png', display_name: `${LONG_ID}.png`, size_bytes: 1024, modified_at: 10 },
+      { uri: 'file:///D:/images/b.png', display_name: `${LONG_KEY}.png`, size_bytes: 2048, modified_at: 20 },
     ]);
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
     const imageTab: DocOpenResponse = {
@@ -635,9 +648,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     };
     const image = await renderWithI18n(<ImageViewer tab={imageTab} onNavigateUri={() => {}} />);
     expect(await screen.findByText(/1600 × 1200 · JPEG/)).toBeInTheDocument();
-    // The info inspector is toggled by an icon-only toolbar button.
+    // The info inspector, filmstrip, and context menu stay within layout bounds under over-long data.
     fireEvent.click(screen.getByLabelText('Info'));
     expect(await screen.findByTestId('image-exif-sidebar')).toHaveTextContent(LONG_ID);
+    fireEvent.click(screen.getByTestId('image-filmstrip-toggle'));
+    expect(await screen.findByTestId('image-filmstrip')).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByTestId('image-stage'), { clientX: 180, clientY: 160 });
+    expect(await screen.findByTestId('image-context-menu')).toBeInTheDocument();
     assertNoLayoutViolations();
     image.unmount();
 

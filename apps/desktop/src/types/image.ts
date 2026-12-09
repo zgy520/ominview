@@ -2,6 +2,7 @@ export type ImageBgMode = 'checker' | 'light' | 'dark';
 export type ImageStageBackdrop = 'auto' | 'neutral' | 'light' | 'dark' | 'black';
 export type ImageCheckerMode = 'auto' | 'on' | 'off';
 export type ImageFitKind = 'window' | 'width' | 'custom';
+export type ImageSiblingSortMode = 'name' | 'mtime_desc' | 'size_desc';
 
 export interface ImageTabViewState {
   scale: number;
@@ -25,11 +26,13 @@ export interface ImageExifMetadata {
   orientation: number;
   camera_make: string | null;
   camera_model: string | null;
+  lens_model?: string | null;
   date_time: string | null;
   exposure_time: string | null;
   f_number: string | null;
   iso: string | null;
   focal_length: string | null;
+  gps_coords?: string | null;
 }
 
 export interface ImageDocumentInfo {
@@ -37,6 +40,8 @@ export interface ImageDocumentInfo {
   height: number;
   format: string;
   color_space: string;
+  color_profile?: string | null;
+  bit_depth?: number | null;
   has_alpha?: boolean;
   file_size: number;
   is_animated: boolean;
@@ -53,4 +58,6 @@ export interface ImageDocumentInfo {
 export interface ImageSiblingItem {
   uri: string;
   display_name: string;
+  size_bytes?: number | null;
+  modified_at?: number | null;
 }

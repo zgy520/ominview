@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent } from 'react';
+import { useRef, type PointerEvent, type RefObject } from 'react';
 import type { ImageDocumentInfo } from '../../types/image';
 import { getEffectiveImageSize } from './imageGeometry';
 
@@ -13,11 +13,49 @@ interface ImageMinimapProps {
   flipV: boolean;
   stageW: number;
   stageH: number;
+  viewportRef?: RefObject<HTMLDivElement | null>;
   onPanToImagePoint: (nextTx: number, nextTy: number) => void;
 }
 
 const MINIMAP_MAX_W = 132;
 const MINIMAP_MAX_H = 96;
+
+export function computeMinimapMetrics(
+  info: Pick<ImageDocumentInfo, 'width' | 'height'>,
+  scale: number,
+  tx: number,
+  ty: number,
+  rotation: number,
+  stageW: number,
+  stageH: number,
+) {
+  const { effW, effH } = getEffectiveImageSize(info, rotation);
+  const scaledW = effW * scale;
+  const scaledH = effH * scale;
+  const overflows = scaledW > stageW + 6 || scaledH > stageH + 6;
+  const miniScale = Math.min(MINIMAP_MAX_W / effW, MINIMAP_MAX_H / effH);
+  const boxW = Math.max(24, Math.round(effW * miniScale));
+  const boxH = Math.max(20, Math.round(effH * miniScale));
+
+  const imgLeft = tx - scaledW / 2;
+  const imgTop = ty - scaledH / 2;
+  const viewLeftFrac = Math.max(0, Math.min(1, (0 - imgLeft) / scaledW));
+  const viewTopFrac = Math.max(0, Math.min(1, (0 - imgTop) / scaledH));
+  const viewRightFrac = Math.max(0, Math.min(1, (stageW - imgLeft) / scaledW));
+  const viewBottomFrac = Math.max(0, Math.min(1, (stageH - imgTop) / scaledH));
+
+  return {
+    overflows,
+    scaledW,
+    scaledH,
+    boxW,
+    boxH,
+    rectLeft: viewLeftFrac * boxW,
+    rectTop: viewTopFrac * boxH,
+    rectW: Math.max(8, (viewRightFrac - viewLeftFrac) * boxW),
+    rectH: Math.max(8, (viewBottomFrac - viewTopFrac) * boxH),
+  };
+}
 
 export function ImageMinimap({
   src,
@@ -30,32 +68,15 @@ export function ImageMinimap({
   flipV,
   stageW,
   stageH,
+  viewportRef,
   onPanToImagePoint,
 }: ImageMinimapProps) {
   const dragActiveRef = useRef(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
 
-  const { effW, effH } = getEffectiveImageSize(info, rotation);
-  const scaledW = effW * scale;
-  const scaledH = effH * scale;
-  const overflows = scaledW > stageW + 6 || scaledH > stageH + 6;
+  const { overflows, scaledW, scaledH, boxW, boxH, rectLeft, rectTop, rectW, rectH } =
+    computeMinimapMetrics(info, scale, tx, ty, rotation, stageW, stageH);
   if (!overflows) return null;
-
-  const miniScale = Math.min(MINIMAP_MAX_W / effW, MINIMAP_MAX_H / effH);
-  const boxW = Math.max(24, Math.round(effW * miniScale));
-  const boxH = Math.max(20, Math.round(effH * miniScale));
-
-  const imgLeft = tx - scaledW / 2;
-  const imgTop = ty - scaledH / 2;
-  const viewLeftFrac = Math.max(0, Math.min(1, (0 - imgLeft) / scaledW));
-  const viewTopFrac = Math.max(0, Math.min(1, (0 - imgTop) / scaledH));
-  const viewRightFrac = Math.max(0, Math.min(1, (stageW - imgLeft) / scaledW));
-  const viewBottomFrac = Math.max(0, Math.min(1, (stageH - imgTop) / scaledH));
-
-  const rectLeft = viewLeftFrac * boxW;
-  const rectTop = viewTopFrac * boxH;
-  const rectW = Math.max(8, (viewRightFrac - viewLeftFrac) * boxW);
-  const rectH = Math.max(8, (viewBottomFrac - viewTopFrac) * boxH);
 
   const centerAtClientPoint = (clientX: number, clientY: number) => {
     const el = boxRef.current;
@@ -115,7 +136,7 @@ export function ImageMinimap({
             top: '50%',
             width: `${innerW}px`,
             height: `${innerH}px`,
-            transform: `translate(-50%, -50%) rotate(${rotation}deg) scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1})`,
+            transform: `translate(-50%, -50%) scale(${flipH ? -1 : 1}, ${flipV ? -1 : 1}) rotate(${rotation}deg)`,
           }}
         >
           <img
@@ -126,6 +147,7 @@ export function ImageMinimap({
           />
         </div>
         <div
+          ref={viewportRef}
           data-testid="image-minimap-viewport"
           style={{
             left: `${rectLeft}px`,
