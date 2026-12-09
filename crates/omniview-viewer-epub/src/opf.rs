@@ -5,7 +5,61 @@ use crate::font::{parse_encryption_xml, FontObfuscation};
 use omniview_core::AppError;
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+/// Strips harmless `<!DOCTYPE ...>` declarations (such as `<!DOCTYPE html>` or standard external
+/// NCX DTD declarations) so `roxmltree` can parse publisher-generated EPUB metadata XML files,
+/// while preserving any DTD that defines `<!ENTITY` so `roxmltree` continues rejecting entity
+/// expansion / XXE payloads.
+pub(crate) fn strip_harmless_xml_doctype(xml: &str) -> Cow<'_, str> {
+    let bytes = xml.as_bytes();
+    let lower = xml.to_ascii_lowercase();
+    let Some(start) = lower.find("<!doctype") else {
+        return Cow::Borrowed(xml);
+    };
+    let after = start + "<!doctype".len();
+    if !matches!(bytes.get(after).copied(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        return Cow::Borrowed(xml);
+    }
+
+    let mut idx = after;
+    let mut quote: Option<u8> = None;
+    let mut bracket_depth: usize = 0;
+    let mut end: Option<usize> = None;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'>' if bracket_depth == 0 => {
+                    end = Some(idx + 1);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        idx += 1;
+    }
+
+    let Some(dtd_end) = end else {
+        return Cow::Borrowed(xml);
+    };
+    if lower[start..dtd_end].contains("<!entity") {
+        return Cow::Borrowed(xml);
+    }
+
+    let mut cleaned = String::with_capacity(xml.len() - (dtd_end - start));
+    cleaned.push_str(&xml[..start]);
+    cleaned.push_str(&xml[dtd_end..]);
+    Cow::Owned(cleaned)
+}
 
 fn default_true() -> bool {
     true
@@ -75,7 +129,8 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         .read_entry("META-INF/container.xml")
         .map_err(|_| AppError::corrupted_document("missing META-INF/container.xml"))?;
     let container_xml = decode_text_bytes(&container_bytes);
-    let container_doc = Document::parse(&container_xml)
+    let container_clean = strip_harmless_xml_doctype(&container_xml);
+    let container_doc = Document::parse(&container_clean)
         .map_err(|e| AppError::corrupted_document(format!("parse container.xml: {e}")))?;
 
     let opf_raw_path = container_doc
@@ -90,7 +145,8 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         .read_entry(&opf_path)
         .map_err(|_| AppError::corrupted_document("missing OPF package document"))?;
     let opf_xml = decode_text_bytes(&opf_bytes);
-    let opf_doc = Document::parse(&opf_xml)
+    let opf_clean = strip_harmless_xml_doctype(&opf_xml);
+    let opf_doc = Document::parse(&opf_clean)
         .map_err(|e| AppError::corrupted_document(format!("parse OPF: {e}")))?;
 
     let unique_id_attr = opf_doc
@@ -393,7 +449,8 @@ fn parse_epub3_nav_by_type(
     path_to_spine: &HashMap<String, usize>,
     target_type: &str,
 ) -> Vec<EpubTocItem> {
-    let Ok(doc) = Document::parse(xml) else {
+    let clean = strip_harmless_xml_doctype(xml);
+    let Ok(doc) = Document::parse(&clean) else {
         return Vec::new();
     };
     let matched_nav = doc
@@ -506,7 +563,8 @@ fn parse_epub2_ncx(
     ncx_path: &str,
     path_to_spine: &HashMap<String, usize>,
 ) -> Vec<EpubTocItem> {
-    let Ok(doc) = Document::parse(xml) else {
+    let clean = strip_harmless_xml_doctype(xml);
+    let Ok(doc) = Document::parse(&clean) else {
         return Vec::new();
     };
     let Some(nav_map) = doc
@@ -585,7 +643,8 @@ fn parse_epub2_ncx_pagelist(
     ncx_path: &str,
     path_to_spine: &HashMap<String, usize>,
 ) -> Vec<EpubTocItem> {
-    let Ok(doc) = Document::parse(xml) else {
+    let clean = strip_harmless_xml_doctype(xml);
+    let Ok(doc) = Document::parse(&clean) else {
         return Vec::new();
     };
     let Some(page_list) = doc
@@ -710,5 +769,20 @@ mod tests {
         assert_eq!(ncx_pages.len(), 1);
         assert_eq!(ncx_pages[0].title, "12");
         assert_eq!(ncx_pages[0].spine_index, 1);
+    }
+
+    #[test]
+    fn strips_harmless_doctype_but_rejects_entity_dtd() {
+        let harmless = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><metadata/></package>";
+        let cleaned = strip_harmless_xml_doctype(harmless);
+        assert!(Document::parse(&cleaned).is_ok());
+
+        let ncx_dtd = "<?xml version=\"1.0\"?>\n<!DOCTYPE ncx PUBLIC \"-//NISO//DTD ncx 2005-1//EN\" \"http://www.daisy.org/z3986/2005/ncx-2005-1.dtd\">\n<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\"><navMap/></ncx>";
+        let cleaned_ncx = strip_harmless_xml_doctype(ncx_dtd);
+        assert!(Document::parse(&cleaned_ncx).is_ok());
+
+        let entity_dtd = "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><package>&xxe;</package>";
+        let kept = strip_harmless_xml_doctype(entity_dtd);
+        assert!(Document::parse(&kept).is_err());
     }
 }

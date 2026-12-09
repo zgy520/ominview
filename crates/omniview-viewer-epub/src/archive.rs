@@ -10,7 +10,7 @@ const SMALL_EPUB_THRESHOLD: u64 = 4 * 1024 * 1024;
 const MAX_TEXT_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RESOURCE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const MAX_ARCHIVE_ENTRIES: usize = 10_000;
+const MAX_ARCHIVE_ENTRIES: usize = 50_000;
 const ENTRY_CACHE_CAP_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct EpubArchive {
@@ -448,5 +448,44 @@ mod tests {
         let cache = archive.cache.lock().unwrap();
         assert!(cache.map.contains_key("text/ch1.xhtml"));
         assert!(!cache.map.contains_key("images/fig6_2.png"));
+    }
+
+    #[test]
+    fn opens_archive_with_more_than_ten_thousand_small_entries() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for idx in 0..10_005usize {
+                w.start_file(format!("images/eq-{idx:05}.png"), opts).unwrap();
+                w.write_all(b"png").unwrap();
+            }
+            w.finish().unwrap();
+        }
+
+        let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
+        assert!(archive.has_entry("images/eq-10004.png"));
     }
 }
