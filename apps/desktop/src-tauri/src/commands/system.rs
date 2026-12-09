@@ -1,9 +1,9 @@
 use crate::shell::{launch_external_url, launch_reveal_in_file_manager};
-use crate::state::{cleanup_attachment_temp_dirs, spawn_engine, AppState, SNAPSHOT_OVERLAY_LABEL};
+use crate::state::{release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL};
+use crate::tray::{self, TrayLabels};
 use omniview_core::{AdSlotConfig, AppError, EntitlementStatus};
 use omniview_engine::PluginStatus;
 use omniview_vfs::uri_from_local_path;
-use std::sync::atomic::Ordering;
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -164,19 +164,33 @@ pub(crate) fn window_toggle_maximize(window: tauri::Window) -> Result<bool, AppE
     }
 }
 
+/// Ends the app for real: releases shell resources, then closes the main window.
 #[tauri::command]
 pub(crate) fn window_close(window: tauri::Window) -> Result<(), AppError> {
-    let state = window.state::<AppState>();
-    cleanup_attachment_temp_dirs(&state, None);
-    state.allow_close.store(true, Ordering::SeqCst);
-    state.hotkey_manager.shutdown();
-    if let Some(overlay) = window
-        .app_handle()
-        .get_webview_window(SNAPSHOT_OVERLAY_LABEL)
-    {
-        let _ = overlay.destroy();
-    }
+    release_shell_resources(window.app_handle());
     window
         .close()
         .map_err(|e| AppError::internal(format!("window close: {e}")))
+}
+
+/// Hides the main window to the system tray. Returns `false` when there is no tray icon, so the
+/// caller can close for real instead of leaving a hidden window nobody can bring back.
+#[tauri::command]
+pub(crate) fn window_hide_to_tray(app: tauri::AppHandle) -> Result<bool, AppError> {
+    if !tray::is_active(&app) {
+        return Ok(false);
+    }
+    let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return Ok(false);
+    };
+    main.hide()
+        .map_err(|e| AppError::internal(format!("window hide: {e}")))?;
+    Ok(true)
+}
+
+/// Creates the tray icon on first use and sets its texts, rendered by the frontend in the
+/// active language.
+#[tauri::command]
+pub(crate) fn tray_set_labels(app: tauri::AppHandle, labels: TrayLabels) -> Result<(), AppError> {
+    tray::apply_labels(&app, &labels)
 }

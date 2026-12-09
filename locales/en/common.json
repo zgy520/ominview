@@ -705,10 +705,10 @@
     "action_open_file": "Open Local File (Ctrl+O)",
     "action_close_tab": "Close Active Tab (Ctrl+W)",
     "action_entitlement": "Subscription & Ad Privacy Settings",
-    "action_snapshot": "Capture & Annotate Snapshot (Ctrl+Shift+A)"
+    "action_snapshot": "Capture & Annotate Snapshot ({shortcut})"
   },
   "snapshot": {
-    "trigger_tooltip": "Capture & Annotate Snapshot (Ctrl+Shift+A)",
+    "trigger_tooltip": "Capture & Annotate Snapshot ({shortcut})",
     "drag_hint": "Drag to select an area · Esc to cancel",
     "tool_select": "Adjust Selection",
     "tool_rect": "Rectangle",
@@ -735,6 +735,13 @@
     "global_hotkey_status_conflict": "{shortcut} is already used by another app — choose another shortcut",
     "global_hotkey_status_off": "Global hotkey disabled (in-app capture only)",
     "global_hotkey_status_local": "Available inside app window: {shortcut}"
+  },
+  "tray": {
+    "open": "Open OmniView",
+    "snapshot": "Capture Snapshot",
+    "quit": "Quit",
+    "close_to_tray_title": "Keep running in the system tray when the window is closed",
+    "close_to_tray_desc": "The snapshot hotkey keeps working while OmniView stays in the tray. To exit completely, choose Quit from the tray icon menu."
   },
   "viewport_fit": {
     "section_title": "Viewport Fit",

@@ -705,10 +705,10 @@
     "action_open_file": "打开本地文件 (Ctrl+O)",
     "action_close_tab": "关闭当前标签页 (Ctrl+W)",
     "action_entitlement": "订阅权益与广告隐私设置",
-    "action_snapshot": "区域截图与标注 (Ctrl+Shift+A)"
+    "action_snapshot": "区域截图与标注 ({shortcut})"
   },
   "snapshot": {
-    "trigger_tooltip": "区域截图与标注 (Ctrl+Shift+A)",
+    "trigger_tooltip": "区域截图与标注 ({shortcut})",
     "drag_hint": "拖拽框选区域 · Esc 取消",
     "tool_select": "调整选区",
     "tool_rect": "矩形框",
@@ -735,6 +735,13 @@
     "global_hotkey_status_conflict": "快捷键 {shortcut} 已被其他软件占用，请切换备用组合键",
     "global_hotkey_status_off": "全局快捷键已关闭（仅在软件内可用）",
     "global_hotkey_status_local": "当前仅在应用窗口内可用：{shortcut}"
+  },
+  "tray": {
+    "open": "打开 OmniView",
+    "snapshot": "截图",
+    "quit": "退出",
+    "close_to_tray_title": "关闭窗口时隐藏到系统托盘",
+    "close_to_tray_desc": "隐藏后 OmniView 继续在后台运行，截图快捷键仍然可用。要完全退出，请在托盘图标的菜单中选择“退出”。"
   },
   "viewport_fit": {
     "section_title": "页面 / 视图适应",

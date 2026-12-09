@@ -13,7 +13,7 @@ Lisez des PDF, des livres numériques, des documents Office, des images et de vo
 
 ## Captures d’écran
 
-| Lecture d’un PDF dans un onglet | Annotation d’une capture du bureau (`Ctrl+Shift+A`) |
+| Lecture d’un PDF dans un onglet | Annotation d’une capture du bureau (`Alt+Shift+S`) |
 | :---: | :---: |
 | ![Document PDF et son plan dans un onglet](docs/assets/preview-pdf.png) | ![Capture du bureau avec une zone pixellisée](docs/assets/preview-snapshot.png) |
 
@@ -38,7 +38,7 @@ Lisez des PDF, des livres numériques, des documents Office, des images et de vo
 
 - **Lecture :** ouvrez plusieurs documents dans des onglets et choisissez parmi quatre thèmes (clair, papier, confort visuel et sombre). Les signets et les sessions sont conservés localement dans SQLite pour reprendre la lecture.
 - **Ajustement de la vue :** depuis le menu d’affichage ou avec `Ctrl+K`, affichez un PDF en pleine largeur ou en page entière, ajustez une image à la fenêtre, réglez la largeur de lecture en Markdown/DOCX ou activez le retour à la ligne dans le code et les journaux. Le mode par défaut se règle dans les paramètres.
-- **Capture de toute application :** tant qu’OmniView est lancé, même réduit, `Ctrl+Shift+A` fige l’écran. Sélectionnez une zone en ajustant ses bords manuellement ou par alignement automatique. Ajoutez formes, flèches, traits, surlignage, mosaïque ou texte, puis copiez le résultat dans le presse-papiers ou enregistrez-le au format PNG. Vous pouvez annuler et rétablir les modifications.
+- **Capture de toute application :** tant qu’OmniView est lancé, même réduit, `Alt+Shift+S` fige l’écran. Sélectionnez une zone en ajustant ses bords manuellement ou par alignement automatique. Ajoutez formes, flèches, traits, surlignage, mosaïque ou texte, puis copiez le résultat dans le presse-papiers ou enregistrez-le au format PNG. Vous pouvez annuler et rétablir les modifications.
 - **Utilisation hors ligne :** l’interface propose les sept langues indiquées en haut de page. OmniView ne collecte aucune télémétrie et ne transmet pas vos documents. Le HTML des fichiers EPUB et Office est nettoyé par `ammonia` et affiché avec une politique de sécurité du contenu stricte.
 
 ## Raccourcis clavier
@@ -47,7 +47,7 @@ Ici, `Shift` désigne la touche Maj et `Esc` la touche Échap.
 
 | Touches | Action |
 | :--- | :--- |
-| `Ctrl+Shift+A` | Capturer et annoter l’écran. Les paramètres proposent notamment `Alt+A`, `Ctrl+Alt+A` et `F1` comme alternatives. |
+| `Alt+Shift+S` | Capturer et annoter l’écran. Les paramètres proposent notamment `Alt+A`, `Ctrl+Alt+A` et `F1` comme alternatives. |
 | `Ctrl+O` | Ouvrir des fichiers locaux (sélection multiple possible). |
 | `Ctrl+K` | Ouvrir la palette de commandes pour changer d’onglet, de thème ou de langue, ou ajuster la vue. |
 | `Ctrl+F` | Rechercher ou filtrer dans le document. |

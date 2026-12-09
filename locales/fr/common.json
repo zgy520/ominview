@@ -705,10 +705,10 @@
     "action_open_file": "Ouvrir un fichier (Ctrl+O)",
     "action_close_tab": "Fermer l'onglet actif (Ctrl+W)",
     "action_entitlement": "Abonnement et confidentialité",
-    "action_snapshot": "Capture et annotations (Ctrl+Shift+A)"
+    "action_snapshot": "Capture et annotations ({shortcut})"
   },
   "snapshot": {
-    "trigger_tooltip": "Capture et annotations (Ctrl+Shift+A)",
+    "trigger_tooltip": "Capture et annotations ({shortcut})",
     "drag_hint": "Glisser pour sélectionner · Échap pour annuler",
     "tool_select": "Ajuster la sélection",
     "tool_rect": "Rectangle",
@@ -735,6 +735,13 @@
     "global_hotkey_status_conflict": "{shortcut} est déjà utilisé par une autre application — choisissez un autre raccourci",
     "global_hotkey_status_off": "Raccourci global désactivé (capture interne uniquement)",
     "global_hotkey_status_local": "Disponible dans la fenêtre de l'application : {shortcut}"
+  },
+  "tray": {
+    "open": "Ouvrir OmniView",
+    "snapshot": "Capture d'écran",
+    "quit": "Quitter",
+    "close_to_tray_title": "Rester dans la zone de notification à la fermeture de la fenêtre",
+    "close_to_tray_desc": "Le raccourci de capture reste disponible tant qu'OmniView reste dans la zone de notification. Pour quitter complètement, choisissez « Quitter » dans le menu de l'icône."
   },
   "viewport_fit": {
     "section_title": "Ajustement de la vue",

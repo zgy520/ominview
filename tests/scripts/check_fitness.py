@@ -18,11 +18,20 @@ def main() -> int:
         default=Path(__file__).resolve().parent.parent.parent,
         help="Repository root",
     )
+    parser.add_argument(
+        "--target-dir",
+        type=Path,
+        default=None,
+        help="Cargo target directory holding the Release build (default: <root>/target)",
+    )
     args = parser.parse_args()
     root = args.root
+    release = (args.target_dir or root / "target") / "release"
 
-    exe = root / "target" / "release" / "omniview-desktop.exe"
-    dll = root / "target" / "release" / "pdfium.dll"
+    exe = release / "omniview-desktop.exe"
+    # Tauri copies bundled resources into `resources/` next to the EXE.
+    dll_candidates = [release / "resources" / "pdfium.dll", release / "pdfium.dll"]
+    dll = next((p for p in dll_candidates if p.is_file()), dll_candidates[0])
     if not exe.is_file():
         print(f"ERROR: missing Release EXE: {exe}", file=sys.stderr)
         return 1
@@ -50,7 +59,7 @@ def main() -> int:
         print("FITNESS FAIL: Combined LZMA payload exceeds 15 MB", file=sys.stderr)
         return 1
 
-    nsis_dir = root / "target" / "release" / "bundle" / "nsis"
+    nsis_dir = release / "bundle" / "nsis"
     if nsis_dir.is_dir():
         installers = sorted(nsis_dir.glob("*-setup.exe"))
         for inst in installers:

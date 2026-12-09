@@ -77,6 +77,14 @@ export interface AdSlotConfig {
   payload_ready: boolean;
 }
 
+/** Tray icon texts in the active language; the desktop shell holds no dictionaries. */
+export interface TrayLabels {
+  tooltip: string;
+  open: string;
+  snapshot: string;
+  quit: string;
+}
+
 export interface AppErrorPayload {
   code: string;
   params: Record<string, unknown>;

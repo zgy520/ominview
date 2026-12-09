@@ -441,6 +441,36 @@ pub struct AppError {
   - **桌面端 Tauri 壳 (`apps/desktop`)**：将核心命令 + `doc_invoke` 透传为 Tauri Commands；大位图、瓦片与内嵌资源严禁走 JSON Base64，强制通过 Tauri Custom Protocol（`omniview-asset://<viewer_kind>/<doc_id>/<sub_path>?...`、`omniview-epub://<doc_id>/<internal_spine_path>`）或原始字节流传输。
   - **未来原生壳（Apple SwiftUI / Android Compose / 其他系统）**：通过 `crates/omniview-ffi`（零三方依赖标准 C ABI，头文件 [`crates/omniview-ffi/include/omniview_ffi.h`](../crates/omniview-ffi/include/omniview_ffi.h)）直接调用同一套精简稳定核心接口（`omniview_engine_create` / `omniview_doc_open` / `omniview_doc_invoke` / `omniview_provider_invoke` / `omniview_read_doc_asset` / `omniview_request_cancel`），所有入口强制空指针校验与 `catch_unwind`，直接接收 `OvBytes` 原始资产字节上屏，不经过 WebView，且不被桌面端 `apps/desktop` 链接。
 
+### 3.2 桌面壳平台命令：窗口、托盘与截图（ADR-002）
+
+下列能力只在桌面壳 `apps/desktop/src-tauri` 内实现。它们是平台能力，不涉及文档、VFS 与存储，因此不经过 `omniview-engine`，也不进入 `omniview-ffi`；其中的偏好读写复用 3.1 节的 `prefs_get` / `prefs_set`。壳层不含自然语言文本，位图一律以原始字节传输。决策依据见 [ADR-002](adr/002-snapshot-dingtalk-parity-and-tray-residency.md)。
+
+| 类别 | 命令 | 约定 |
+| :--- | :--- | :--- |
+| 窗口 | `window_minimize()` / `window_toggle_maximize()` | 无边框主窗口的标题栏按钮 |
+| 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
+| 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭主窗口 |
+| 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` | 首次调用时创建托盘图标，之后每次调用重设菜单文字。文字由前端按当前语言渲染 |
+| 截图 | `trigger_system_snapshot()` | 截屏并打开遮罩窗口 `snapshot-overlay` |
+| 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧，格式 `[u32 宽][u32 高][RGBA]`（小端），取后即释放 |
+| 截图 | `show_snapshot_overlay()` / `close_snapshot_overlay()` | 前端画好冻结帧后再显示遮罩；关闭时释放像素缓冲 |
+| 截图 | `snapshot_hotkey_status()` / `snapshot_set_hotkey(shortcut)` | 返回 `{ shortcut, enabled, registered, conflict, supported }` |
+| 截图 | `copy_snapshot_to_clipboard(bytes)` / `save_snapshot_png(bytes) -> bool` | 请求体为原始字节；保存被取消时返回 `false` |
+| 截图 | `capture_window_snapshot() -> bytes` | 应用内回退路径，计划在后续截图切片移除 |
+
+| 事件 | 方向 | 含义 |
+| :--- | :--- | :--- |
+| `omniview://close-requested` | 壳 → 主窗口 | 系统要求关闭主窗口（Alt+F4、任务栏）。由前端决定隐藏到托盘还是退出 |
+| `omniview://quit-requested` | 壳 → 主窗口 | 托盘“退出”。前端保存阅读状态后调用 `window_close`；2 秒内未完成则壳层直接退出 |
+| `omniview://screen-snapshot-ready` | 壳 → 遮罩窗口 | 新的冻结帧已就绪，载荷为递增序号 |
+
+| 偏好键 | 类型与默认值 | 含义 |
+| :--- | :--- | :--- |
+| `snapshot_global_hotkey` | 字符串，默认 `Alt+Shift+S` | 全局截图热键，如 `Ctrl+Alt+A`；`off` 表示关闭 |
+| `close_to_tray` | 布尔，默认 `true` | 点关闭按钮时隐藏到托盘，而不是退出 |
+
+后续截图切片新增的命令、事件与偏好键，在各切片交付时补入本节。
+
 ---
 
 ## 4. 本地 SQLite 数据底座与四阶段 Schema 演进 (`omniview-storage`)
@@ -689,7 +719,7 @@ pub trait SyncTransport: Send + Sync {
 ```
 
 - **零兜底硬编码**：找不到词条时按 `fallback_chain` → `default_locale` 词典查找；若仍缺失则在开发/CI 阶段直接报错阻断，绝不在代码中内联自然语言兜底文本。
-- **运行时行为**：窗口切换语种时同步更新 `<html lang dir>`、`Intl.Collator`（用于系统磁盘目录排序）、`Intl.NumberFormat` / `Intl.DateTimeFormat` 与原生托盘菜单词典。
+- **运行时行为**：窗口切换语种时同步更新 `<html lang dir>`、`Intl.Collator`（用于系统磁盘目录排序）、`Intl.NumberFormat` / `Intl.DateTimeFormat` 与原生托盘菜单词典（桌面壳的托盘文字由前端渲染后经 `tray_set_labels` 下发，见 3.2 节）。
 
 ---
 

@@ -705,10 +705,10 @@
     "action_open_file": "로컬 파일 열기 (Ctrl+O)",
     "action_close_tab": "현재 탭 닫기 (Ctrl+W)",
     "action_entitlement": "구독 및 광고 개인정보 설정",
-    "action_snapshot": "영역 스냅샷 및 주석 (Ctrl+Shift+A)"
+    "action_snapshot": "영역 스냅샷 및 주석 ({shortcut})"
   },
   "snapshot": {
-    "trigger_tooltip": "영역 스냅샷 및 주석 (Ctrl+Shift+A)",
+    "trigger_tooltip": "영역 스냅샷 및 주석 ({shortcut})",
     "drag_hint": "드래그하여 영역 선택 · Esc 취소",
     "tool_select": "선택 영역 조정",
     "tool_rect": "사각형",
@@ -735,6 +735,13 @@
     "global_hotkey_status_conflict": "{shortcut} 단축키가 다른 앱에서 사용 중입니다. 다른 조합을 선택하세요",
     "global_hotkey_status_off": "전역 단축키가 꺼져 있습니다 (앱 내부에서만 사용 가능)",
     "global_hotkey_status_local": "앱 창 내부에서만 사용 가능: {shortcut}"
+  },
+  "tray": {
+    "open": "OmniView 열기",
+    "snapshot": "스크린샷",
+    "quit": "종료",
+    "close_to_tray_title": "창을 닫아도 시스템 트레이에서 계속 실행",
+    "close_to_tray_desc": "트레이에서 실행되는 동안에도 스크린샷 단축키를 사용할 수 있습니다. 완전히 종료하려면 트레이 아이콘 메뉴에서 종료를 선택하세요."
   },
   "viewport_fit": {
     "section_title": "화면 맞춤",

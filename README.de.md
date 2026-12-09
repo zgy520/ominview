@@ -13,7 +13,7 @@ PDFs, E-Books, Office-Dokumente, Bilder und große Protokolldateien in einem Fen
 
 ## Bildschirmfotos
 
-| PDF in einem Tab lesen | Bildschirmfoto mit Markierungen (`Ctrl+Shift+A`) |
+| PDF in einem Tab lesen | Bildschirmfoto mit Markierungen (`Alt+Shift+S`) |
 | :---: | :---: |
 | ![PDF mit Gliederung in der Tab-Ansicht](docs/assets/preview-pdf.png) | ![Bildschirmausschnitt mit verpixeltem Bereich](docs/assets/preview-snapshot.png) |
 
@@ -38,7 +38,7 @@ PDFs, E-Books, Office-Dokumente, Bilder und große Protokolldateien in einem Fen
 
 - **Lesen:** Dokumente in Tabs öffnen und zwischen vier Farbschemata wählen: hell, Papier, augenschonend und dunkel. Lesezeichen und Sitzungen werden lokal in SQLite gespeichert und lassen sich wiederherstellen.
 - **Ansicht anpassen:** Im Ansichtsmenü oder über `Ctrl+K` PDFs auf Seitenbreite oder Seitengröße bringen, Bilder ans Fenster anpassen, die Textbreite in Markdown/DOCX ändern oder lange Code- und Protokollzeilen umbrechen. Die Voreinstellung lässt sich in den Einstellungen ändern.
-- **Bildschirmfoto aus jeder Anwendung:** Solange OmniView läuft, friert `Ctrl+Shift+A` den Bildschirm ein, auch bei minimiertem Fenster. Den Auswahlrahmen einrasten lassen oder feinjustieren, Formen, Pfeile, Pinselstriche, Hervorhebungen, Verpixelungen oder Text hinzufügen. Änderungen lassen sich rückgängig machen und wiederholen, das Ergebnis in die Zwischenablage kopieren oder als PNG speichern.
+- **Bildschirmfoto aus jeder Anwendung:** Solange OmniView läuft, friert `Alt+Shift+S` den Bildschirm ein, auch bei minimiertem Fenster. Den Auswahlrahmen einrasten lassen oder feinjustieren, Formen, Pfeile, Pinselstriche, Hervorhebungen, Verpixelungen oder Text hinzufügen. Änderungen lassen sich rückgängig machen und wiederholen, das Ergebnis in die Zwischenablage kopieren oder als PNG speichern.
 - **Offline arbeiten:** Die Oberfläche ist in den sieben oben aufgeführten Sprachen verfügbar. OmniView erfasst keine Telemetriedaten und lädt keine Dokumente hoch. HTML aus EPUB- und Office-Dateien wird mit `ammonia` bereinigt und unter einer strikten Content Security Policy angezeigt.
 
 ## Tastenkürzel
@@ -47,7 +47,7 @@ Auf einer deutschen Tastatur steht `Ctrl` für die Strg-Taste und `Shift` für d
 
 | Tasten | Aktion |
 | :--- | :--- |
-| `Ctrl+Shift+A` | Bildschirmfoto aufnehmen und markieren. In den Einstellungen stehen u. a. `Alt+A`, `Ctrl+Alt+A` und `F1` zur Wahl. |
+| `Alt+Shift+S` | Bildschirmfoto aufnehmen und markieren. In den Einstellungen stehen u. a. `Alt+A`, `Ctrl+Alt+A` und `F1` zur Wahl. |
 | `Ctrl+O` | Lokale Dateien öffnen (Mehrfachauswahl möglich). |
 | `Ctrl+K` | Befehlspalette öffnen, etwa für Tab-, Design- und Sprachwechsel oder zum Anpassen der Ansicht. |
 | `Ctrl+F` | Im Dokument suchen oder filtern. |

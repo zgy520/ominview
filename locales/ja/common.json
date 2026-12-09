@@ -705,10 +705,10 @@
     "action_open_file": "ファイルを開く (Ctrl+O)",
     "action_close_tab": "現在のタブを閉じる (Ctrl+W)",
     "action_entitlement": "プランと広告プライバシー設定",
-    "action_snapshot": "範囲キャプチャと注釈 (Ctrl+Shift+A)"
+    "action_snapshot": "範囲キャプチャと注釈 ({shortcut})"
   },
   "snapshot": {
-    "trigger_tooltip": "範囲キャプチャと注釈 (Ctrl+Shift+A)",
+    "trigger_tooltip": "範囲キャプチャと注釈 ({shortcut})",
     "drag_hint": "ドラッグして範囲を選択 · Esc でキャンセル",
     "tool_select": "範囲を調整",
     "tool_rect": "四角形",
@@ -735,6 +735,13 @@
     "global_hotkey_status_conflict": "{shortcut} は他のアプリで使用中です。別のキーを選択してください",
     "global_hotkey_status_off": "グローバルホットキーは無効です（アプリ内のみ利用可能）",
     "global_hotkey_status_local": "アプリウィンドウ内のみ有効：{shortcut}"
+  },
+  "tray": {
+    "open": "OmniView を開く",
+    "snapshot": "スクリーンショット",
+    "quit": "終了",
+    "close_to_tray_title": "ウィンドウを閉じてもシステムトレイで実行を続ける",
+    "close_to_tray_desc": "トレイに常駐している間も、スクリーンショットのショートカットを使えます。完全に終了するには、トレイアイコンのメニューから「終了」を選んでください。"
   },
   "viewport_fit": {
     "section_title": "表示サイズ合わせ",

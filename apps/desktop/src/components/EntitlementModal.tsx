@@ -2,8 +2,17 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DefaultViewportFitMode, TocSide } from '../store/appStore';
 import type { EntitlementStatus, GlobalHotkeyStatus } from '../types/engine';
+import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
 
-const HOTKEY_PRESETS = ['Ctrl+Shift+A', 'Alt+A', 'Ctrl+Alt+A', 'Ctrl+Shift+S', 'F1', 'off'] as const;
+const HOTKEY_PRESETS = [
+  DEFAULT_SNAPSHOT_SHORTCUT,
+  'Ctrl+Shift+A',
+  'Alt+A',
+  'Ctrl+Alt+A',
+  'Ctrl+Shift+S',
+  'F1',
+  'off',
+] as const;
 const DEFAULT_FIT_OPTIONS: readonly DefaultViewportFitMode[] = [
   'auto',
   'fit_width',
@@ -21,6 +30,8 @@ interface EntitlementModalProps {
   onClearToken: () => Promise<void>;
   snapshotHotkey?: GlobalHotkeyStatus | null;
   onChangeSnapshotHotkey?: (shortcut: string) => Promise<void>;
+  closeToTray?: boolean;
+  onToggleCloseToTray?: (enabled: boolean) => Promise<void>;
   defaultFitMode?: DefaultViewportFitMode;
   tocSide?: TocSide;
   onChangeTocSide?: (side: TocSide) => Promise<void>;
@@ -37,6 +48,8 @@ export function EntitlementModal({
   onClearToken,
   snapshotHotkey,
   onChangeSnapshotHotkey,
+  closeToTray = true,
+  onToggleCloseToTray,
   defaultFitMode = 'auto',
   tocSide = 'left',
   onChangeTocSide,
@@ -90,7 +103,7 @@ export function EntitlementModal({
         aria-modal="true"
         data-testid="entitlement-modal"
         onClick={(e) => e.stopPropagation()}
-        className="ov-popover flex w-full max-w-lg flex-col gap-4 rounded-xl p-5"
+        className="ov-popover flex max-h-full w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-xl p-5"
       >
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-[var(--ov-fg)]">
@@ -162,7 +175,11 @@ export function EntitlementModal({
                 data-testid="snapshot-hotkey-select"
                 aria-label={t('snapshot.global_hotkey_title')}
                 disabled={hotkeyBusy}
-                value={snapshotHotkey.enabled ? snapshotHotkey.shortcut || 'Ctrl+Shift+A' : 'off'}
+                value={
+                  snapshotHotkey.enabled
+                    ? snapshotHotkey.shortcut || DEFAULT_SNAPSHOT_SHORTCUT
+                    : 'off'
+                }
                 onChange={(e) => {
                   const next = e.target.value;
                   setHotkeyBusy(true);
@@ -203,6 +220,25 @@ export function EntitlementModal({
                 </span>
               )}
             </div>
+          </div>
+        )}
+
+        {onToggleCloseToTray && (
+          <div
+            data-testid="close-to-tray-section"
+            className="flex flex-col gap-2 rounded border border-[var(--ov-border)] bg-[var(--ov-surface)] p-3"
+          >
+            <label className="flex items-start gap-2 text-xs font-semibold text-[var(--ov-fg)]">
+              <input
+                type="checkbox"
+                data-testid="close-to-tray-toggle"
+                checked={closeToTray}
+                onChange={(e) => void onToggleCloseToTray(e.target.checked)}
+                className="mt-0.5 shrink-0"
+              />
+              <span className="min-w-0">{t('tray.close_to_tray_title')}</span>
+            </label>
+            <p className="text-xs text-[var(--ov-muted)]">{t('tray.close_to_tray_desc')}</p>
           </div>
         )}
 

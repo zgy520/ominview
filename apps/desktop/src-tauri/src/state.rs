@@ -3,10 +3,11 @@ use omniview_core::AppError;
 use omniview_engine::OmniViewEngine;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 pub(crate) const SNAPSHOT_OVERLAY_LABEL: &str = "snapshot-overlay";
 pub(crate) const SNAPSHOT_HOTKEY_PREF_KEY: &str = "snapshot_global_hotkey";
 
@@ -39,6 +40,18 @@ pub(crate) fn cleanup_attachment_temp_dirs(state: &AppState, doc_id: Option<u64>
     };
     for dir in dirs {
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Releases what the shell holds before the process ends: attachment temp dirs, the system-wide
+/// hotkey and the snapshot overlay window. It also lets the main window close. Safe to repeat.
+pub(crate) fn release_shell_resources(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    cleanup_attachment_temp_dirs(&state, None);
+    state.allow_close.store(true, Ordering::SeqCst);
+    state.hotkey_manager.shutdown();
+    if let Some(overlay) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
+        let _ = overlay.destroy();
     }
 }
 

@@ -705,10 +705,10 @@
     "action_open_file": "Lokale Datei öffnen (Ctrl+O)",
     "action_close_tab": "Aktiven Tab schließen (Ctrl+W)",
     "action_entitlement": "Abo- & Werbedatenschutz-Einstellungen",
-    "action_snapshot": "Screenshot & Markierungen (Ctrl+Shift+A)"
+    "action_snapshot": "Screenshot & Markierungen ({shortcut})"
   },
   "snapshot": {
-    "trigger_tooltip": "Screenshot & Markierungen (Ctrl+Shift+A)",
+    "trigger_tooltip": "Screenshot & Markierungen ({shortcut})",
     "drag_hint": "Bereich ziehen · Esc zum Abbrechen",
     "tool_select": "Auswahl anpassen",
     "tool_rect": "Rechteck",
@@ -735,6 +735,13 @@
     "global_hotkey_status_conflict": "{shortcut} wird bereits von einer anderen App verwendet – wählen Sie eine andere Kombination",
     "global_hotkey_status_off": "Globaler Hotkey deaktiviert (nur innerhalb der App)",
     "global_hotkey_status_local": "Nur im App-Fenster verfügbar: {shortcut}"
+  },
+  "tray": {
+    "open": "OmniView öffnen",
+    "snapshot": "Screenshot aufnehmen",
+    "quit": "Beenden",
+    "close_to_tray_title": "Beim Schließen des Fensters im Infobereich weiterlaufen",
+    "close_to_tray_desc": "Der Screenshot-Hotkey funktioniert weiter, solange OmniView im Infobereich läuft. Zum vollständigen Beenden im Menü des Infobereichssymbols „Beenden“ wählen."
   },
   "viewport_fit": {
     "section_title": "Ansicht anpassen",

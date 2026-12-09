@@ -13,7 +13,7 @@ Read PDFs, ebooks, Office documents, images and large logs in one window. OmniVi
 
 ## Screenshots
 
-| Reading a PDF in a tab | Annotating a desktop capture (`Ctrl+Shift+A`) |
+| Reading a PDF in a tab | Annotating a desktop capture (`Alt+Shift+S`) |
 | :---: | :---: |
 | ![PDF and outline in the tabbed workspace](docs/assets/preview-pdf.png) | ![Desktop capture with mosaic annotation](docs/assets/preview-snapshot.png) |
 
@@ -38,14 +38,14 @@ Read PDFs, ebooks, Office documents, images and large logs in one window. OmniVi
 
 - **Reading:** Open documents in tabs, choose from four themes (light, paper, eye comfort and dark), and restore your session and bookmarks from local SQLite storage.
 - **Fit the view:** Use the View menu or `Ctrl+K` to fit a PDF to page or width, fit an image to its window, change the reading width in Markdown/DOCX, or wrap lines in code and logs. Set a default in Settings.
-- **Capture any app:** While OmniView is running, even minimized, press `Ctrl+Shift+A` to freeze the screen and select a region. Snap or fine-tune its edges, add shapes, arrows, brush strokes, highlights, mosaic or text, then copy to the clipboard or save a PNG. Undo and redo are available.
+- **Capture any app:** While OmniView is running, even minimized, press `Alt+Shift+S` to freeze the screen and select a region. Snap or fine-tune its edges, add shapes, arrows, brush strokes, highlights, mosaic or text, then copy to the clipboard or save a PNG. Undo and redo are available.
 - **Offline use:** The interface comes in all seven languages listed above. There is no telemetry and documents are never uploaded. EPUB and Office HTML are sanitized with `ammonia` and rendered under a strict Content Security Policy.
 
 ## Keyboard shortcuts
 
 | Keys | Action |
 | :--- | :--- |
-| `Ctrl+Shift+A` | Capture and annotate the screen. Alternatives in Settings include `Alt+A`, `Ctrl+Alt+A` and `F1`. |
+| `Alt+Shift+S` | Capture and annotate the screen. Alternatives in Settings include `Alt+A`, `Ctrl+Alt+A` and `F1`. |
 | `Ctrl+O` | Open local files (multiple selection supported). |
 | `Ctrl+K` | Open the command palette to switch tabs, themes or languages, or fit the view. |
 | `Ctrl+F` | Search or filter the document. |

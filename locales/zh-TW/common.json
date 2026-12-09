@@ -705,10 +705,10 @@
     "action_open_file": "開啟本機檔案 (Ctrl+O)",
     "action_close_tab": "關閉目前分頁 (Ctrl+W)",
     "action_entitlement": "訂閱權益與廣告隱私設定",
-    "action_snapshot": "區域截圖與標註 (Ctrl+Shift+A)"
+    "action_snapshot": "區域截圖與標註 ({shortcut})"
   },
   "snapshot": {
-    "trigger_tooltip": "區域截圖與標註 (Ctrl+Shift+A)",
+    "trigger_tooltip": "區域截圖與標註 ({shortcut})",
     "drag_hint": "拖曳框選區域 · Esc 取消",
     "tool_select": "調整選區",
     "tool_rect": "矩形框",
@@ -735,6 +735,13 @@
     "global_hotkey_status_conflict": "快速鍵 {shortcut} 已被其他軟體佔用，請切換備用組合鍵",
     "global_hotkey_status_off": "全域快速鍵已關閉（僅在軟體內可用）",
     "global_hotkey_status_local": "目前僅在應用程式視窗內可用：{shortcut}"
+  },
+  "tray": {
+    "open": "開啟 OmniView",
+    "snapshot": "截圖",
+    "quit": "結束",
+    "close_to_tray_title": "關閉視窗時隱藏到系統匣",
+    "close_to_tray_desc": "隱藏後 OmniView 會繼續在背景執行，截圖快速鍵仍可使用。若要完全結束，請在系統匣圖示的選單中選擇「結束」。"
   },
   "viewport_fit": {
     "section_title": "頁面 / 檢視適應",

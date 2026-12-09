@@ -5,6 +5,7 @@ import type {
   EngineEventPayload,
   EntitlementStatus,
   PluginStatus,
+  TrayLabels,
 } from '../types/core';
 import { isTauriRuntime } from './transport';
 
@@ -47,6 +48,18 @@ export const systemClient = {
   async windowClose(): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke('window_close');
+  },
+
+  /** Hides the main window to the system tray. `false` means there is no tray to hide to. */
+  async windowHideToTray(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>('window_hide_to_tray');
+  },
+
+  /** Creates the tray icon on the first call and sets its texts on every call. */
+  async traySetLabels(labels: TrayLabels): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke('tray_set_labels', { labels });
   },
 
   async pluginStatus(pluginId: string): Promise<PluginStatus> {
@@ -124,6 +137,16 @@ export const systemClient = {
       return () => {};
     }
     return listen('omniview://close-requested', () => {
+      handler();
+    });
+  },
+
+  /** Fires when "Quit" is chosen from the tray menu. */
+  async onQuitRequested(handler: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen('omniview://quit-requested', () => {
       handler();
     });
   },

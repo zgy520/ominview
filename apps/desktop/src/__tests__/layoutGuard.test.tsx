@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { EntitlementModal } from '../components/EntitlementModal';
 import { EpubViewer } from '../components/EpubViewer';
 import { ImageViewer } from '../components/ImageViewer';
 import { OfficeViewer } from '../components/OfficeViewer';
@@ -780,6 +781,48 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       />,
     );
     expect(await screen.findByTestId('pdf-properties-modal')).toHaveTextContent(LONG_VALUE);
+    assertNoLayoutViolations();
+  });
+
+  it('settings modal: every section with long German labels scrolls inside the window', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EntitlementModal
+          open
+          onClose={() => {}}
+          entitlement={{ tier: 'pro', offline_grace_active: true }}
+          adPrivacyConsent
+          onToggleAdPrivacy={async () => {}}
+          onApplyToken={async () => {}}
+          onClearToken={async () => {}}
+          snapshotHotkey={{
+            shortcut: 'Ctrl+Shift+A',
+            enabled: true,
+            registered: false,
+            conflict: true,
+            supported: true,
+          }}
+          onChangeSnapshotHotkey={async () => {}}
+          closeToTray
+          onToggleCloseToTray={async () => {}}
+          defaultFitMode="auto"
+          tocSide="left"
+          onChangeTocSide={async () => {}}
+          onChangeDefaultFitMode={async () => {}}
+        />
+      </I18nextProvider>,
+    );
+
+    const modal = await screen.findByTestId('entitlement-modal');
+    const traySection = within(modal).getByTestId('close-to-tray-section');
+    expect(traySection).toHaveTextContent('Beim Schließen des Fensters im Infobereich weiterlaufen');
+    expect(traySection).toHaveTextContent('„Beenden“');
+    expect(within(modal).getByTestId('snapshot-hotkey-status')).toHaveTextContent(
+      'Ctrl+Shift+A wird bereits von einer anderen App verwendet',
+    );
+    // With all sections the modal is taller than a small window: it must scroll, not get clipped.
+    expect(modal).toHaveClass('max-h-full', 'overflow-y-auto');
     assertNoLayoutViolations();
   });
 

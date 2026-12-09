@@ -1,0 +1,162 @@
+//! System tray residency: the icon, its localized menu and the quit handshake.
+//!
+//! The shell keeps no dictionaries. The frontend renders the texts in the active language and
+//! hands them over through `tray_set_labels`; the first call creates the icon.
+
+use crate::commands::snapshot::launch_system_snapshot_overlay;
+use crate::state::{release_shell_resources, MAIN_WINDOW_LABEL};
+use omniview_core::AppError;
+use serde::Deserialize;
+use std::time::Duration;
+use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
+
+const TRAY_ID: &str = "omniview-tray";
+const MENU_OPEN: &str = "tray-open";
+const MENU_SNAPSHOT: &str = "tray-snapshot";
+const MENU_QUIT: &str = "tray-quit";
+const QUIT_REQUESTED_EVENT: &str = "omniview://quit-requested";
+
+/// How long the frontend gets to save reading state after "Quit" before the shell exits anyway.
+const QUIT_WATCHDOG: Duration = Duration::from_secs(2);
+/// Windows fades a clicked menu out; capturing at once could freeze it into the screenshot.
+const MENU_FADE_OUT: Duration = Duration::from_millis(250);
+
+/// Tray texts, already rendered in the active language by the frontend.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct TrayLabels {
+    pub(crate) tooltip: String,
+    pub(crate) open: String,
+    pub(crate) snapshot: String,
+    pub(crate) quit: String,
+}
+
+pub(crate) fn is_active(app: &AppHandle) -> bool {
+    app.tray_by_id(TRAY_ID).is_some()
+}
+
+/// Brings the main window back, whether it was minimized or hidden to the tray.
+pub(crate) fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+/// Creates the tray icon on first use; later calls only replace its texts.
+pub(crate) fn apply_labels(app: &AppHandle, labels: &TrayLabels) -> Result<(), AppError> {
+    let menu =
+        build_menu(app, labels).map_err(|e| AppError::internal(format!("tray menu: {e}")))?;
+
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        tray.set_menu(Some(menu))
+            .map_err(|e| AppError::internal(format!("tray menu: {e}")))?;
+        return tray
+            .set_tooltip(Some(&labels.tooltip))
+            .map_err(|e| AppError::internal(format!("tray tooltip: {e}")));
+    }
+
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .ok_or_else(|| AppError::internal("tray icon: the app has no default window icon"))?;
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip(&labels.tooltip)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(handle_menu_event)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)
+        .map(|_| ())
+        .map_err(|e| AppError::internal(format!("tray icon: {e}")))
+}
+
+fn build_menu(app: &AppHandle, labels: &TrayLabels) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, MENU_OPEN, menu_text(&labels.open), true, None::<&str>)?;
+    let snapshot = MenuItem::with_id(
+        app,
+        MENU_SNAPSHOT,
+        menu_text(&labels.snapshot),
+        true,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, MENU_QUIT, menu_text(&labels.quit), true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &snapshot, &separator, &quit])
+}
+
+/// Native menus read `&` as a mnemonic marker; dictionary text has to show it literally.
+fn menu_text(label: &str) -> String {
+    label.replace('&', "&&")
+}
+
+fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
+    match event.id().as_ref() {
+        MENU_OPEN => show_main_window(app),
+        MENU_SNAPSHOT => capture_from_tray(app.clone()),
+        MENU_QUIT => request_quit(app),
+        _ => {}
+    }
+}
+
+/// Captures off the UI thread, like the hotkey path, once the tray menu is gone from the screen.
+fn capture_from_tray(app: AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("omniview-tray-snapshot".to_string())
+        .spawn(move || {
+            std::thread::sleep(MENU_FADE_OUT);
+            let _ = launch_system_snapshot_overlay(&app);
+        });
+}
+
+/// Asks the frontend to save reading state and call `window_close`. The watchdog covers a
+/// WebView that can no longer answer, so "Quit" always ends the process.
+fn request_quit(app: &AppHandle) {
+    let _ = app.emit_to(MAIN_WINDOW_LABEL, QUIT_REQUESTED_EVENT, ());
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("omniview-quit-watchdog".to_string())
+        .spawn(move || {
+            std::thread::sleep(QUIT_WATCHDOG);
+            release_shell_resources(&app);
+            app.exit(0);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{menu_text, TrayLabels};
+
+    #[test]
+    fn menu_text_shows_ampersands_literally() {
+        assert_eq!(menu_text("Capture & Annotate"), "Capture && Annotate");
+        assert_eq!(menu_text("Quit"), "Quit");
+    }
+
+    #[test]
+    fn tray_labels_accept_the_payload_sent_by_the_frontend() {
+        let labels: TrayLabels = serde_json::from_value(serde_json::json!({
+            "tooltip": "OmniView",
+            "open": "Open OmniView",
+            "snapshot": "Capture Snapshot",
+            "quit": "Quit",
+        }))
+        .expect("tray labels payload");
+        assert_eq!(labels.tooltip, "OmniView");
+        assert_eq!(labels.open, "Open OmniView");
+        assert_eq!(labels.snapshot, "Capture Snapshot");
+        assert_eq!(labels.quit, "Quit");
+    }
+}

@@ -49,6 +49,12 @@ import {
   type ContextMenuContribution,
 } from './utils/contextMenuContributions';
 import { formatResourceUriLocation } from './utils/resourceUri';
+import {
+  DEFAULT_SNAPSHOT_SHORTCUT,
+  matchesShortcut,
+  parseShortcut,
+  type ParsedShortcut,
+} from './utils/shortcut';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
 import {
   getViewportFitController,
@@ -156,12 +162,25 @@ export function App() {
   const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(true);
   const [snapshotCapture, setSnapshotCapture] = useState<SnapshotCapture | null>(null);
   const [snapshotHotkey, setSnapshotHotkey] = useState<GlobalHotkeyStatus | null>(null);
+  const [closeToTray, setCloseToTray] = useState<boolean>(true);
+  const [trayReady, setTrayReady] = useState<boolean>(false);
   const [fitRegistryVersion, setFitRegistryVersion] = useState<number>(0);
   const [shellToast, setShellToast] = useState<string | null>(null);
   const shellToastTimerRef = useRef<number | null>(null);
   const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
   const snapshotOpenRef = useRef<boolean>(false);
   snapshotOpenRef.current = snapshotCapture !== null;
+  const closeToTrayRef = useRef<boolean>(true);
+  closeToTrayRef.current = closeToTray;
+
+  // The in-app listener and the labels follow the configured hotkey; with the system-wide
+  // hotkey switched off, the default combination still works inside the window.
+  const snapshotShortcut =
+    snapshotHotkey?.enabled && snapshotHotkey.shortcut
+      ? snapshotHotkey.shortcut
+      : DEFAULT_SNAPSHOT_SHORTCUT;
+  const snapshotKeysRef = useRef<ParsedShortcut | null>(null);
+  snapshotKeysRef.current = useMemo(() => parseShortcut(snapshotShortcut), [snapshotShortcut]);
 
   const fileMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const viewMenuWrapRef = useRef<HTMLDivElement | null>(null);
@@ -174,6 +193,7 @@ export function App() {
   const reloadTabRef = useRef<(docId: number) => Promise<void>>(async () => {});
   const reloadingDocIdRef = useRef<number | null>(null);
   const handleWindowCloseRef = useRef<() => Promise<void>>(async () => {});
+  const handleAppQuitRef = useRef<() => Promise<void>>(async () => {});
   const sessionHydratedRef = useRef<boolean>(false);
   const closingWindowRef = useRef<boolean>(false);
 
@@ -192,6 +212,7 @@ export function App() {
     let unlistenExternal: (() => void) | undefined;
     let unlistenDrag: (() => void) | undefined;
     let unlistenClose: (() => void) | undefined;
+    let unlistenQuit: (() => void) | undefined;
 
     async function bootstrap() {
       const [
@@ -206,6 +227,7 @@ export function App() {
         hotkeyStatus,
         savedDefaultFit,
         savedTocSide,
+        savedCloseToTray,
       ] = await Promise.all([
         engineClient.docListRecent(12),
         engineClient.entitlementStatus(),
@@ -218,6 +240,7 @@ export function App() {
         engineClient.getSnapshotHotkeyStatus(),
         engineClient.prefsGet<DefaultViewportFitMode>('default_fit_mode'),
         engineClient.prefsGet<string>('reader_toc_side'),
+        engineClient.prefsGet<boolean>('close_to_tray'),
       ]);
       if (cancelled) return;
       setRecentFiles(recent);
@@ -225,6 +248,9 @@ export function App() {
       setAdConfig(adCfg);
       setSnapshotHotkey(hotkeyStatus);
       setTocSide(savedTocSide === 'right' ? 'right' : 'left');
+      if (typeof savedCloseToTray === 'boolean') {
+        setCloseToTray(savedCloseToTray);
+      }
       if (
         savedDefaultFit === 'auto' ||
         savedDefaultFit === 'fit_width' ||
@@ -269,6 +295,14 @@ export function App() {
       unlistenClose = await engineClient.onCloseRequested(() => {
         void handleWindowCloseRef.current();
       });
+
+      unlistenQuit = await engineClient.onQuitRequested(() => {
+        void handleAppQuitRef.current();
+      });
+
+      // The tray icon may appear only now: the saved language is active for its menu, and the
+      // listeners its entries rely on are in place.
+      if (!cancelled) setTrayReady(true);
 
       let anyRestored = false;
       if (
@@ -329,6 +363,7 @@ export function App() {
       if (unlistenExternal) unlistenExternal();
       if (unlistenDrag) unlistenDrag();
       if (unlistenClose) unlistenClose();
+      if (unlistenQuit) unlistenQuit();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -337,6 +372,22 @@ export function App() {
     if (!sessionHydratedRef.current || closingWindowRef.current) return;
     void persistWorkspaceSession();
   }, [tabs, activeDocId, persistWorkspaceSession]);
+
+  // The desktop shell holds no dictionaries, so the tray texts are sent in the active language:
+  // once to create the icon, then again whenever the language changes.
+  useEffect(() => {
+    if (!trayReady) return;
+    void engineClient
+      .traySetLabels({
+        tooltip: t('app.name'),
+        open: t('tray.open'),
+        snapshot: t('tray.snapshot'),
+        quit: t('tray.quit'),
+      })
+      .catch(() => {
+        // Without a tray icon the close button exits instead of hiding (see handleWindowClose).
+      });
+  }, [trayReady, t]);
 
   // Click-outside dismissal for compact popovers & file context menu
   useEffect(() => {
@@ -502,15 +553,42 @@ export function App() {
     }
   }
 
-  const handleWindowClose = useCallback(async () => {
-    if (closingWindowRef.current) return;
-    closingWindowRef.current = true;
+  // Saves what the next start restores (viewer positions, open tabs). Bounded and tolerant of
+  // errors: leaving must never wait on persistence.
+  const saveStateBeforeLeaving = useCallback(async () => {
     await Promise.race([
-      Promise.all([flushAllViewerStates(), persistWorkspaceSession()]),
+      Promise.all([flushAllViewerStates(), persistWorkspaceSession().catch(() => {})]),
       new Promise<void>((resolve) => window.setTimeout(resolve, 600)),
     ]);
-    await engineClient.windowClose();
   }, [persistWorkspaceSession]);
+
+  /** Ends the app: tray "Quit", or the close button when it does not hide to the tray. */
+  const handleAppQuit = useCallback(async () => {
+    if (closingWindowRef.current) return;
+    closingWindowRef.current = true;
+    await saveStateBeforeLeaving();
+    await engineClient.windowClose();
+  }, [saveStateBeforeLeaving]);
+  handleAppQuitRef.current = handleAppQuit;
+
+  /** The close button, Alt+F4 and the taskbar: hide to the tray, or quit when that is off. */
+  const handleWindowClose = useCallback(async () => {
+    if (closingWindowRef.current) return;
+    if (!closeToTrayRef.current) {
+      await handleAppQuit();
+      return;
+    }
+    closingWindowRef.current = true;
+    // Saved now because a hidden app can be ended without another chance, e.g. at sign-out.
+    await saveStateBeforeLeaving();
+    const hidden = await engineClient.windowHideToTray().catch(() => false);
+    if (hidden) {
+      closingWindowRef.current = false;
+      return;
+    }
+    // No tray icon to come back from: close for real.
+    await engineClient.windowClose();
+  }, [handleAppQuit, saveStateBeforeLeaving]);
   handleWindowCloseRef.current = handleWindowClose;
 
   function openFileContextMenu(
@@ -641,16 +719,17 @@ export function App() {
     }
   }, [snapshotTriggerSeq]);
 
-  // Global keyboard shortcuts: Ctrl+Shift+A, Ctrl+K, Ctrl+O, Ctrl+W, Ctrl+Tab, Ctrl+1..9
+  // Global keyboard shortcuts: the snapshot shortcut, Ctrl+K, Ctrl+O, Ctrl+W, Ctrl+Tab, Ctrl+1..9
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (snapshotOpenRef.current) return;
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+      const snapshotKeys = snapshotKeysRef.current;
+      if (snapshotKeys && matchesShortcut(e, snapshotKeys)) {
         e.preventDefault();
         void triggerSnapshotRef.current();
         return;
       }
+      const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setFileMenuOpen(false);
@@ -1157,8 +1236,8 @@ export function App() {
             <button
               type="button"
               data-testid="shell-snapshot-btn"
-              title={t('snapshot.trigger_tooltip')}
-              aria-label={t('snapshot.trigger_tooltip')}
+              title={t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })}
+              aria-label={t('snapshot.trigger_tooltip', { shortcut: snapshotShortcut })}
               onClick={() => void triggerWindowSnapshot()}
               className="ov-btn-ghost"
             >
@@ -1489,6 +1568,7 @@ export function App() {
         onChangeLocale={(loc) => void handleLocaleChange(loc)}
         onOpenEntitlement={() => setEntitlementOpen(true)}
         onCaptureSnapshot={() => void triggerWindowSnapshot()}
+        snapshotShortcut={snapshotShortcut}
         fitCapabilities={{
           fitWidth: Boolean(activeFitCtrl?.fitWidth),
           fitPage: Boolean(activeFitCtrl?.fitPage),
@@ -1542,6 +1622,11 @@ export function App() {
         onChangeSnapshotHotkey={async (shortcut) => {
           const next = await engineClient.setSnapshotHotkey(shortcut);
           setSnapshotHotkey(next);
+        }}
+        closeToTray={closeToTray}
+        onToggleCloseToTray={async (enabled) => {
+          setCloseToTray(enabled);
+          await engineClient.prefsSet('close_to_tray', enabled);
         }}
         defaultFitMode={defaultFitMode}
         tocSide={tocSide}

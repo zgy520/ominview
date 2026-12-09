@@ -4,6 +4,7 @@ import { IconSearch } from './Icons';
 import { defaultManifest } from '../i18n';
 import type { ThemeId } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
+import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
 import type { ViewportFitAction } from '../utils/viewportFitRegistry';
 
 export interface PaletteItem {
@@ -28,6 +29,8 @@ interface CommandPaletteProps {
   onChangeLocale: (locale: string) => void;
   onOpenEntitlement: () => void;
   onCaptureSnapshot?: () => void;
+  /** Shortcut shown next to the snapshot command. */
+  snapshotShortcut?: string;
   fitCapabilities?: {
     fitWidth: boolean;
     fitPage: boolean;
@@ -51,6 +54,7 @@ export function CommandPalette({
   onChangeLocale,
   onOpenEntitlement,
   onCaptureSnapshot,
+  snapshotShortcut = DEFAULT_SNAPSHOT_SHORTCUT,
   fitCapabilities,
   onViewportFit,
 }: CommandPaletteProps) {
@@ -80,7 +84,7 @@ export function CommandPalette({
             {
               id: 'action-snapshot',
               group: t('palette.group_actions'),
-              label: t('palette.action_snapshot'),
+              label: t('palette.action_snapshot', { shortcut: snapshotShortcut }),
               run: onCaptureSnapshot,
             },
           ]
@@ -165,6 +169,7 @@ export function CommandPalette({
     themeIds,
     onPickFile,
     onCaptureSnapshot,
+    snapshotShortcut,
     onOpenEntitlement,
     onCloseActiveTab,
     onSelectTab,

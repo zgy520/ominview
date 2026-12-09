@@ -7,6 +7,7 @@ mod protocols;
 mod shell;
 mod snapshot;
 mod state;
+mod tray;
 
 use host::{TauriEventSink, WindowsDesktopHost};
 use hotkey::{GlobalHotkeyManager, DEFAULT_SNAPSHOT_HOTKEY};
@@ -38,10 +39,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.unminimize();
-                let _ = win.set_focus();
-            }
+            tray::show_main_window(app);
             for arg in argv.iter().skip(1) {
                 if let Some(uri) = normalize_arg_to_uri(arg) {
                     let _ = app.emit("omniview://open-external-uri", uri);
@@ -164,6 +162,8 @@ pub fn run() {
             commands::system::window_minimize,
             commands::system::window_toggle_maximize,
             commands::system::window_close,
+            commands::system::window_hide_to_tray,
+            commands::system::tray_set_labels,
             commands::snapshot::capture_window_snapshot,
             commands::snapshot::trigger_system_snapshot,
             commands::snapshot::take_pending_screen_snapshot,

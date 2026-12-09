@@ -1,7 +1,9 @@
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
-pub const DEFAULT_SNAPSHOT_HOTKEY: &str = "Ctrl+Shift+A";
+/// Used until the user picks another shortcut. The previous default, `Ctrl+Shift+A`, is also
+/// DingTalk's, and only one running app can hold a system-wide hotkey.
+pub const DEFAULT_SNAPSHOT_HOTKEY: &str = "Alt+Shift+S";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHotkey {
@@ -455,5 +457,16 @@ mod tests {
         assert!(parse_hotkey("a").is_err());
         // Missing key must be rejected
         assert!(parse_hotkey("Ctrl+Shift").is_err());
+    }
+
+    #[test]
+    fn default_hotkey_is_alt_shift_s_in_canonical_form() {
+        let parsed = parse_hotkey(DEFAULT_SNAPSHOT_HOTKEY).unwrap().unwrap();
+        assert_eq!(parsed.modifiers, MOD_ALT | MOD_SHIFT);
+        assert_eq!(parsed.vk, u32::from(b'S'));
+        // The settings panel selects the preset whose text equals the reported shortcut, so the
+        // default has to be spelled exactly as the parser canonicalizes it.
+        assert_eq!(parsed.canonical, DEFAULT_SNAPSHOT_HOTKEY);
+        assert_eq!(DEFAULT_SNAPSHOT_HOTKEY, "Alt+Shift+S");
     }
 }

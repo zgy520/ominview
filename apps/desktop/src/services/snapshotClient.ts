@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { GlobalHotkeyStatus } from '../types/snapshot';
+import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
 import { decodeRgbaBinaryPayload, isTauriRuntime } from './transport';
 
 export const snapshotClient = {
@@ -52,7 +53,7 @@ export const snapshotClient = {
   async getSnapshotHotkeyStatus(): Promise<GlobalHotkeyStatus> {
     if (!isTauriRuntime()) {
       return {
-        shortcut: 'Ctrl+Shift+A',
+        shortcut: DEFAULT_SNAPSHOT_SHORTCUT,
         enabled: true,
         registered: false,
         conflict: false,

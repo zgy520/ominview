@@ -304,7 +304,7 @@ describe('Universal Snapshot Studio (Snipaste / WeChat style)', () => {
     });
   });
 
-  it('triggers top-level Snapshot Studio from Row 2 button and Ctrl+Shift+A across any screen', async () => {
+  it('triggers top-level Snapshot Studio from Row 2 button and the default in-app shortcut', async () => {
     const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
     const mockCapture = makeSolidWithContentBox(
       800,
@@ -324,7 +324,9 @@ describe('Universal Snapshot Studio (Snipaste / WeChat style)', () => {
     );
 
     // Click Row 2 universal snapshot button
-    fireEvent.click(await screen.findByTestId('shell-snapshot-btn'));
+    const snapshotBtn = await screen.findByTestId('shell-snapshot-btn');
+    expect(snapshotBtn).toHaveAttribute('title', 'Capture & Annotate Snapshot (Alt+Shift+S)');
+    fireEvent.click(snapshotBtn);
     expect(await screen.findByTestId('snapshot-studio-overlay')).toBeInTheDocument();
     expect(capSpy).toHaveBeenCalledTimes(1);
 
@@ -334,10 +336,93 @@ describe('Universal Snapshot Studio (Snipaste / WeChat style)', () => {
       expect(screen.queryByTestId('snapshot-studio-overlay')).toBeNull();
     });
 
-    // Global Ctrl+Shift+A re-opens Snapshot Studio from anywhere
+    // The former default is left to the apps that register it system-wide.
     fireEvent.keyDown(window, { key: 'A', ctrlKey: true, shiftKey: true });
+    await new Promise((resolve) => window.setTimeout(resolve, 80));
+    expect(capSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('snapshot-studio-overlay')).toBeNull();
+
+    // Alt+Shift+S re-opens Snapshot Studio from anywhere
+    fireEvent.keyDown(window, { key: 'S', altKey: true, shiftKey: true });
     expect(await screen.findByTestId('snapshot-studio-overlay')).toBeInTheDocument();
     expect(capSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows the configured hotkey in the in-app shortcut, the button tooltip and the palette entry', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const capSpy = vi
+      .spyOn(engineClient, 'captureWindowSnapshot')
+      .mockResolvedValue(
+        makeSolidWithContentBox(400, 300, [255, 255, 255], [0, 0, 0], { x: 40, y: 40, w: 60, h: 40 }),
+      );
+    vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
+      shortcut: 'Ctrl+Alt+A',
+      enabled: true,
+      registered: false,
+      conflict: false,
+      supported: false,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('shell-snapshot-btn')).toHaveAttribute(
+        'title',
+        'Capture & Annotate Snapshot (Ctrl+Alt+A)',
+      );
+    });
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(await screen.findByText('Capture & Annotate Snapshot (Ctrl+Alt+A)')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('command-palette')).toBeNull();
+    });
+
+    // The default no longer applies once another shortcut is configured.
+    fireEvent.keyDown(window, { key: 'S', altKey: true, shiftKey: true });
+    await new Promise((resolve) => window.setTimeout(resolve, 80));
+    expect(capSpy).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true, altKey: true });
+    expect(await screen.findByTestId('snapshot-studio-overlay')).toBeInTheDocument();
+    expect(capSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the default in-app shortcut while the system-wide hotkey is switched off', async () => {
+    const i18n = await initI18nWithManifest(defaultManifest, loadDefaultDictionaries(), 'en');
+    const capSpy = vi
+      .spyOn(engineClient, 'captureWindowSnapshot')
+      .mockResolvedValue(
+        makeSolidWithContentBox(400, 300, [255, 255, 255], [0, 0, 0], { x: 40, y: 40, w: 60, h: 40 }),
+      );
+    const statusSpy = vi.spyOn(engineClient, 'getSnapshotHotkeyStatus').mockResolvedValue({
+      shortcut: '',
+      enabled: false,
+      registered: false,
+      conflict: false,
+      supported: true,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => {
+      expect(statusSpy).toHaveBeenCalled();
+    });
+    expect(await screen.findByTestId('shell-snapshot-btn')).toHaveAttribute(
+      'title',
+      'Capture & Annotate Snapshot (Alt+Shift+S)',
+    );
+    fireEvent.keyDown(window, { key: 'S', altKey: true, shiftKey: true });
+    expect(await screen.findByTestId('snapshot-studio-overlay')).toBeInTheDocument();
+    expect(capSpy).toHaveBeenCalledTimes(1);
   });
 
   it('loads pending desktop frame in standalone SnapshotOverlayApp and manages global hotkey presets in Settings', async () => {
@@ -409,7 +494,19 @@ describe('Universal Snapshot Studio (Snipaste / WeChat style)', () => {
     expect(screen.getByTestId('snapshot-hotkey-status')).toHaveTextContent(
       'Ctrl+Shift+A is already used by another app',
     );
-    fireEvent.change(screen.getByTestId('snapshot-hotkey-select'), {
+    // The new default leads the presets; a previously saved shortcut stays selected and offered.
+    const hotkeySelect = screen.getByTestId<HTMLSelectElement>('snapshot-hotkey-select');
+    expect(Array.from(hotkeySelect.options, (option) => option.value)).toEqual([
+      'Alt+Shift+S',
+      'Ctrl+Shift+A',
+      'Alt+A',
+      'Ctrl+Alt+A',
+      'Ctrl+Shift+S',
+      'F1',
+      'off',
+    ]);
+    expect(hotkeySelect.value).toBe('Ctrl+Shift+A');
+    fireEvent.change(hotkeySelect, {
       target: { value: 'Alt+A' },
     });
     expect(onChangeHotkey).toHaveBeenCalledWith('Alt+A');
