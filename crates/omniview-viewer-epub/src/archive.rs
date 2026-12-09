@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use zip::ZipArchive;
 
 const SMALL_EPUB_THRESHOLD: u64 = 4 * 1024 * 1024;
-const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TEXT_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RESOURCE_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 10_000;
 const ENTRY_CACHE_CAP_BYTES: usize = 16 * 1024 * 1024;
 
@@ -131,6 +132,18 @@ impl EpubArchive {
     }
 
     pub fn read_entry_arc(&self, raw_path: &str) -> Result<Arc<[u8]>, AppError> {
+        self.read_entry_arc_with_limit(raw_path, MAX_TEXT_ENTRY_BYTES)
+    }
+
+    pub fn read_resource_arc(&self, raw_path: &str) -> Result<Arc<[u8]>, AppError> {
+        self.read_entry_arc_with_limit(raw_path, MAX_RESOURCE_ENTRY_BYTES)
+    }
+
+    fn read_entry_arc_with_limit(
+        &self,
+        raw_path: &str,
+        max_bytes: u64,
+    ) -> Result<Arc<[u8]>, AppError> {
         let normalized = normalize_archive_path(raw_path)
             .ok_or_else(|| AppError::invalid_uri(&format!("epub path: {raw_path}")))?;
         let cache_key = normalized.to_ascii_lowercase();
@@ -146,8 +159,8 @@ impl EpubArchive {
         let bytes = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             match &mut *guard {
-                ArchiveKind::Memory(z) => read_zip_entry(z, &actual_name)?,
-                ArchiveKind::Stream(z) => read_zip_entry(z, &actual_name)?,
+                ArchiveKind::Memory(z) => read_zip_entry(z, &actual_name, max_bytes)?,
+                ArchiveKind::Stream(z) => read_zip_entry(z, &actual_name, max_bytes)?,
             }
         };
         let arc: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
@@ -185,21 +198,22 @@ fn validate_and_collect_names<R: Read + Seek>(
 fn read_zip_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
+    max_bytes: u64,
 ) -> Result<Vec<u8>, AppError> {
     let entry = archive
         .by_name(name)
         .map_err(|_| AppError::file_not_found(name))?;
-    if entry.size() > MAX_ENTRY_BYTES {
+    if entry.size() > max_bytes {
         return Err(AppError::corrupted_document(format!(
             "epub entry {name} exceeds size cap"
         )));
     }
-    let mut out = Vec::with_capacity((entry.size() as usize).min(2 * 1024 * 1024));
-    let mut limited = entry.take(MAX_ENTRY_BYTES + 1);
+    let mut out = Vec::with_capacity((entry.size() as usize).min(4 * 1024 * 1024));
+    let mut limited = entry.take(max_bytes + 1);
     limited
         .read_to_end(&mut out)
         .map_err(|e| AppError::corrupted_document(format!("read zip entry {name}: {e}")))?;
-    if out.len() as u64 > MAX_ENTRY_BYTES {
+    if out.len() as u64 > max_bytes {
         return Err(AppError::corrupted_document(format!(
             "epub entry {name} exceeds uncompressed limit"
         )));
@@ -384,5 +398,55 @@ mod tests {
             encoding_rs::GBK.encode("<?xml version=\"1.0\" encoding=\"GBK\"?><p>中文排版</p>");
         let decoded = decode_text_bytes(&gbk_bytes);
         assert!(decoded.contains("中文排版"));
+    }
+
+    #[test]
+    fn reads_large_media_resource_beyond_16mib_without_evicting_cache() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        const LARGE_PNG_BYTES: usize = 20 * 1024 * 1024;
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("Text/ch1.xhtml", opts).unwrap();
+            w.write_all(b"<p>hello</p>").unwrap();
+            w.start_file("Images/fig6_2.png", opts).unwrap();
+            let chunk = vec![0u8; 1024 * 1024];
+            for _ in 0..(LARGE_PNG_BYTES / chunk.len()) {
+                w.write_all(&chunk).unwrap();
+            }
+            w.finish().unwrap();
+        }
+
+        let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
+        assert_eq!(archive.read_entry("Text/ch1.xhtml").unwrap(), b"<p>hello</p>");
+        let large = archive.read_resource_arc("Images/fig6_2.png").unwrap();
+        assert_eq!(large.len(), LARGE_PNG_BYTES);
+
+        // Large media (> 8 MiB) must not evict cached text entries.
+        let cache = archive.cache.lock().unwrap();
+        assert!(cache.map.contains_key("text/ch1.xhtml"));
+        assert!(!cache.map.contains_key("images/fig6_2.png"));
     }
 }

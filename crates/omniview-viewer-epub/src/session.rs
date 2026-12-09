@@ -289,15 +289,28 @@ impl EpubViewerSession {
     }
 
     pub fn read_resource(&self, internal_path: &str) -> Result<(Vec<u8>, &'static str), AppError> {
+        let (bytes, mime) = self.read_resource_arc(internal_path)?;
+        Ok((bytes.to_vec(), mime))
+    }
+
+    pub fn read_resource_arc(
+        &self,
+        internal_path: &str,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
         let normalized = normalize_archive_path(internal_path)
             .ok_or_else(|| AppError::invalid_uri(&format!("epub resource: {internal_path}")))?;
-        let mut bytes = self.archive.read_entry(&normalized)?;
+        let mut bytes = self.archive.read_resource_arc(&normalized)?;
         if let Some(&obf_kind) = self
             .package
             .font_obfuscation
             .get(&normalized.to_ascii_lowercase())
         {
-            bytes = deobfuscate_font(obf_kind, &self.package.unique_identifier, bytes);
+            let plain = deobfuscate_font(
+                obf_kind,
+                &self.package.unique_identifier,
+                bytes.to_vec(),
+            );
+            bytes = Arc::from(plain.into_boxed_slice());
         }
         let mime = mime_for_path(&normalized);
         Ok((bytes, mime))
@@ -312,8 +325,8 @@ impl AssetProvider for EpubViewerSession {
         _ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let internal_path = sub_path.trim_start_matches('/');
-        let (bytes, mime) = self.read_resource(internal_path)?;
-        Ok(AssetPayload::from_vec(bytes, mime))
+        let (bytes, mime) = self.read_resource_arc(internal_path)?;
+        Ok(AssetPayload::from_arc(bytes, mime))
     }
 }
 
