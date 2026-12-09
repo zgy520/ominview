@@ -761,7 +761,8 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
     let sanitized = builder.clean(&pre_clean_math).to_string();
     let with_async_img = inject_img_async_decoding(&sanitized);
     let with_eq_imgs = annotate_equation_images(&with_async_img);
-    annotate_blocks_for_cfi(&with_eq_imgs)
+    let annotated = annotate_blocks_for_cfi(&with_eq_imgs);
+    wrap_tables_for_horizontal_scroll(&annotated)
 }
 
 fn is_mathml_local_tag(local_lower: &str) -> bool {
@@ -1617,4 +1618,76 @@ mod tests {
         let clean = sanitize_chapter_html(&prefix, "OEBPS/c01.xhtml");
         assert!(clean.contains("data-ov-eq-img=\"inline\""));
     }
+
+    #[test]
+    fn wraps_only_top_level_tables_in_scroll_container() {
+        let html = r#"<body><table><tr><td>outer<table><tr><td>inner</td></tr></table></td></tr></table></body>"#;
+        let clean = sanitize_chapter_html(html, "OEBPS/ch1.xhtml");
+        assert_eq!(clean.matches("class=\"ov-epub-table-wrap\"").count(), 1);
+        assert!(clean.starts_with("<div class=\"ov-epub-table-wrap\"><table data-ov-block=\"0\""));
+        assert!(clean.ends_with("</table></div>"));
+    }
+}
+
+/// Wraps each top-level `<table>...</table>` in `<div class="ov-epub-table-wrap">...</div>`
+/// (leaving nested inner tables unwrapped) so wide matrix or data tables scroll horizontally
+/// instead of overflowing or getting clipped in single/two-column paginated views.
+fn wrap_tables_for_horizontal_scroll(html: &str) -> String {
+    if !html.to_ascii_lowercase().contains("<table") {
+        return html.to_string();
+    }
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+    let mut table_depth = 0usize;
+
+    while let Some(rel_lt) = lower[cursor..].find('<') {
+        let lt = cursor + rel_lt;
+        out.push_str(&html[cursor..lt]);
+        let Some(tag_end) = find_tag_end(html, lt) else {
+            out.push_str(&html[lt..]);
+            cursor = html.len();
+            break;
+        };
+        let slice_lower = &lower[lt..tag_end];
+        let is_open_table = slice_lower.starts_with("<table")
+            && matches!(
+                bytes.get(lt + 6).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            );
+        let is_close_table = slice_lower.starts_with("</table")
+            && matches!(
+                bytes.get(lt + 7).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')
+            );
+
+        if is_open_table {
+            if table_depth == 0 {
+                out.push_str("<div class=\"ov-epub-table-wrap\">");
+            }
+            if !slice_lower.trim_end_matches('>').trim_end().ends_with('/') {
+                table_depth += 1;
+            }
+            out.push_str(&html[lt..tag_end]);
+            if slice_lower.trim_end_matches('>').trim_end().ends_with('/') && table_depth == 0 {
+                out.push_str("</div>");
+            }
+        } else if is_close_table && table_depth > 0 {
+            table_depth -= 1;
+            out.push_str(&html[lt..tag_end]);
+            if table_depth == 0 {
+                out.push_str("</div>");
+            }
+        } else {
+            out.push_str(&html[lt..tag_end]);
+        }
+        cursor = tag_end;
+    }
+
+    out.push_str(&html[cursor..]);
+    if table_depth > 0 {
+        out.push_str("</div>");
+    }
+    out
 }

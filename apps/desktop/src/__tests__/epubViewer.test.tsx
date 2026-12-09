@@ -1585,4 +1585,42 @@ describe('EpubViewer component', () => {
     fireEvent.click(blockEq);
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
+
+  it('renders wide wrapped tables and non-block formulas without violating layout invariants', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Wide Formula & Matrix Table Book',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Ch1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0"><math><mi>a</mi><mo>+</mo><mi>b</mi></math></p><div class="ov-epub-table-wrap"><table data-ov-block="1"><thead><tr><th>Column_Alpha_Very_Long_Unbreakable_Header_1234567890</th><th>Column_Beta_Very_Long_Header_1234567890</th></tr></thead><tbody><tr><td>10101010101010101010101010101010</td><td>01010101010101010101010101010101</td></tr></tbody></table></div>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    const { container } = render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 38 }} />
+      </I18nextProvider>,
+    );
+
+    expect(
+      await screen.findByText('10101010101010101010101010101010'),
+    ).toBeInTheDocument();
+    expect(container.querySelector('.ov-epub-table-wrap > table')).toBeTruthy();
+  });
 });

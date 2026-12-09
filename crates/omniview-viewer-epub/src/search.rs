@@ -410,7 +410,7 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
                 .unwrap_or("");
             let is_closing = lower_tag.starts_with('/');
 
-            if tag_name == "rt" || tag_name == "rp" {
+            if matches!(tag_name, "rt" | "rp" | "annotation") {
                 if is_closing {
                     skip_ruby_depth = skip_ruby_depth.saturating_sub(1);
                 } else if !lower_tag.ends_with('/') {
@@ -440,24 +440,38 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
             i += gt_rel + 1;
             continue;
         }
-        if skip_ruby_depth == 0 {
-            if bytes[i] == b'&' {
-                if let Some(semi_rel) = html[i..html.len().min(i + 12)].find(';') {
-                    let entity = &html[i + 1..i + semi_rel];
-                    if let Some(decoded) = decode_html_entity(entity) {
-                        raw.push(decoded);
-                        i += semi_rel + 1;
-                        continue;
-                    }
+        if skip_ruby_depth == 0 && bytes[i] == b'&' {
+            let max_end = bytes.len().min(i + 12);
+            let mut semi_idx = None;
+            let mut k = i + 1;
+            while k < max_end {
+                let b = bytes[k];
+                if b == b';' {
+                    semi_idx = Some(k);
+                    break;
+                }
+                // XML/HTML entities are strictly ASCII alphanumeric or `#x...`.
+                if !b.is_ascii_alphanumeric() && b != b'#' {
+                    break;
+                }
+                k += 1;
+            }
+            if let Some(end_idx) = semi_idx {
+                let entity = &html[i + 1..end_idx];
+                if let Some(decoded) = decode_html_entity(entity) {
+                    raw.push(decoded);
+                    i = end_idx + 1;
+                    continue;
                 }
             }
-            if let Some(ch) = html[i..].chars().next() {
-                raw.push(ch);
-                i += ch.len_utf8();
-                continue;
-            }
         }
-        i += 1;
+        let Some(ch) = html[i..].chars().next() else {
+            break;
+        };
+        if skip_ruby_depth == 0 {
+            raw.push(ch);
+        }
+        i += ch.len_utf8();
     }
 
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -624,5 +638,17 @@ mod tests {
             &cancel,
         );
         assert_eq!(whole_hit.hits.len(), 1);
+    }
+
+    #[test]
+    fn strip_html_handles_ampersands_and_ruby_adjacent_to_multibyte_utf8_and_skips_annotations() {
+        let html = r#"<p data-ov-block="0">A & B ∈ ℝ and 2 &lt; x & y; <ruby>日本語<rt>にほんご</rt></ruby> <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">\frac{x}{1}</annotation></semantics></math></p>"#;
+        let blocks = extract_block_texts(html);
+        assert_eq!(blocks.len(), 1);
+        let plain = &blocks[0].1;
+        assert!(plain.contains("A & B ∈ ℝ and 2 < x & y;"));
+        assert!(plain.contains("日本語"));
+        assert!(!plain.contains("にほんご"));
+        assert!(!plain.contains("\\frac"));
     }
 }
