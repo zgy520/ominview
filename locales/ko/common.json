@@ -287,6 +287,8 @@
     "md_ctx_open_link": "링크 열기",
     "md_ctx_copy_link": "링크 주소 복사",
     "md_ctx_open_image": "새 탭에서 이미지 열기",
+    "md_ctx_copy_latex": "LaTeX 소스 복사",
+    "md_math_error_title": "수식을 표시할 수 없어 LaTeX 소스를 보여 줍니다",
     "mode_ignore_rules": "규칙 보기",
     "ignore_loading": "무시 규칙을 분석하는 중...",
     "ignore_too_large": "파일이 256 KB를 초과합니다. 소스 보기로 전환하여 확인하세요.",

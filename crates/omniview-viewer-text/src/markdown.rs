@@ -1,8 +1,11 @@
 use omniview_core::CancelToken;
-use pulldown_cmark::{html, BlockQuoteKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    html, BlockQuoteKind, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd,
+};
 
 mod autolink;
 mod footnotes;
+mod math;
 mod sanitize;
 mod slug;
 mod source_map;
@@ -23,6 +26,8 @@ const LOCAL_IMAGE_SCHEME: &str = "omniview-md-rel";
 /// - Never lets a remote image load by itself: its URL travels in `data-md-remote-src` until
 ///   the reader opts in.
 /// - Turns bare URLs, `www.` hosts and e-mail addresses into links (GFM autolink literals).
+/// - Renders LaTeX math (`$…$`, `$$…$$`, `` $`…`$ ``, ```` ```math ````) as MathML Core; a
+///   formula that can not be converted keeps its source, marked `data-md-math-error`.
 /// - Parses leading YAML frontmatter into a clean read-only metadata card.
 /// - Enables GFM tables, strikethrough, tasklists, footnotes, and GitHub Alerts (`> [!NOTE]`).
 /// - Injects deterministic heading IDs (`ov-md-h-{n}`) plus GitHub-compatible slugs
@@ -52,7 +57,8 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_GFM;
+        | Options::ENABLE_GFM
+        | Options::ENABLE_MATH;
 
     let mut heading_idx: usize = 0;
     let mut slugs = slug::SlugRegistry::default();
@@ -74,6 +80,8 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
     let mut code_block_depth: usize = 0;
     let mut raw_no_link_depth: usize = 0;
     let mut remote_image: Option<RemoteImage<'_>> = None;
+    // An open ```` ```math ```` block: its source line and the formula collected so far.
+    let mut math_block: Option<(Option<usize>, String)> = None;
 
     for (index, (event, range)) in Parser::new_ext(body, options)
         .into_offset_iter()
@@ -88,6 +96,19 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
                 if let Some(done) = remote_image.take() {
                     transformed.push(done.into_event());
                 }
+            }
+            continue;
+        }
+        if let Some((_, tex)) = math_block.as_mut() {
+            match event {
+                Event::Text(text) => tex.push_str(&text),
+                Event::End(TagEnd::CodeBlock) => {
+                    if let Some((line, tex)) = math_block.take() {
+                        let html = math::block_html(&tex, line) + "\n";
+                        transformed.push(Event::Html(CowStr::from(html)));
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -259,6 +280,33 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
             Event::End(TagEnd::Image) => {
                 link_depth = link_depth.saturating_sub(1);
                 transformed.push(Event::End(TagEnd::Image));
+            }
+            Event::InlineMath(tex) => {
+                if math::is_prose(&tex) {
+                    // Dollar amounts in CJK text stay text, delimiters included.
+                    let literal = CowStr::from(format!("${tex}$"));
+                    if let Some((_, heading_text)) = open_heading.as_mut() {
+                        heading_text.push_str(&literal);
+                    }
+                    if link_depth == 0 && code_block_depth == 0 && raw_no_link_depth == 0 {
+                        pending_text.push(literal);
+                    } else {
+                        transformed.push(Event::Text(literal));
+                    }
+                } else {
+                    transformed.push(Event::InlineHtml(CowStr::from(math::inline_html(&tex))));
+                }
+            }
+            Event::DisplayMath(tex) => {
+                transformed.push(Event::InlineHtml(CowStr::from(math::display_html(&tex))));
+            }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if info
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|lang| lang.eq_ignore_ascii_case("math")) =>
+            {
+                math_block = Some((source_line, String::new()));
             }
             Event::Start(tag @ (Tag::Paragraph | Tag::List(_) | Tag::Item | Tag::CodeBlock(_))) => {
                 if matches!(tag, Tag::CodeBlock(_)) {
@@ -925,6 +973,9 @@ mod tests {
             "3. third\n\n",
             "![Local](img/a.png \"Tip\") ![Remote](https://example.com/r.png)\n\n",
             "Text[^1] https://auto.example\n\n",
+            "$$\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}$$ $\\color{red}{x}$ ",
+            "$\\cancel{y}$ $\\textsc{Hi}$ $\\badcmd$\n\n",
+            "```math\n\\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix}\n```\n\n",
             "[^1]: Note.\n",
         );
         let plain = render_markdown_safe(md);
@@ -942,6 +993,13 @@ mod tests {
             "start",
             "type",
             "checked",
+            "display",
+            "displaystyle",
+            "scriptlevel",
+            "notation",
+            "stretchy",
+            "data-md-tex",
+            "data-md-math-error",
             "data-source-line",
             "data-md-slug",
             "data-md-alert",
@@ -958,6 +1016,51 @@ mod tests {
             );
         }
         assert!(sanitized.contains(r#"<th style="text-align: center">C</th>"#));
+        // Formula layout survives the whitelist: table cell alignment, color, polyfill classes.
+        for expected in [
+            r#"<mtd style="text-align: right; justify-items: end; padding-right: 0">"#,
+            r#"<mrow style="color: #FF0000">"#,
+            r#"<menclose notation="updiagonalstrike">"#,
+            r#"class="menclose-updiagonalstrike""#,
+            r#"<span style="font-variant-caps: small-caps">"#,
+        ] {
+            assert!(plain.contains(expected), "missing {expected}\n{plain}");
+            assert!(
+                sanitized.contains(expected),
+                "missing {expected}\n{sanitized}"
+            );
+        }
+    }
+
+    #[test]
+    fn renders_math_and_keeps_dollar_amounts_as_text() {
+        // Source lines: 0 inline, 2 CJK prices, 4 display, 8 math block, 12 code + error, 14 heading.
+        let md = concat!(
+            "Inline $x^2$ and $`\\sqrt{2}`$; escaped \\$5 and \\$10; price $5 and $10.\n\n",
+            "价格$5和$10元。\n\n",
+            "$$\n\\int_0^1 x\\,dx\n$$\n\n",
+            "```math\n\\frac{a}{b}\n```\n\n",
+            "`$x$` stays code and $\\badcmd{x}$ fails.\n\n",
+            "## Euler $e^{i\\pi}$\n",
+        );
+        let html = render_markdown_safe(md);
+        for expected in [
+            r#"Inline <span class="ov-md-math" data-md-tex="x^2"><math><msup>"#,
+            r#"<span class="ov-md-math" data-md-tex="\sqrt{2}"><math><msqrt>"#,
+            "; escaped $5 and $10; price $5 and $10.</p>",
+            r#"<p data-source-line="2">价格$5和$10元。</p>"#,
+            r#"<span class="ov-md-math ov-md-math-display" data-md-tex="\int_0^1 x\,dx"><math display="block">"#,
+            r#"<div class="ov-md-math ov-md-math-display" data-source-line="8" data-md-tex="\frac{a}{b}"><math display="block"><mfrac>"#,
+            "<code>$x$</code> stays code",
+            r#"data-md-tex="\badcmd{x}" data-md-math-error=""><code>\badcmd{x}</code></span> fails."#,
+            r#"data-md-slug="euler">Euler <span class="ov-md-math""#,
+        ] {
+            assert!(html.contains(expected), "missing {expected}\n{html}");
+        }
+        assert!(
+            !html.contains("<pre data-source-line=\"8\""),
+            "math block rendered as code\n{html}"
+        );
     }
 
     #[test]

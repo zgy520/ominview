@@ -1,8 +1,9 @@
-//! Whitelist sanitizing for Markdown documents that contain raw HTML.
+//! Whitelist sanitizing for Markdown documents that contain raw HTML, and for formulas.
 //!
 //! Raw HTML tags often span several Markdown blocks (`<details>` … Markdown … `</details>`), so
 //! the whole rendered document is sanitized once, after rendering, instead of fragment by
-//! fragment. Documents without raw HTML never get here: their output is safe by construction.
+//! fragment. Documents without raw HTML never get here: their output is safe by construction,
+//! except formulas, whose MathML is sanitized one by one (each formula is a complete fragment).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -78,6 +79,97 @@ const TAGS: &[&str] = &[
     "wbr",
 ];
 
+/// MathML Core elements written by the formula converter (`annotation-xml`, which can carry
+/// HTML, is deliberately missing).
+const MATHML_TAGS: &[&str] = &[
+    "math",
+    "semantics",
+    "annotation",
+    "mrow",
+    "mi",
+    "mn",
+    "mo",
+    "ms",
+    "mtext",
+    "mspace",
+    "msub",
+    "msup",
+    "msubsup",
+    "munder",
+    "mover",
+    "munderover",
+    "mmultiscripts",
+    "mprescripts",
+    "none",
+    "mfrac",
+    "msqrt",
+    "mroot",
+    "mstyle",
+    "mpadded",
+    "mphantom",
+    "menclose",
+    "merror",
+    "mtable",
+    "mtr",
+    "mtd",
+];
+
+/// Presentation attributes of MathML Core elements (none of them takes a URL or script).
+const MATHML_ATTRIBUTES: &[&str] = &[
+    "display",
+    "displaystyle",
+    "scriptlevel",
+    "mathvariant",
+    "mathcolor",
+    "mathbackground",
+    "mathsize",
+    "stretchy",
+    "symmetric",
+    "largeop",
+    "movablelimits",
+    "accent",
+    "accentunder",
+    "lspace",
+    "rspace",
+    "minsize",
+    "maxsize",
+    "form",
+    "fence",
+    "separator",
+    "linethickness",
+    "width",
+    "height",
+    "depth",
+    "voffset",
+    "notation",
+    "columnspan",
+    "rowspan",
+    "columnalign",
+    "rowalign",
+    "encoding",
+];
+
+/// Inline style properties the formula converter writes (table alignment, rules, spacing,
+/// colors, sizes).
+const MATH_STYLE_PROPERTIES: &[&str] = &[
+    "color",
+    "font-size",
+    "font-variant-caps",
+    "margin-left",
+    "padding",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "padding-bottom",
+    "width",
+    "text-align",
+    "justify-items",
+    "border-left",
+    "border-right",
+    "border-top",
+    "border-bottom",
+];
+
 /// Attributes the renderer writes on any element (`data-*` hooks used by the reader UI).
 const GENERIC_ATTRIBUTES: &[&str] = &[
     "id",
@@ -85,12 +177,16 @@ const GENERIC_ATTRIBUTES: &[&str] = &[
     "title",
     "lang",
     "dir",
+    // Filtered per element: table alignment, formula layout; dropped everywhere else.
+    "style",
     "data-source-line",
     "data-md-slug",
     "data-md-alert",
     "data-md-alert-title",
     "data-md-fnref",
     "data-md-fn-backref",
+    "data-md-tex",
+    "data-md-math-error",
     "data-testid",
 ];
 
@@ -113,8 +209,8 @@ const TAG_ATTRIBUTES: &[(&str, &[&str])] = &[
     ("h6", &["align"]),
     ("table", &["align"]),
     ("tr", &["align"]),
-    ("td", &["align", "colspan", "rowspan", "width", "style"]),
-    ("th", &["align", "colspan", "rowspan", "width", "style"]),
+    ("td", &["align", "colspan", "rowspan", "width"]),
+    ("th", &["align", "colspan", "rowspan", "width"]),
 ];
 
 /// Classes the renderer itself writes; author classes could reach application styles
@@ -135,6 +231,8 @@ const RENDERER_CLASSES: &[&str] = &[
     "ov-md-fnref",
     "ov-md-fn-backref",
     "ov-md-footnotes",
+    "ov-md-math",
+    "ov-md-math-display",
 ];
 
 /// Sanitizes a rendered document that contains raw HTML, then defers remote image loading.
@@ -143,19 +241,26 @@ pub(super) fn sanitize_document(html: &str) -> String {
     defer_remote_image_sources(&clean)
 }
 
+/// Sanitizes one complete fragment (a formula's MathML).
+pub(super) fn sanitize_fragment(html: &str) -> String {
+    builder().clean(html).to_string()
+}
+
 fn builder() -> &'static Builder<'static> {
     static BUILDER: OnceLock<Builder<'static>> = OnceLock::new();
     BUILDER.get_or_init(|| {
+        let mut tag_attributes = TAG_ATTRIBUTES
+            .iter()
+            .map(|&(tag, attrs)| (tag, attrs.iter().copied().collect::<HashSet<_>>()))
+            .collect::<HashMap<_, _>>();
+        for &tag in MATHML_TAGS {
+            tag_attributes.insert(tag, MATHML_ATTRIBUTES.iter().copied().collect());
+        }
         let mut builder = Builder::empty();
         builder
-            .tags(TAGS.iter().copied().collect())
+            .tags(TAGS.iter().chain(MATHML_TAGS).copied().collect())
             .generic_attributes(GENERIC_ATTRIBUTES.iter().copied().collect())
-            .tag_attributes(
-                TAG_ATTRIBUTES
-                    .iter()
-                    .map(|&(tag, attrs)| (tag, attrs.iter().copied().collect::<HashSet<_>>()))
-                    .collect::<HashMap<_, _>>(),
-            )
+            .tag_attributes(tag_attributes)
             .url_schemes(
                 ["http", "https", "mailto", LOCAL_IMAGE_SCHEME]
                     .into_iter()
@@ -183,6 +288,10 @@ fn filter_attribute<'u>(element: &str, attribute: &str, value: &'u str) -> Optio
             is_length(value).then_some(Cow::Borrowed(value))
         }
         ("td" | "th", "style") => is_text_align(value).then_some(Cow::Borrowed(value)),
+        // `\textsc` in a formula writes a small-caps span.
+        ("span", "style") => filter_style(value, &["font-variant-caps"]),
+        (tag, "style") if MATHML_TAGS.contains(&tag) => filter_style(value, MATH_STYLE_PROPERTIES),
+        (_, "style") => None,
         (_, "href") => Some(if is_safe_url(value) {
             Cow::Borrowed(value)
         } else {
@@ -203,9 +312,39 @@ fn author_scoped_id(value: &str) -> Cow<'_, str> {
 fn renderer_classes(value: &str) -> Option<Cow<'_, str>> {
     let kept: Vec<&str> = value
         .split_ascii_whitespace()
-        .filter(|class| RENDERER_CLASSES.contains(class) || is_language_class(class))
+        .filter(|class| {
+            RENDERER_CLASSES.contains(class) || is_language_class(class) || is_formula_class(class)
+        })
         .collect();
     (!kept.is_empty()).then(|| Cow::Owned(kept.join(" ")))
+}
+
+/// Classes of the formula converter (`menclose-*` polyfills, `math-core-*` text fonts).
+fn is_formula_class(class: &str) -> bool {
+    ["menclose-", "math-core-"].iter().any(|prefix| {
+        class.strip_prefix(prefix).is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    })
+}
+
+/// Keeps the declarations of `allowed` properties whose values are plain lengths, keywords or
+/// hex colors (no functions such as `url()`, no quotes or escapes).
+fn filter_style<'u>(value: &str, allowed: &[&str]) -> Option<Cow<'u, str>> {
+    let kept: Vec<String> = value
+        .split(';')
+        .filter_map(|declaration| {
+            let (property, val) = declaration.split_once(':')?;
+            let property = property.trim().to_ascii_lowercase();
+            let val = val.trim();
+            let plain = !val.is_empty()
+                && val.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'#' | b'.' | b'%' | b' ' | b'-')
+                });
+            (plain && allowed.contains(&property.as_str())).then(|| format!("{property}: {val}"))
+        })
+        .collect();
+    (!kept.is_empty()).then(|| Cow::Owned(kept.join("; ")))
 }
 
 fn is_language_class(class: &str) -> bool {

@@ -393,6 +393,38 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('Markdown reader: wide display formula, long inline formula and a failed long formula', async () => {
+    const wideRow = Array.from({ length: 120 }, (_, i) => `<mi>x</mi><mo>+</mo><mn>${i}</mn>`).join('');
+    const longTex = `\\badcmd{${LONG_KEY}}${LONG_VALUE}`;
+    mockTextDocument(['# Formulas'], { isMarkdown: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
+      [
+        `<h1 id="ov-md-h-0" data-md-slug="formulas">${LONG_KEY}</h1>`,
+        `<div class="ov-md-math ov-md-math-display" data-source-line="2" data-md-tex="${LONG_ID}"><math display="block"><mrow>${wideRow}</mrow></math></div>`,
+        `<p data-source-line="4">${LONG_WORDS} <span class="ov-md-math" data-md-tex="${LONG_ID}"><math><mrow>${wideRow}</mrow></math></span></p>`,
+        `<p data-source-line="6"><span class="ov-md-math" data-md-tex="${longTex}" data-md-math-error=""><code>${longTex}</code></span></p>`,
+      ].join(''),
+    );
+    presetTextView(529, { viewMode: 'markdown', mdTocOpen: true });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={textTab(529, 'formulas.md', 'md')} />
+      </I18nextProvider>,
+    );
+
+    const article = await screen.findByTestId('md-article');
+    await waitFor(() =>
+      expect(article.querySelector('[data-md-math-error]')).toHaveAttribute(
+        'title',
+        'Diese Formel kann nicht dargestellt werden; ihr LaTeX-Quelltext wird angezeigt',
+      ),
+    );
+    expect(article.querySelectorAll('math')).toHaveLength(2);
+    assertNoLayoutViolations();
+  });
+
   it('Markdown reader: long link targets in the status bar and reader entries in the app context menu', async () => {
     const longTarget = `${'%E6%8A%80%E6%9C%AF%E6%96%87%E6%A1%A3/'.repeat(8)}${LONG_FILE.replace(/\.jsonl$/, '.md')}#${LONG_KEY}`;
     mockTextDocument(['# Links'], { isMarkdown: true });

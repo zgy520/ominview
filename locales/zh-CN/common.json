@@ -287,6 +287,8 @@
     "md_ctx_open_link": "打开链接",
     "md_ctx_copy_link": "复制链接地址",
     "md_ctx_open_image": "在新标签中打开图片",
+    "md_ctx_copy_latex": "复制 LaTeX 源码",
+    "md_math_error_title": "公式无法渲染，已显示其 LaTeX 源码",
     "mode_ignore_rules": "规则视图",
     "ignore_loading": "正在解析忽略规则...",
     "ignore_too_large": "忽略规则文件超过 256 KB，请切至源码视图浏览。",

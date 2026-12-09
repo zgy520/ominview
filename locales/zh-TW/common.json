@@ -287,6 +287,8 @@
     "md_ctx_open_link": "開啟連結",
     "md_ctx_copy_link": "複製連結網址",
     "md_ctx_open_image": "在新分頁開啟圖片",
+    "md_ctx_copy_latex": "複製 LaTeX 原始碼",
+    "md_math_error_title": "公式無法呈現，已顯示其 LaTeX 原始碼",
     "mode_ignore_rules": "規則檢視",
     "ignore_loading": "正在解析忽略規則...",
     "ignore_too_large": "忽略規則檔案超過 256 KB，請切至原始碼檢視瀏覽。",

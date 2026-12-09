@@ -148,6 +148,8 @@ function applySearchMarks(
       !parent ||
       parent.closest('.ov-md-code-header') ||
       parent.closest('button') ||
+      // A <mark> inside MathML would break the formula's layout.
+      parent.closest('math') ||
       !cur.nodeValue
     ) {
       continue;
@@ -250,6 +252,7 @@ export function MarkdownViewerPane({
   const plainTextLabel = t('text_viewer.md_code_plain_text');
   const footnotesLabel = t('text_viewer.md_footnotes_title');
   const backrefLabel = t('text_viewer.md_footnote_backref');
+  const mathErrorLabel = t('text_viewer.md_math_error_title');
   const alertTitles: Record<string, string> = Object.fromEntries(
     Object.entries(ALERT_TITLE_KEYS).map(([kind, key]) => [kind, t(key)]),
   );
@@ -533,6 +536,9 @@ export function MarkdownViewerPane({
       backref.setAttribute('aria-label', backrefLabel);
       backref.setAttribute('title', backrefLabel);
     }
+    for (const failed of Array.from(article.querySelectorAll('[data-md-math-error]'))) {
+      failed.setAttribute('title', mathErrorLabel);
+    }
 
     // 6. Links. `#fragment` links (headings by id or GitHub slug, footnotes, back-links) scroll
     //    here and can be stepped back; links to local files open as tabs and folders in the file
@@ -614,6 +620,7 @@ export function MarkdownViewerPane({
     plainTextLabel,
     footnotesLabel,
     backrefLabel,
+    mathErrorLabel,
     alertTitlesSignature,
     rememberPosition,
   ]);
@@ -875,6 +882,8 @@ export function MarkdownViewerPane({
     const followable =
       linkHref !== null && classifyMarkdownLink(linkHref, docUri).kind !== 'unsupported';
     const imageSrc = target?.closest?.('img[data-md-src]')?.getAttribute('data-md-src') ?? null;
+    const formula = target?.closest?.('[data-md-tex]');
+    const formulaTex = formula && article?.contains(formula) ? formula.getAttribute('data-md-tex') : null;
     const writeClipboard = (text: string) => void navigator.clipboard?.writeText(text);
 
     const items: ContextMenuContribution[] = [];
@@ -909,6 +918,14 @@ export function MarkdownViewerPane({
         id: 'md-open-image',
         label: t('text_viewer.md_ctx_open_image'),
         run: () => openLocalImage(imageSrc),
+      });
+    }
+    if (formulaTex) {
+      // The rendered formula copies as loose Unicode symbols; its source is what users want.
+      items.push({
+        id: 'md-copy-latex',
+        label: t('text_viewer.md_ctx_copy_latex'),
+        run: () => writeClipboard(formulaTex),
       });
     }
     contributeContextMenuItems(items);

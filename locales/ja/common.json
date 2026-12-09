@@ -287,6 +287,8 @@
     "md_ctx_open_link": "リンクを開く",
     "md_ctx_copy_link": "リンクのアドレスをコピー",
     "md_ctx_open_image": "画像を新しいタブで開く",
+    "md_ctx_copy_latex": "LaTeX ソースをコピー",
+    "md_math_error_title": "この数式は表示できないため、LaTeX ソースを表示しています",
     "mode_ignore_rules": "ルール表示",
     "ignore_loading": "無視ルールを解析中...",
     "ignore_too_large": "ファイルが 256 KB を超えているため、ソース表示で閲覧してください。",

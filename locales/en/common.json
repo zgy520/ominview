@@ -287,6 +287,8 @@
     "md_ctx_open_link": "Open Link",
     "md_ctx_copy_link": "Copy Link Address",
     "md_ctx_open_image": "Open Image in New Tab",
+    "md_ctx_copy_latex": "Copy LaTeX",
+    "md_math_error_title": "This formula could not be rendered; its LaTeX source is shown",
     "mode_ignore_rules": "Rules View",
     "ignore_loading": "Parsing ignore rules...",
     "ignore_too_large": "Ignore file exceeds 256 KB; switch to Source view to inspect.",

@@ -287,6 +287,8 @@
     "md_ctx_open_link": "Ouvrir le lien",
     "md_ctx_copy_link": "Copier l’adresse du lien",
     "md_ctx_open_image": "Ouvrir l’image dans un nouvel onglet",
+    "md_ctx_copy_latex": "Copier le source LaTeX",
+    "md_math_error_title": "Cette formule ne peut pas être affichée ; son source LaTeX est montré",
     "mode_ignore_rules": "Vue Règles",
     "ignore_loading": "Analyse des règles d'exclusion...",
     "ignore_too_large": "Fichier supérieur à 256 Ko ; passez en vue Source pour l'examiner.",

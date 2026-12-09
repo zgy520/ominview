@@ -287,6 +287,8 @@
     "md_ctx_open_link": "Link öffnen",
     "md_ctx_copy_link": "Linkadresse kopieren",
     "md_ctx_open_image": "Bild in neuem Tab öffnen",
+    "md_ctx_copy_latex": "LaTeX-Quelltext kopieren",
+    "md_math_error_title": "Diese Formel kann nicht dargestellt werden; ihr LaTeX-Quelltext wird angezeigt",
     "mode_ignore_rules": "Regelansicht",
     "ignore_loading": "Ignore-Regeln werden analysiert...",
     "ignore_too_large": "Ignore-Datei überschreitet 256 KB; bitte zur Quellansicht wechseln.",

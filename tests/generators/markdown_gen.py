@@ -227,6 +227,65 @@ Target of the raw-anchor link above.
 """
 
 
+def _math_markdown() -> str:
+    """LaTeX formulas rendered as MathML (slice E)."""
+    wide = " + ".join(f"a_{{{i}}} x^{{{i}}}" for i in range(60))
+    return rf"""# Math QA
+
+Inline: the area of a circle is $\pi r^2$, Euler: $e^{{i\pi}} + 1 = 0$, GitHub style: $`\sqrt{{2}}`$.
+
+Prices must stay text: it costs $5 and $10. 价格$5和$10元。 Escaped: \$100.
+
+Code keeps dollars: `$x$` and
+
+```
+echo $HOME $PATH
+```
+
+## Display
+
+$$
+x = \frac{{-b \pm \sqrt{{b^2 - 4ac}}}}{{2a}}
+$$
+
+```math
+\begin{{aligned}}
+f(x) &= (x+1)^2 \\
+     &= x^2 + 2x + 1
+\end{{aligned}}
+```
+
+$$
+\begin{{pmatrix}} a & b \\ c & d \end{{pmatrix}}
+\begin{{cases}} 1 & x > 0 \\ 0 & \text{{otherwise}} \end{{cases}}
+$$
+
+$$
+\sum_{{i=0}}^{{N}} x_i \quad \int_0^\infty e^{{-x^2}}\,dx = \frac{{\sqrt{{\pi}}}}{{2}} \quad
+\lim_{{n \to \infty}} \left(1 + \frac{{1}}{{n}}\right)^n = e
+$$
+
+Decorations: $\boxed{{E = mc^2}}$, $\cancel{{x}}$, $\color{{red}}{{\alpha}}$, $f'(x)$, $\hat{{x}}\ \vec{{v}}\ \overline{{AB}}$,
+$\mathbb{{R}}^n \to \mathcal{{C}}$, $\textsc{{Small Caps}}$.
+
+## Wide formula (must scroll inside its own area)
+
+$$
+{wide}
+$$
+
+## Errors (shown as red LaTeX source with a tooltip; right-click offers "Copy LaTeX")
+
+Unknown command $\notacommand{{x}}$ and a missing `\right`:
+
+$$
+\left( x + y
+$$
+
+Unbalanced braces are not a formula at all and stay as text: $$\frac{{a}}{{$$
+"""
+
+
 def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     """Writes the reader QA documents, their images, and an image just outside the document folder."""
     del profile, seed  # Fixed content: nothing scales or randomizes.
@@ -266,4 +325,5 @@ def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict
         "markdown",
     )
     record(docs / "raw_html_remote.md", _raw_html_markdown().encode("utf-8"), "markdown")
+    record(docs / "math.md", _math_markdown().encode("utf-8"), "markdown")
     return records

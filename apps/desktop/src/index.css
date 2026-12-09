@@ -963,6 +963,107 @@ body,
 .ov-markdown .ov-md-remote-img[data-state="insecure"] {
   border-color: var(--ov-log-warn);
 }
+/* LaTeX formulas: MathML Core from the Rust renderer, typeset with the system math font
+   (Cambria Math on Windows). The MathML rules below follow math-core's mathmlfixes.css
+   (MIT, copyright 2020 Hiromu Sugiura), rewritten with logical properties. */
+.ov-markdown math {
+  font-family: math, "Cambria Math", "STIX Two Math", "Latin Modern Math", serif;
+}
+.ov-markdown .ov-md-math-display {
+  display: block;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin-block: 0.5em;
+  padding-block: 0.3em;
+  /* Centered while it fits; a line that is too wide falls back to start alignment, so a wide
+     formula stays fully reachable by scrolling. */
+  text-align: center;
+}
+.ov-markdown .ov-md-math-display > math {
+  display: inline math;
+}
+.ov-markdown div.ov-md-math-display {
+  margin-block: 0.85em;
+}
+.ov-markdown .ov-md-math[data-md-math-error] > code {
+  color: var(--ov-log-error);
+  border-color: var(--ov-log-error);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ov-markdown .ov-md-math-display[data-md-math-error] {
+  text-align: start;
+}
+.ov-markdown merror.math-core-unknown-cmd {
+  border: unset;
+  background-color: unset;
+  color: var(--ov-log-error);
+}
+.ov-markdown mtd {
+  padding: 0.5ex 0.4em;
+}
+.ov-markdown mtr > mtd:first-child {
+  padding-inline-start: 0;
+}
+.ov-markdown mtr > mtd:last-child {
+  padding-inline-end: 0;
+}
+/* Chromium: polyfill for <menclose> (\boxed, \cancel …), which it does not implement. */
+@supports (not (-webkit-backdrop-filter: blur(1px))) and (not (-moz-appearance: none)) {
+  .ov-markdown menclose {
+    position: relative;
+    padding: 0.5ex 0;
+  }
+  .ov-markdown menclose[notation~="box" i] {
+    border: 0.04em solid;
+    padding: 0.3rem;
+  }
+  .ov-markdown menclose[notation~="actuarial" i] {
+    padding-block: 0.03889rem 0;
+    padding-inline: 0.03889rem;
+    border-block-start: 0.08em solid;
+    border-inline-end: 0.08em solid;
+    margin-inline-end: 0.03889rem;
+  }
+  .ov-markdown menclose[notation~="phasorangle" i] {
+    border-block-end: 0.067em solid;
+    padding-block: 0.2em 0.1em;
+    padding-inline: 0.6em 0.2em;
+  }
+  .ov-markdown mrow.menclose-phasorangle {
+    display: inline-block;
+    position: absolute;
+    inset-inline-start: 0.5px;
+    inset-block-end: -0.04em;
+    block-size: 100%;
+    aspect-ratio: 0.5;
+    background-color: currentcolor;
+    clip-path: polygon(0.05em 100%, 0 calc(100% - 0.05em), calc(100% - 0.05em) 0, 100% 0.05em);
+  }
+  .ov-markdown mrow.menclose-updiagonalstrike,
+  .ov-markdown mrow.menclose-downdiagonalstrike {
+    display: inline-block;
+    position: absolute;
+    inset-inline-start: 0.5px;
+    inset-block-end: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    background-color: currentcolor;
+  }
+  .ov-markdown mrow.menclose-updiagonalstrike {
+    clip-path: polygon(0.05em 100%, 0 calc(100% - 0.05em), calc(100% - 0.05em) 0, 100% 0.05em);
+  }
+  .ov-markdown mrow.menclose-downdiagonalstrike {
+    clip-path: polygon(0 0.05em, 0.05em 0, 100% calc(100% - 0.05em), calc(100% - 0.05em) 100%);
+  }
+}
+/* Chromium and Safari: the accent gap Firefox produces. */
+@supports (not (-moz-appearance: none)) {
+  .ov-markdown mover[accent="true" i] > mo:nth-child(2) {
+    margin-block-end: 0.15ex;
+  }
+}
 
 @media print {
   .ov-titlebar,
