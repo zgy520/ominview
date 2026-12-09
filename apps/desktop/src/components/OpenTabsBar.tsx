@@ -50,6 +50,7 @@ export function OpenTabsBar({
   const stripRef = useRef<HTMLElement | null>(null);
   const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const revealPendingRef = useRef<boolean>(false);
   const [filterText, setFilterText] = useState('');
   const [overflow, setOverflow] = useState<OverflowMetrics>({
     canLeft: false,
@@ -107,16 +108,50 @@ export function OpenTabsBar({
     return () => el.removeEventListener('wheel', onWheel);
   }, [recomputeOverflow]);
 
+  const alignActiveTabInStrip = useCallback(() => {
+    const el = stripRef.current;
+    if (!el || activeDocId === null) return;
+    const target = tabElsRef.current.get(activeDocId);
+    if (!target) return;
+    const elRect = el.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    if (el.clientWidth > 0 && targetRect.width > 0 && elRect.width > 0) {
+      if (targetRect.right > elRect.right + 0.5) {
+        el.scrollLeft += Math.ceil(targetRect.right - elRect.right);
+      } else if (targetRect.left < elRect.left - 0.5) {
+        el.scrollLeft -= Math.ceil(elRect.left - targetRect.left);
+      }
+    }
+    recomputeOverflow();
+  }, [activeDocId, recomputeOverflow]);
+
   // Auto-reveal active tab whenever activeDocId or tabs change
   useEffect(() => {
     if (activeDocId === null) return;
+    revealPendingRef.current = true;
     const target = tabElsRef.current.get(activeDocId);
     if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      target.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
     }
-    const timer = window.setTimeout(recomputeOverflow, 180);
-    return () => window.clearTimeout(timer);
-  }, [activeDocId, tabs.length, recomputeOverflow]);
+    alignActiveTabInStrip();
+    const rafId = window.requestAnimationFrame(() => {
+      alignActiveTabInStrip();
+    });
+    const timer = window.setTimeout(() => {
+      alignActiveTabInStrip();
+      revealPendingRef.current = false;
+    }, 180);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timer);
+    };
+  }, [activeDocId, tabs.length, alignActiveTabInStrip]);
+
+  // Re-align active tab if mounting/unmounting `<` / `>` scroll buttons changed strip width
+  useEffect(() => {
+    if (!revealPendingRef.current) return;
+    alignActiveTabInStrip();
+  }, [overflow.canLeft, overflow.canRight, alignActiveTabInStrip]);
 
   // Reset & focus search input when All-Tabs popover opens
   useEffect(() => {
@@ -184,7 +219,7 @@ export function OpenTabsBar({
         {overflow.canLeft && (
           <div
             aria-hidden="true"
-            className="ov-tab-fade-start pointer-events-none absolute inset-y-[1px] start-0 z-10 w-6"
+            className="ov-tab-fade-start pointer-events-none absolute inset-y-[1px] start-0 z-10 w-3"
           />
         )}
 
@@ -264,7 +299,7 @@ export function OpenTabsBar({
         {overflow.canRight && (
           <div
             aria-hidden="true"
-            className="ov-tab-fade-end pointer-events-none absolute inset-y-[1px] end-0 z-10 w-6"
+            className="ov-tab-fade-end pointer-events-none absolute inset-y-[1px] end-0 z-10 w-3"
           />
         )}
 

@@ -165,4 +165,83 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     fireEvent.click(screen.getByTestId('tab-list-close-2'));
     expect(onCloseTab).toHaveBeenCalledWith(2);
   });
+
+  it('re-aligns active tab scrollLeft when right-edge clipping occurs after overflow buttons resize strip', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const tabs = Array.from({ length: 12 }, (_, idx) =>
+      makeTab(idx + 1, idx === 11 ? 'media_av_sample.epub' : `doc-${idx + 1}.epub`),
+    );
+
+    const { rerender } = render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={tabs.slice(0, 11)}
+          activeDocId={11}
+          tabMenuOpen={false}
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onCloseOtherTabs={vi.fn()}
+          onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()}
+          onCloseTabMenu={vi.fn()}
+          onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    const strip = screen.getByTestId('tab-bar');
+    Object.defineProperty(strip, 'clientWidth', { value: 900, configurable: true });
+    Object.defineProperty(strip, 'scrollWidth', { value: 1600, configurable: true });
+    strip.scrollLeft = 670; // 30px short of max scroll (700)
+
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={tabs}
+          activeDocId={12}
+          tabMenuOpen={false}
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onCloseOtherTabs={vi.fn()}
+          onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()}
+          onCloseTabMenu={vi.fn()}
+          onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    const activeTabEl = screen.getByTestId('open-tab-12');
+    vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      right: 900,
+      top: 0,
+      bottom: 36,
+      width: 900,
+      height: 36,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(activeTabEl, 'getBoundingClientRect').mockImplementation(() => {
+      const shift = 700 - strip.scrollLeft;
+      return {
+        left: 720 + shift,
+        right: 900 + shift,
+        top: 0,
+        bottom: 36,
+        width: 180,
+        height: 36,
+        x: 720 + shift,
+        y: 0,
+        toJSON: () => ({}),
+      };
+    });
+
+    fireEvent.scroll(strip);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(strip.scrollLeft).toBe(700);
+  });
 });
