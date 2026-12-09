@@ -2,7 +2,7 @@ use crate::archive::{decode_text_bytes, resolve_relative_archive_path, EpubArchi
 pub use crate::cfi::{
     format_epub_cfi, format_epub_cfi_offset, parse_epub_cfi, parse_epub_cfi_full,
 };
-use crate::css::{sanitize_and_scope_css, sanitize_inline_style};
+use crate::css::{sanitize_and_scope_css_with_imports, sanitize_inline_style};
 use ammonia::{Builder, UrlRelative};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -13,6 +13,7 @@ const RES_PREFIX: &str = "omniview-epub://res/";
 pub struct ProcessedChapter {
     pub html: String,
     pub css: String,
+    pub viewport: Option<[u32; 2]>,
 }
 
 fn has_scheme_or_protocol_rel(url: &str) -> bool {
@@ -30,15 +31,69 @@ fn has_scheme_or_protocol_rel(url: &str) -> bool {
 }
 
 /// Processes a full chapter XHTML document: extracts & sanitizes linked `<link rel="stylesheet">`
-/// and `<style>` CSS into scoped `.ov-epub-publisher` rules, and sanitizes body HTML/SVG.
+/// and `<style>` CSS into scoped `.ov-epub-publisher` rules, extracts fixed-layout viewport
+/// dimensions if declared, and sanitizes body HTML/SVG/MathML.
 pub fn process_chapter_xhtml(
     raw_xhtml: &str,
     chapter_path: &str,
     archive: &EpubArchive,
 ) -> ProcessedChapter {
     let css = extract_and_sanitize_chapter_css(raw_xhtml, chapter_path, archive);
+    let viewport = extract_viewport_dimensions(raw_xhtml);
     let html = sanitize_chapter_html(raw_xhtml, chapter_path);
-    ProcessedChapter { html, css }
+    ProcessedChapter {
+        html,
+        css,
+        viewport,
+    }
+}
+
+/// Extracts fixed-layout `<meta name="viewport" content="width=..., height=...">` dimensions.
+pub fn extract_viewport_dimensions(raw_xhtml: &str) -> Option<[u32; 2]> {
+    let lower = raw_xhtml.to_ascii_lowercase();
+    let head_slice = if let Some(h_start) = lower.find("<head") {
+        let end = lower[h_start..]
+            .find("</head>")
+            .map(|e| h_start + e)
+            .unwrap_or(raw_xhtml.len().min(h_start + 8192));
+        &raw_xhtml[h_start..end]
+    } else {
+        let end = lower.find("<body").unwrap_or(raw_xhtml.len().min(8192));
+        &raw_xhtml[..end]
+    };
+
+    for tag in scan_tags(head_slice, "meta") {
+        let name = extract_attr(tag, "name").unwrap_or_default();
+        if !name.eq_ignore_ascii_case("viewport") {
+            continue;
+        }
+        let Some(content) = extract_attr(tag, "content") else {
+            continue;
+        };
+        let mut width: Option<u32> = None;
+        let mut height: Option<u32> = None;
+        for part in content.split([',', ';']) {
+            let Some((k_raw, v_raw)) = part.split_once('=') else {
+                continue;
+            };
+            let k = k_raw.trim().to_ascii_lowercase();
+            let v_str = v_raw.trim().trim_end_matches("px").trim();
+            if let Ok(num) = v_str.parse::<f32>() {
+                if num.is_finite() && (50.0..=10_000.0).contains(&num) {
+                    let rounded = num.round() as u32;
+                    if k == "width" {
+                        width = Some(rounded);
+                    } else if k == "height" {
+                        height = Some(rounded);
+                    }
+                }
+            }
+        }
+        if let (Some(w), Some(h)) = (width, height) {
+            return Some([w, h]);
+        }
+    }
+    None
 }
 
 fn extract_and_sanitize_chapter_css(
@@ -59,6 +114,13 @@ fn extract_and_sanitize_chapter_css(
     } else {
         let end = lower.find("<body").unwrap_or(raw_xhtml.len().min(8192));
         &raw_xhtml[..end]
+    };
+
+    let resolver = |path: &str| -> Option<String> {
+        archive
+            .read_entry_arc(path)
+            .ok()
+            .map(|bytes| decode_text_bytes(&bytes))
     };
 
     let mut seen_css = HashSet::new();
@@ -86,7 +148,7 @@ fn extract_and_sanitize_chapter_css(
         }
         if let Ok(css_bytes) = archive.read_entry_arc(&resolved) {
             let css_text = decode_text_bytes(&css_bytes);
-            let scoped = sanitize_and_scope_css(&css_text, &resolved);
+            let scoped = sanitize_and_scope_css_with_imports(&css_text, &resolved, Some(&resolver));
             if !scoped.trim().is_empty() {
                 combined.push_str(&scoped);
             }
@@ -105,7 +167,7 @@ fn extract_and_sanitize_chapter_css(
             break;
         };
         let style_raw = &raw_xhtml[content_start..content_start + close_rel];
-        let scoped = sanitize_and_scope_css(style_raw, chapter_path);
+        let scoped = sanitize_and_scope_css_with_imports(style_raw, chapter_path, Some(&resolver));
         if !scoped.trim().is_empty() {
             combined.push_str(&scoped);
         }
@@ -174,8 +236,78 @@ fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
     None
 }
 
+/// MathML Core elements allowed inside EPUB chapters (`annotation-xml` is excluded
+/// because it can embed arbitrary HTML).
+const MATHML_TAGS: &[&str] = &[
+    "math",
+    "semantics",
+    "annotation",
+    "mrow",
+    "mi",
+    "mn",
+    "mo",
+    "ms",
+    "mtext",
+    "mspace",
+    "msub",
+    "msup",
+    "msubsup",
+    "munder",
+    "mover",
+    "munderover",
+    "mmultiscripts",
+    "mprescripts",
+    "none",
+    "mfrac",
+    "msqrt",
+    "mroot",
+    "mstyle",
+    "mpadded",
+    "mphantom",
+    "menclose",
+    "merror",
+    "mtable",
+    "mtr",
+    "mtd",
+];
+
+const MATHML_ATTRIBUTES: &[&str] = &[
+    "xmlns",
+    "display",
+    "displaystyle",
+    "scriptlevel",
+    "mathvariant",
+    "mathcolor",
+    "mathbackground",
+    "mathsize",
+    "stretchy",
+    "symmetric",
+    "largeop",
+    "movablelimits",
+    "accent",
+    "accentunder",
+    "lspace",
+    "rspace",
+    "minsize",
+    "maxsize",
+    "form",
+    "fence",
+    "separator",
+    "linethickness",
+    "width",
+    "height",
+    "depth",
+    "voffset",
+    "notation",
+    "columnspan",
+    "rowspan",
+    "columnalign",
+    "rowalign",
+    "encoding",
+];
+
 /// Sanitizes chapter XHTML strictly via `ammonia`, blocks all scripts/event handlers and
-/// external tracking images, preserves safe semantics/CSS classes/inline styles/SVG diagrams,
+/// external tracking images, preserves safe semantics/CSS classes/inline styles/SVG/MathML,
 /// rewrites internal links/assets, and annotates blocks for CFI.
 pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
     let body = extract_body_inner(raw_xhtml);
@@ -198,7 +330,7 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         "main",
         "mark",
         "time",
-        // Safe inline SVG subset for diagrams & cover wrappers
+        // Safe inline SVG subset for diagrams, callouts & cover wrappers
         "svg",
         "g",
         "path",
@@ -215,7 +347,24 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         "image",
         "symbol",
         "desc",
+        "title",
+        "lineargradient",
+        "linearGradient",
+        "radialgradient",
+        "radialGradient",
+        "stop",
+        "clippath",
+        "clipPath",
+        "marker",
+        "pattern",
+        "mask",
+        // HTML5 archive-internal audio/video playback (no autoplay, no external URLs)
+        "audio",
+        "video",
+        "source",
+        "track",
     ]);
+    builder.add_tags(MATHML_TAGS.iter().copied());
 
     builder.add_generic_attributes([
         "id",
@@ -229,9 +378,21 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         "data-ov-block",
     ]);
 
+    for &tag in MATHML_TAGS {
+        builder.add_tag_attributes(tag, MATHML_ATTRIBUTES.iter().copied());
+    }
+
     builder.add_tag_attributes(
         "svg",
-        ["viewbox", "width", "height", "preserveaspectratio", "xmlns"],
+        [
+            "viewbox",
+            "viewBox",
+            "width",
+            "height",
+            "preserveaspectratio",
+            "preserveAspectRatio",
+            "xmlns",
+        ],
     );
     builder.add_tag_attributes(
         "image",
@@ -243,6 +404,8 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "width",
             "height",
             "preserveaspectratio",
+            "preserveAspectRatio",
+            "opacity",
         ],
     );
     builder.add_tag_attributes("use", ["href", "xlink:href", "x", "y", "width", "height"]);
@@ -251,10 +414,21 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         [
             "d",
             "fill",
+            "fill-opacity",
+            "fill-rule",
             "stroke",
             "stroke-width",
+            "stroke-dasharray",
+            "stroke-dashoffset",
+            "stroke-opacity",
             "stroke-linecap",
             "stroke-linejoin",
+            "opacity",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
+            "clip-path",
+            "mask",
             "transform",
         ],
     );
@@ -268,14 +442,46 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "width",
             "height",
             "fill",
+            "fill-opacity",
             "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "stroke-opacity",
+            "opacity",
+            "clip-path",
             "transform",
         ],
     );
-    builder.add_tag_attributes("circle", ["cx", "cy", "r", "fill", "stroke", "transform"]);
+    builder.add_tag_attributes(
+        "circle",
+        [
+            "cx",
+            "cy",
+            "r",
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "transform",
+        ],
+    );
     builder.add_tag_attributes(
         "ellipse",
-        ["cx", "cy", "rx", "ry", "fill", "stroke", "transform"],
+        [
+            "cx",
+            "cy",
+            "rx",
+            "ry",
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "transform",
+        ],
     );
     builder.add_tag_attributes(
         "line",
@@ -286,18 +492,59 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "y2",
             "stroke",
             "stroke-width",
+            "stroke-dasharray",
+            "stroke-dashoffset",
+            "stroke-linecap",
+            "stroke-opacity",
+            "opacity",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
             "transform",
         ],
     );
     builder.add_tag_attributes(
         "polyline",
-        ["points", "fill", "stroke", "stroke-width", "transform"],
+        [
+            "points",
+            "fill",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
+            "transform",
+        ],
     );
     builder.add_tag_attributes(
         "polygon",
-        ["points", "fill", "stroke", "stroke-width", "transform"],
+        [
+            "points",
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "transform",
+        ],
     );
-    builder.add_tag_attributes("g", ["fill", "stroke", "stroke-width", "transform"]);
+    builder.add_tag_attributes(
+        "g",
+        [
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "clip-path",
+            "mask",
+            "transform",
+        ],
+    );
     builder.add_tag_attributes(
         "text",
         [
@@ -306,13 +553,131 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "dx",
             "dy",
             "text-anchor",
+            "dominant-baseline",
+            "alignment-baseline",
             "fill",
+            "opacity",
             "font-size",
+            "font-family",
+            "font-weight",
+            "font-style",
+            "text-decoration",
             "transform",
         ],
     );
-    builder.add_tag_attributes("tspan", ["x", "y", "dx", "dy", "fill"]);
-    builder.add_tag_attributes("symbol", ["viewbox", "preserveaspectratio"]);
+    builder.add_tag_attributes(
+        "tspan",
+        [
+            "x",
+            "y",
+            "dx",
+            "dy",
+            "fill",
+            "font-size",
+            "font-weight",
+            "font-style",
+        ],
+    );
+    builder.add_tag_attributes(
+        "symbol",
+        [
+            "viewbox",
+            "viewBox",
+            "preserveaspectratio",
+            "preserveAspectRatio",
+        ],
+    );
+    builder.add_tag_attributes(
+        "linearGradient",
+        [
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "gradientunits",
+            "gradientUnits",
+            "gradienttransform",
+            "gradientTransform",
+            "spreadmethod",
+            "spreadMethod",
+        ],
+    );
+    builder.add_tag_attributes(
+        "radialGradient",
+        [
+            "cx",
+            "cy",
+            "r",
+            "fx",
+            "fy",
+            "gradientunits",
+            "gradientUnits",
+            "gradienttransform",
+            "gradientTransform",
+            "spreadmethod",
+            "spreadMethod",
+        ],
+    );
+    builder.add_tag_attributes("stop", ["offset", "stop-color", "stop-opacity"]);
+    builder.add_tag_attributes("clipPath", ["clippathunits", "clipPathUnits", "transform"]);
+    builder.add_tag_attributes(
+        "mask",
+        ["maskunits", "maskUnits", "x", "y", "width", "height"],
+    );
+    builder.add_tag_attributes(
+        "pattern",
+        [
+            "x",
+            "y",
+            "width",
+            "height",
+            "patternunits",
+            "patternUnits",
+            "patterntransform",
+            "patternTransform",
+            "viewbox",
+            "viewBox",
+        ],
+    );
+    builder.add_tag_attributes(
+        "marker",
+        [
+            "viewbox",
+            "viewBox",
+            "refx",
+            "refX",
+            "refy",
+            "refY",
+            "markerwidth",
+            "markerWidth",
+            "markerheight",
+            "markerHeight",
+            "markerunits",
+            "markerUnits",
+            "orient",
+            "preserveaspectratio",
+            "preserveAspectRatio",
+        ],
+    );
+
+    builder.add_tag_attributes("img", ["decoding"]);
+    builder.add_tag_attributes("audio", ["controls", "preload", "loop", "muted", "src"]);
+    builder.add_tag_attributes(
+        "video",
+        [
+            "controls",
+            "preload",
+            "loop",
+            "muted",
+            "poster",
+            "width",
+            "height",
+            "src",
+            "playsinline",
+        ],
+    );
+    builder.add_tag_attributes("source", ["src", "type"]);
+    builder.add_tag_attributes("track", ["src", "kind", "srclang", "label", "default"]);
 
     let mut schemes = HashSet::new();
     for s in ["omniview-epub", "http", "https", "mailto"] {
@@ -327,8 +692,25 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         if attribute == "style" {
             return sanitize_inline_style(value, &base_path).map(Cow::Owned);
         }
+        if matches!(
+            attribute,
+            "fill" | "stroke" | "clip-path" | "mask" | "marker-start" | "marker-mid" | "marker-end"
+        ) {
+            let trimmed = value.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.contains("url(") && !is_local_fragment_url_only(&lower) {
+                return None;
+            }
+            return Some(Cow::Borrowed(value));
+        }
         if (element == "img" && attribute == "src")
             || (element == "image" && (attribute == "href" || attribute == "xlink:href"))
+            || ((element == "audio"
+                || element == "video"
+                || element == "source"
+                || element == "track")
+                && attribute == "src")
+            || (element == "video" && attribute == "poster")
         {
             let trimmed = value.trim();
             if trimmed.is_empty() || has_scheme_or_protocol_rel(trimmed) {
@@ -375,7 +757,62 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
     });
 
     let sanitized = builder.clean(body).to_string();
-    annotate_blocks_for_cfi(&sanitized)
+    let with_async_img = inject_img_async_decoding(&sanitized);
+    annotate_blocks_for_cfi(&with_async_img)
+}
+
+fn inject_img_async_decoding(html: &str) -> String {
+    if !html.contains("<img") {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+    while let Some(rel) = html[cursor..].find("<img") {
+        let start = cursor + rel;
+        let after = start + 4;
+        let next_b = html.as_bytes().get(after).copied();
+        if !matches!(next_b, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
+            out.push_str(&html[cursor..after]);
+            cursor = after;
+            continue;
+        }
+        let Some(gt_rel) = html[after..].find('>') else {
+            break;
+        };
+        let tag_end = after + gt_rel + 1;
+        let tag_slice = &html[start..tag_end];
+        out.push_str(&html[cursor..start]);
+        if tag_slice.to_ascii_lowercase().contains("decoding=") {
+            out.push_str(tag_slice);
+        } else {
+            out.push_str("<img decoding=\"async\"");
+            out.push_str(&html[after..tag_end]);
+        }
+        cursor = tag_end;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+fn is_local_fragment_url_only(lower_val: &str) -> bool {
+    let mut cursor = 0usize;
+    let mut found = false;
+    while let Some(rel) = lower_val[cursor..].find("url(") {
+        let after = cursor + rel + 4;
+        let Some(close_rel) = lower_val[after..].find(')') else {
+            return false;
+        };
+        let inner = lower_val[after..after + close_rel]
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        if !inner.starts_with('#') || inner.len() <= 1 {
+            return false;
+        }
+        found = true;
+        cursor = after + close_rel + 1;
+    }
+    found
 }
 
 fn extract_body_inner(raw: &str) -> &str {
@@ -489,5 +926,81 @@ mod tests {
         let cfi = format_epub_cfi(2, 14);
         assert_eq!(cfi, "epubcfi(/6/6!/4/14)");
         assert_eq!(parse_epub_cfi(&cfi), Some((2, 14)));
+    }
+
+    #[test]
+    fn preserves_mathml_and_extended_svg_while_stripping_annotation_xml() {
+        let html = r##"<body>
+            <p>Formula:
+                <math display="block" xmlns="http://www.w3.org/1998/Math/MathML">
+                    <semantics>
+                        <mrow><mi>E</mi><mo>=</mo><mfrac><mrow><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow><mn>1</mn></mfrac></mrow>
+                        <annotation-xml encoding="application/xhtml+xml"><script>alert(1)</script></annotation-xml>
+                    </semantics>
+                </math>
+            </p>
+            <svg viewBox="0 0 120 80">
+                <title>Architecture Flow</title>
+                <defs>
+                    <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="0%">
+                        <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.8" />
+                        <stop offset="100%" stop-color="#1d4ed8" />
+                    </linearGradient>
+                    <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                        <path d="M 0 0 L 10 5 L 0 10 z" fill="#1d4ed8" />
+                    </marker>
+                </defs>
+                <rect x="10" y="10" width="40" height="20" fill="url(#g1)" />
+                <line x1="50" y1="20" x2="100" y2="20" stroke="#1d4ed8" stroke-dasharray="4 2" marker-end="url(#arrow)" />
+                <path d="M 0 0 L 10 10" marker-end="url(https://evil.example/a.svg)" />
+            </svg>
+        </body>"##;
+
+        let clean = sanitize_chapter_html(html, "OEBPS/ch1.xhtml");
+        let lower = clean.to_ascii_lowercase();
+        assert!(lower.contains("<math"));
+        assert!(lower.contains("<mfrac>"));
+        assert!(lower.contains("<msup>"));
+        assert!(!lower.contains("annotation-xml"));
+        assert!(!lower.contains("<script"));
+        assert!(lower.contains("<title>architecture flow</title>"));
+        assert!(lower.contains("<lineargradient"));
+        assert!(lower.contains("<marker"));
+        assert!(lower.contains("stroke-dasharray=\"4 2\""));
+        assert!(lower.contains("marker-end=\"url(#arrow)\""));
+        assert!(!lower.contains("evil.example"));
+    }
+
+    #[test]
+    fn extracts_fixed_layout_viewport_dimensions() {
+        let html = r#"<html><head><meta name="viewport" content="width=1200, height=1600" /></head><body></body></html>"#;
+        assert_eq!(extract_viewport_dimensions(html), Some([1200, 1600]));
+
+        let invalid = r#"<html><head><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head><body></body></html>"#;
+        assert_eq!(extract_viewport_dimensions(invalid), None);
+    }
+
+    #[test]
+    fn sanitizes_audio_video_blocks_autoplay_external_media_and_adds_async_decoding() {
+        let html = r#"<body>
+            <img src="../images/diag.png" alt="Diagram" />
+            <audio controls autoplay src="../media/clip.mp3"></audio>
+            <video controls autoplay poster="../images/poster.jpg">
+                <source src="../media/demo.mp4" type="video/mp4" />
+                <source src="https://evil.example/tracker.mp4" type="video/mp4" />
+                <track src="../media/sub.vtt" kind="subtitles" srclang="en" label="English" />
+            </video>
+        </body>"#;
+
+        let clean = sanitize_chapter_html(html, "OEBPS/text/ch1.xhtml");
+        let lower = clean.to_ascii_lowercase();
+        assert!(lower.contains("<img decoding=\"async\""));
+        assert!(lower.contains("omniview-epub://res/oebps/images/diag.png"));
+        assert!(lower.contains("<audio"));
+        assert!(lower.contains("omniview-epub://res/oebps/media/clip.mp3"));
+        assert!(lower.contains("omniview-epub://res/oebps/media/demo.mp4"));
+        assert!(lower.contains("omniview-epub://res/oebps/media/sub.vtt"));
+        assert!(!lower.contains("autoplay"));
+        assert!(!lower.contains("evil.example"));
     }
 }

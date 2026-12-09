@@ -32,28 +32,112 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     });
 }
 
+fn parse_byte_range(header_val: &str, total_len: usize) -> Option<(usize, usize)> {
+    if total_len == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    // Handle single byte range; multi-range falls back to first range safely
+    let first = spec.split(',').next()?.trim();
+    let (start_str, end_str) = first.split_once('-')?;
+    let start_s = start_str.trim();
+    let end_s = end_str.trim();
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: usize = start_s.parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        end_s.parse::<usize>().ok()?.min(total_len - 1)
+    };
+    if end < start {
+        None
+    } else {
+        Some((start, end))
+    }
+}
+
 pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
     let path = request.uri().path().to_string();
+    let range_header = request
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
         let resp = match engine.read_epub_asset_path(&path) {
-            Some(Ok(asset)) => Response::builder()
-                .status(200)
-                .header("Content-Type", asset.mime)
-                .header("Access-Control-Allow-Origin", "*")
-                .header(
-                    "Content-Security-Policy",
-                    "default-src 'none'; script-src 'none';",
-                )
-                .header("Cache-Control", "private, max-age=300")
-                .body(asset.bytes.to_vec())
-                .unwrap_or_else(|_| Response::new(Vec::new())),
+            Some(Ok(asset)) => {
+                let total = asset.bytes.len();
+                if let Some(ref rh) = range_header {
+                    if let Some((start, end)) = parse_byte_range(rh, total) {
+                        let slice = asset.bytes[start..=end].to_vec();
+                        Response::builder()
+                            .status(206)
+                            .header("Content-Type", asset.mime)
+                            .header("Accept-Ranges", "bytes")
+                            .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                            .header("Content-Length", slice.len().to_string())
+                            .header("Access-Control-Allow-Origin", "*")
+                            .header(
+                                "Content-Security-Policy",
+                                "default-src 'none'; script-src 'none';",
+                            )
+                            .header("Cache-Control", "private, max-age=300")
+                            .body(slice)
+                            .unwrap_or_else(|_| Response::new(Vec::new()))
+                    } else {
+                        Response::builder()
+                            .status(416)
+                            .header("Content-Range", format!("bytes */{total}"))
+                            .body(Vec::new())
+                            .unwrap_or_else(|_| Response::new(Vec::new()))
+                    }
+                } else {
+                    Response::builder()
+                        .status(200)
+                        .header("Content-Type", asset.mime)
+                        .header("Accept-Ranges", "bytes")
+                        .header("Content-Length", total.to_string())
+                        .header("Access-Control-Allow-Origin", "*")
+                        .header(
+                            "Content-Security-Policy",
+                            "default-src 'none'; script-src 'none';",
+                        )
+                        .header("Cache-Control", "private, max-age=300")
+                        .body(asset.bytes.to_vec())
+                        .unwrap_or_else(|_| Response::new(Vec::new()))
+                }
+            }
             Some(Err(_)) | None => empty_404(),
         };
         responder.respond(resp);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_byte_range;
+
+    #[test]
+    fn parses_http_byte_ranges_for_media_seeking() {
+        assert_eq!(parse_byte_range("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(parse_byte_range("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(parse_byte_range("bytes=-200", 1000), Some((800, 999)));
+        assert_eq!(parse_byte_range("bytes=1000-1200", 1000), None);
+        assert_eq!(parse_byte_range("bytes=500-200", 1000), None);
+    }
 }

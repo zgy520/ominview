@@ -48,6 +48,16 @@ pub struct EpubPackage {
     pub spine: Vec<EpubSpineItem>,
     pub toc: Vec<EpubTocItem>,
     pub landmarks: Vec<EpubTocItem>,
+    #[serde(default)]
+    pub page_list: Vec<EpubTocItem>,
+    #[serde(default)]
+    pub epub_version: String,
+    #[serde(default)]
+    pub pub_date: String,
+    #[serde(default)]
+    pub rights: String,
+    #[serde(default)]
+    pub subjects: Vec<String>,
     #[serde(skip)]
     pub font_obfuscation: HashMap<String, FontObfuscation>,
 }
@@ -87,12 +97,21 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         .root_element()
         .attribute("unique-identifier")
         .unwrap_or("");
+    let epub_version = opf_doc
+        .root_element()
+        .attribute("version")
+        .unwrap_or("")
+        .trim()
+        .to_string();
 
     let mut title = String::new();
     let mut creators: Vec<String> = Vec::new();
     let mut language = String::new();
     let mut publisher = String::new();
     let mut description = String::new();
+    let mut pub_date = String::new();
+    let mut rights = String::new();
+    let mut subjects: Vec<String> = Vec::new();
     let mut unique_identifier = String::new();
     let mut first_identifier = String::new();
     let mut meta_cover_id: Option<String> = None;
@@ -126,6 +145,27 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
             } else if local == "description" && description.is_empty() {
                 if let Some(txt) = child.text() {
                     description = txt.trim().to_string();
+                }
+            } else if local == "date" && pub_date.is_empty() {
+                if let Some(txt) = child.text() {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        pub_date = trimmed.to_string();
+                    }
+                }
+            } else if local == "rights" && rights.is_empty() {
+                if let Some(txt) = child.text() {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        rights = trimmed.to_string();
+                    }
+                }
+            } else if local == "subject" {
+                if let Some(txt) = child.text() {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() && !subjects.iter().any(|s| s == trimmed) {
+                        subjects.push(trimmed.to_string());
+                    }
                 }
             } else if local == "identifier" {
                 if let Some(txt) = child.text() {
@@ -258,15 +298,17 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
 
     let mut toc = Vec::new();
     let mut landmarks = Vec::new();
+    let mut page_list = Vec::new();
     if let Some(ref nav_path) = nav_href {
         if let Ok(bytes) = archive.read_entry(nav_path) {
             let xml = decode_text_bytes(&bytes);
             toc = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "toc");
             landmarks = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "landmarks");
+            page_list = parse_epub3_nav_by_type(&xml, nav_path, &path_to_spine, "page-list");
         }
     }
 
-    if toc.is_empty() {
+    if toc.is_empty() || page_list.is_empty() {
         let ncx_id = spine_node
             .attribute("toc")
             .map(|s| s.to_string())
@@ -275,7 +317,12 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
             if let Some(entry) = manifest.get(&id) {
                 if let Ok(bytes) = archive.read_entry(&entry.href) {
                     let xml = decode_text_bytes(&bytes);
-                    toc = parse_epub2_ncx(&xml, &entry.href, &path_to_spine);
+                    if toc.is_empty() {
+                        toc = parse_epub2_ncx(&xml, &entry.href, &path_to_spine);
+                    }
+                    if page_list.is_empty() {
+                        page_list = parse_epub2_ncx_pagelist(&xml, &entry.href, &path_to_spine);
+                    }
                 }
             }
         }
@@ -315,6 +362,11 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         spine,
         toc,
         landmarks,
+        page_list,
+        epub_version,
+        pub_date,
+        rights,
+        subjects,
         font_obfuscation,
     })
 }
@@ -489,13 +541,82 @@ fn walk_ncx_children(
             .find(|n| n.is_element() && n.tag_name().name() == "content")
             .and_then(|n| n.attribute("src"));
 
+        let mut pushed_self = false;
+        if let Some(raw_src) = src {
+            if let Some((resolved, fragment)) = split_href_and_fragment(ncx_path, raw_src) {
+                if let Some(&spine_index) = path_to_spine.get(&resolved.to_ascii_lowercase()) {
+                    if !label.is_empty() {
+                        out.push(EpubTocItem {
+                            title: label.clone(),
+                            level,
+                            spine_index,
+                            fragment,
+                            href: resolved,
+                        });
+                        pushed_self = true;
+                    }
+                }
+            }
+        }
+
+        if !pushed_self {
+            let mut sub_items = Vec::new();
+            walk_ncx_children(np, level + 1, ncx_path, path_to_spine, &mut sub_items);
+            if !label.is_empty() {
+                if let Some(first_child) = sub_items.first() {
+                    out.push(EpubTocItem {
+                        title: label,
+                        level,
+                        spine_index: first_child.spine_index,
+                        fragment: first_child.fragment.clone(),
+                        href: first_child.href.clone(),
+                    });
+                }
+            }
+            out.extend(sub_items);
+        } else {
+            walk_ncx_children(np, level + 1, ncx_path, path_to_spine, out);
+        }
+    }
+}
+
+fn parse_epub2_ncx_pagelist(
+    xml: &str,
+    ncx_path: &str,
+    path_to_spine: &HashMap<String, usize>,
+) -> Vec<EpubTocItem> {
+    let Ok(doc) = Document::parse(xml) else {
+        return Vec::new();
+    };
+    let Some(page_list) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "pageList")
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for pt in page_list
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "pageTarget")
+    {
+        let label = pt
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "navLabel")
+            .map(collect_label_text)
+            .filter(|s| !s.is_empty())
+            .or_else(|| pt.attribute("value").map(|v| v.trim().to_string()))
+            .unwrap_or_default();
+        let src = pt
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "content")
+            .and_then(|n| n.attribute("src"));
         if let Some(raw_src) = src {
             if let Some((resolved, fragment)) = split_href_and_fragment(ncx_path, raw_src) {
                 if let Some(&spine_index) = path_to_spine.get(&resolved.to_ascii_lowercase()) {
                     if !label.is_empty() {
                         out.push(EpubTocItem {
                             title: label,
-                            level,
+                            level: 1,
                             spine_index,
                             fragment,
                             href: resolved,
@@ -504,8 +625,8 @@ fn walk_ncx_children(
                 }
             }
         }
-        walk_ncx_children(np, level + 1, ncx_path, path_to_spine, out);
     }
+    out
 }
 
 /// Collects human-readable label text without injecting spaces between inline `<span>` tags
@@ -532,4 +653,62 @@ fn collect_label_text(node: Node<'_, '_>) -> String {
     let mut raw = String::new();
     walk(node, &mut raw);
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_epub3_landmarks_pagelist_and_ncx_group_headers() {
+        let mut path_to_spine = HashMap::new();
+        path_to_spine.insert("oebps/ch1.xhtml".to_string(), 0);
+        path_to_spine.insert("oebps/ch2.xhtml".to_string(), 1);
+
+        let nav_xml = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <body>
+                <nav epub:type="toc"><ol><li><a href="ch1.xhtml">Ch 1</a></li></ol></nav>
+                <nav epub:type="landmarks"><ol><li><a epub:type="bodymatter" href="ch1.xhtml#start">Start</a></li></ol></nav>
+                <nav epub:type="page-list"><ol><li><a href="ch2.xhtml#p42">42</a></li></ol></nav>
+            </body>
+        </html>"#;
+
+        let landmarks =
+            parse_epub3_nav_by_type(nav_xml, "OEBPS/nav.xhtml", &path_to_spine, "landmarks");
+        assert_eq!(landmarks.len(), 1);
+        assert_eq!(landmarks[0].title, "Start");
+        assert_eq!(landmarks[0].fragment.as_deref(), Some("start"));
+
+        let page_list =
+            parse_epub3_nav_by_type(nav_xml, "OEBPS/nav.xhtml", &path_to_spine, "page-list");
+        assert_eq!(page_list.len(), 1);
+        assert_eq!(page_list[0].title, "42");
+        assert_eq!(page_list[0].spine_index, 1);
+
+        let ncx_xml = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+            <navMap>
+                <navPoint id="part1">
+                    <navLabel><text>Part I</text></navLabel>
+                    <navPoint id="c1">
+                        <navLabel><text>Chapter 1</text></navLabel>
+                        <content src="ch1.xhtml"/>
+                    </navPoint>
+                </navPoint>
+            </navMap>
+            <pageList>
+                <pageTarget value="12"><navLabel><text>12</text></navLabel><content src="ch2.xhtml#p12"/></pageTarget>
+            </pageList>
+        </ncx>"#;
+
+        let ncx_toc = parse_epub2_ncx(ncx_xml, "OEBPS/toc.ncx", &path_to_spine);
+        assert_eq!(ncx_toc.len(), 2);
+        assert_eq!(ncx_toc[0].title, "Part I");
+        assert_eq!(ncx_toc[0].spine_index, 0);
+        assert_eq!(ncx_toc[1].level, 2);
+
+        let ncx_pages = parse_epub2_ncx_pagelist(ncx_xml, "OEBPS/toc.ncx", &path_to_spine);
+        assert_eq!(ncx_pages.len(), 1);
+        assert_eq!(ncx_pages[0].title, "12");
+        assert_eq!(ncx_pages[0].spine_index, 1);
+    }
 }
