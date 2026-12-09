@@ -723,7 +723,9 @@ impl TextViewerSession {
             if actual_tail != expected_tail {
                 kind = TailPollKind::Rotated;
             } else if new_stat.size_bytes == prev_size {
-                kind = TailPollKind::Unchanged;
+                // Same size and tail but a newer mtime: rewritten in place (e.g. an editor saving a
+                // same-length fix in the middle). Reload the content instead of assuming no change.
+                kind = TailPollKind::Rotated;
             }
         }
 
@@ -1781,6 +1783,60 @@ mod tests {
             Some("2026-12-05T01:00:05Z ERROR timeout")
         );
         assert!(slices[2].is_none());
+
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_detects_same_size_rewrites_in_the_middle() {
+        let dir = std::env::temp_dir().join(format!(
+            "omniview_same_size_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.md");
+        let tail = "\n".to_string() + &"unchanged tail line\n".repeat(8);
+        fs::write(&path, format!("# Notes\n\nteh typo{tail}")).unwrap();
+
+        let uri = ResourceUri::parse(&format!(
+            "file:///{}",
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        ))
+        .unwrap();
+        let session = TextViewerSession::open(
+            Arc::new(DynamicFileHandle {
+                uri,
+                path: path.clone(),
+            }),
+            "md",
+        )
+        .expect("session");
+        let before = session.markdown_html(&CancelToken::new()).expect("render");
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Unchanged);
+
+        // Same length, same last 64 bytes, newer mtime: only the middle differs.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, format!("# Notes\n\nthe typo{tail}")).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+            .unwrap();
+        drop(file);
+
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Rotated);
+        let after = session
+            .markdown_html(&CancelToken::new())
+            .expect("re-render");
+        let after = String::from_utf8(after.to_vec()).unwrap();
+        assert!(after.contains("the typo"), "{after}");
+        assert_ne!(&*before, after.as_bytes());
+        assert_eq!(session.poll_tail().unwrap().kind, TailPollKind::Unchanged);
 
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);

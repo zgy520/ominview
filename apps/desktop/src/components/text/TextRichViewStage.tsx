@@ -21,6 +21,11 @@ export interface TextRichViewStageProps {
   mdRestoreKey: number;
   mdReaderProbeRef: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
   onMdReaderAnchorChange: (anchor: MarkdownReaderAnchor) => void;
+  /** Resource URI of the document; relative Markdown links resolve against it. */
+  docUri: string;
+  onOpenUri?: (uri: string, options?: { fragment?: string | null }) => void;
+  onRevealUri?: (uri: string) => void;
+  onFindText?: (text: string) => void;
   mdReaderHitIdx: number;
   findSearchQuery: string;
   caseSensitive: boolean;
@@ -91,6 +96,10 @@ function renderRichView({
   mdRestoreKey,
   mdReaderProbeRef,
   onMdReaderAnchorChange,
+  docUri,
+  onOpenUri,
+  onRevealUri,
+  onFindText,
   mdReaderHitIdx,
   findSearchQuery,
   caseSensitive,
@@ -124,6 +133,10 @@ function renderRichView({
           restoreKey={mdRestoreKey}
           readerProbeRef={mdReaderProbeRef}
           onReaderAnchorChange={onMdReaderAnchorChange}
+          docUri={docUri}
+          onOpenUri={onOpenUri}
+          onRevealUri={onRevealUri}
+          onFindText={onFindText}
           searchQuery={findSearchQuery}
           caseSensitive={caseSensitive}
           useRegex={useRegex}

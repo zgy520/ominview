@@ -14,6 +14,7 @@ import type {
   MarkdownWidthMode,
   TextDocumentInfo,
   TextLineSlice,
+  TextTailPollResponse,
   TextViewMode,
 } from '../../types/text';
 import { detectConfigFormat } from './utils/configParser';
@@ -59,9 +60,14 @@ export interface UseTextRichViewsParams {
   setStartLine: Dispatch<SetStateAction<number>>;
   /** Clamps a source line to the source view's scroll range (its last page starts earlier). */
   clampSourceLine: (line: number) => number;
+  /** Called when the rendered view picked up a change of the file on disk. */
+  onContentChanged?: (resp: TextTailPollResponse) => void;
   activeDocIdRef: MutableRefObject<number>;
   needsScrollSyncRef: MutableRefObject<boolean>;
 }
+
+/** How often the rendered Markdown checks its file for changes while it is in front. */
+export const MARKDOWN_AUTO_REFRESH_MS = 2000;
 
 /** A request for the Markdown reader to scroll to `target`; a new `key` re-applies it. */
 export interface MarkdownRestoreRequest {
@@ -84,6 +90,7 @@ export function useTextRichViews({
   startLine,
   setStartLine,
   clampSourceLine,
+  onContentChanged,
   activeDocIdRef,
   needsScrollSyncRef,
 }: UseTextRichViewsParams) {
@@ -139,12 +146,13 @@ export function useTextRichViews({
   }, [handleReaderAnchorChange]);
 
   /**
-   * Schedules the reader restore for entering the rendered view. A line target means the saved
-   * anchor no longer describes the position, so it is dropped instead of being persisted again.
+   * Schedules the reader restore for entering the rendered view. Unless the target is the saved
+   * anchor itself, that anchor no longer describes the position, so it is dropped instead of
+   * being persisted again.
    */
   const enterReaderAt = useCallback(
     (target: MarkdownReaderTarget) => {
-      if (target.kind === 'line') {
+      if (target.kind !== 'anchor') {
         mdReaderAnchorRef.current = null;
         anchorSyncedLineRef.current = null;
         setMdReaderAnchor(null);
@@ -393,6 +401,8 @@ export function useTextRichViews({
       isIgnoreTab: boolean;
       /** Saved shared position (not clamped to the source view's scroll range). */
       restoredStartLine: number;
+      /** Spot requested by the link that opened this document (`#heading`), if any. */
+      pendingFragment: string | null;
       targetStart: number;
       respLines: TextLineSlice[];
       respTotalLines: number;
@@ -406,6 +416,7 @@ export function useTextRichViews({
         restoredMode,
         isIgnoreTab,
         restoredStartLine,
+        pendingFragment,
         targetStart,
         respLines,
         respTotalLines,
@@ -413,7 +424,9 @@ export function useTextRichViews({
         isCancelled,
       } = opts;
       if (effectiveMode === 'markdown' && docInfo.is_markdown) {
-        const target = readerTargetForLine(restoredStartLine, mdReaderAnchorRef.current);
+        const target: MarkdownReaderTarget = pendingFragment
+          ? { kind: 'fragment', href: `#${encodeURIComponent(pendingFragment)}` }
+          : readerTargetForLine(restoredStartLine, mdReaderAnchorRef.current);
         // The source view starts at the clamped line; it mirrors the restored anchor.
         if (target.kind === 'anchor') anchorSyncedLineRef.current = targetStart;
         const html = await fetchMarkdownHtml(initDocId).catch(() => '');
@@ -552,6 +565,51 @@ export function useTextRichViews({
     syncPositionFromReader,
     viewMode,
   ]);
+
+  const onContentChangedRef = useRef(onContentChanged);
+  onContentChangedRef.current = onContentChanged;
+  const startLineRef = useRef(startLine);
+  startLineRef.current = startLine;
+
+  // Picks up edits saved by another program while the rendered view is in front: checked
+  // periodically and whenever the window regains focus; the reading position is kept.
+  useEffect(() => {
+    if (viewMode !== 'markdown') return;
+    let active = true;
+    let polling = false;
+    const poll = async () => {
+      if (!active || polling) return;
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      polling = true;
+      try {
+        const resp = await engineClient.textPollTail(docId);
+        if (!active || resp.kind === 'unchanged') return;
+        onContentChangedRef.current?.(resp);
+        const anchor = readerProbeRef.current?.() ?? mdReaderAnchorRef.current;
+        const html = await fetchMarkdownHtml(docId);
+        if (!active || html === null) return;
+        // Edited content may shift blocks: an anchor that no longer matches falls back to its line.
+        requestMdRestore(
+          anchor ? { kind: 'anchor', anchor } : { kind: 'line', line: startLineRef.current },
+        );
+        setMarkdownHtml(html);
+      } catch {
+        // A failed check is retried on the next tick.
+      } finally {
+        polling = false;
+      }
+    };
+    const timer = window.setInterval(() => void poll(), MARKDOWN_AUTO_REFRESH_MS);
+    const onFocus = () => void poll();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [docId, fetchMarkdownHtml, requestMdRestore, viewMode]);
 
   const handleToggleJsonTree = useCallback(async () => {
     if (viewMode === 'json_tree') {

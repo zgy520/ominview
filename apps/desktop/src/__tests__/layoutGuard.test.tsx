@@ -351,6 +351,31 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('Markdown reader: long link targets in the status bar and reader entries in the app context menu', async () => {
+    const longTarget = `${'%E6%8A%80%E6%9C%AF%E6%96%87%E6%A1%A3/'.repeat(8)}${LONG_FILE.replace(/\.jsonl$/, '.md')}#${LONG_KEY}`;
+    mockTextDocument(['# Links'], { isMarkdown: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
+      `<h1 id="ov-md-h-0" data-source-line="0">Links</h1><p data-source-line="2"><a href="${longTarget}">${LONG_WORDS}</a></p>`,
+    );
+    const tab = textTab(527, 'links.md', 'md');
+    presetTextView(527, { viewMode: 'markdown' });
+    useAppStore.setState({ tabs: [tab], activeDocId: tab.doc_id });
+    await renderWithI18n(<App />);
+
+    const link = await screen.findByRole('link', { name: LONG_WORDS });
+    fireEvent.mouseOver(link);
+    expect(screen.getByTestId('md-link-target').textContent).toContain(LONG_KEY);
+    assertNoLayoutViolations();
+
+    fireEvent.contextMenu(link, { clientX: 40, clientY: 60 });
+    const menu = await screen.findByTestId('file-context-menu');
+    expect(within(menu).getByTestId('ctx-viewer-md-copy-link')).toBeInTheDocument();
+    expect(within(menu).getByTestId('ctx-reload-file-btn')).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
   it('uses Ctrl+wheel for font size only inside the Markdown reading viewport', async () => {
     mockTextDocument(['# Heading'], { isMarkdown: true });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);

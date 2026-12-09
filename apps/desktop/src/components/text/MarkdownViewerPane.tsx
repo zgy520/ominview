@@ -5,21 +5,35 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { buildMarkdownLocalImageUrl } from '../../services/engineClient';
+import { buildMarkdownLocalImageUrl, engineClient } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import { IconChevronLeft, IconChevronRight } from '../Icons';
+import { ViewerStatusItems } from '../ShellSlots';
 import type { MarkdownWidthMode } from '../../types/text';
+import {
+  contributeContextMenuItems,
+  type ContextMenuContribution,
+} from '../../utils/contextMenuContributions';
+import { isEditableKeyboardTarget, isModalDialogOpen } from './utils/keyboardGuards';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
+import {
+  classifyMarkdownLink,
+  displayMarkdownLink,
+  markdownLinkAddress,
+} from './utils/markdownLinks';
 import {
   captureReaderAnchor,
   readSourceBlocks,
   resolveTargetScrollTop,
+  scrollTopOfElement,
   type MarkdownReaderAnchor,
   type MarkdownReaderTarget,
 } from './utils/markdownPosition';
+import { printMarkdownArticle } from './utils/markdownPrint';
 import {
   resolveSyntaxLanguage,
   syntaxTokenStyle,
@@ -52,6 +66,8 @@ const POSITION_CAPTURE_DEBOUNCE_MS = 150;
 const RESTORE_PIN_MS = 3000;
 /** Input that means the user takes over the scroll position. */
 const USER_SCROLL_INTENT_EVENTS = ['wheel', 'pointerdown', 'touchstart'] as const;
+/** Positions kept for jumping back within a document. */
+const MAX_JUMP_HISTORY = 50;
 
 interface MarkdownViewerPaneProps {
   docId: number;
@@ -66,6 +82,14 @@ interface MarkdownViewerPaneProps {
   onReaderAnchorChange?: (anchor: MarkdownReaderAnchor) => void;
   /** Receives a function measuring the live position (`null` while a restore is pinned). */
   readerProbeRef?: MutableRefObject<(() => MarkdownReaderAnchor | null) | null>;
+  /** Resource URI of this document; relative links resolve against it. */
+  docUri?: string;
+  /** Opens a linked local file in a tab, jumping to `fragment` once it is rendered. */
+  onOpenUri?: (uri: string, options?: { fragment?: string | null }) => void;
+  /** Shows a linked local folder in the file manager. */
+  onRevealUri?: (uri: string) => void;
+  /** Opens the find bar on the given text. */
+  onFindText?: (text: string) => void;
   searchQuery?: string;
   caseSensitive?: boolean;
   useRegex?: boolean;
@@ -170,6 +194,10 @@ export function MarkdownViewerPane({
   restoreKey = 0,
   onReaderAnchorChange,
   readerProbeRef,
+  docUri = '',
+  onOpenUri,
+  onRevealUri,
+  onFindText,
   searchQuery = '',
   caseSensitive = false,
   useRegex = false,
@@ -213,6 +241,73 @@ export function MarkdownViewerPane({
   );
   // Primitive dependency so hydration only re-runs when a resolved title actually changes.
   const alertTitlesSignature = Object.values(alertTitles).join('\u0000');
+
+  const docUriRef = useRef(docUri);
+  docUriRef.current = docUri;
+  const onOpenUriRef = useRef(onOpenUri);
+  onOpenUriRef.current = onOpenUri;
+  const onRevealUriRef = useRef(onRevealUri);
+  onRevealUriRef.current = onRevealUri;
+  // In-document jump history for Alt+Left / Alt+Right and the mouse back / forward buttons.
+  const historyRef = useRef<{ back: MarkdownReaderAnchor[]; forward: MarkdownReaderAnchor[] }>({
+    back: [],
+    forward: [],
+  });
+  const [hoverHref, setHoverHref] = useState<string | null>(null);
+  // Follows a link as a click would; set up with the article's link handling.
+  const followLinkRef = useRef<(href: string) => void>(() => {});
+
+  /** Live reading position, or `null` when the article is not laid out. */
+  const measureAnchor = useCallback((): MarkdownReaderAnchor | null => {
+    const scroller = scrollRef.current;
+    const article = articleRef.current;
+    if (!scroller || !article || !article.isConnected) return null;
+    return captureReaderAnchor(readSourceBlocks(article, scroller), scroller.scrollTop);
+  }, []);
+
+  /** Records the current position before an in-document jump, so it can be returned to. */
+  const rememberPosition = useCallback(() => {
+    const here = measureAnchor();
+    if (!here) return;
+    const history = historyRef.current;
+    history.back.push(here);
+    if (history.back.length > MAX_JUMP_HISTORY) history.back.shift();
+    history.forward = [];
+  }, [measureAnchor]);
+
+  /** Steps back (-1) or forward (1) through the jump history; false when there is nothing. */
+  const stepHistory = useCallback(
+    (direction: -1 | 1): boolean => {
+      const scroller = scrollRef.current;
+      const article = articleRef.current;
+      if (!scroller || !article) return false;
+      const history = historyRef.current;
+      const [from, to] =
+        direction < 0 ? [history.back, history.forward] : [history.forward, history.back];
+      const destination = from.pop();
+      if (!destination) return false;
+      const here = measureAnchor();
+      if (here) to.push(here);
+      const top = resolveTargetScrollTop(readSourceBlocks(article, scroller), {
+        kind: 'anchor',
+        anchor: destination,
+      });
+      if (top !== null) scroller.scrollTop = top;
+      return true;
+    },
+    [measureAnchor],
+  );
+
+  /** Selects the article text only (not the outline, toolbar or the rest of the app). */
+  const selectArticle = useCallback(() => {
+    const article = articleRef.current;
+    const selection = window.getSelection();
+    if (!article || !selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(article);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, []);
 
   useEffect(() => {
     const viewport = scrollRef.current;
@@ -293,6 +388,8 @@ export function MarkdownViewerPane({
     for (const img of imgs) {
       const rawSrc = img.getAttribute('src') ?? '';
       if (rawSrc.startsWith('omniview-md-rel://')) {
+        // Keep the path as written, so the image can be opened as a file of its own.
+        img.setAttribute('data-md-src', rawSrc.slice('omniview-md-rel://'.length));
         img.setAttribute('src', buildMarkdownLocalImageUrl(docId, rawSrc));
       }
       const onImgClick = () => {
@@ -423,9 +520,9 @@ export function MarkdownViewerPane({
       backref.setAttribute('title', backrefLabel);
     }
 
-    // 6. In-document `#fragment` links: headings (by id or GitHub slug) and footnotes / back-links.
-    //    Every `#` link is handled here so it never changes the WebView location, even when the
-    //    target is missing or the renderer blocked an unsafe URL.
+    // 6. Links. `#fragment` links (headings by id or GitHub slug, footnotes, back-links) scroll
+    //    here and can be stepped back; links to local files open as tabs and folders in the file
+    //    manager. No link ever changes the WebView location (the shell opens web links).
     let flashed: HTMLElement | null = null;
     let flashTimer: number | null = null;
     const clearFlash = () => {
@@ -434,15 +531,10 @@ export function MarkdownViewerPane({
       flashed?.classList.remove(TARGET_FLASH_CLASS);
       flashed = null;
     };
-    const onArticleClick = (e: MouseEvent) => {
-      const target = e.target as Element | null;
-      const anchor = target?.closest?.('a');
-      if (!anchor || !article.contains(anchor)) return;
-      const href = anchor.getAttribute('href') ?? '';
-      if (!href.startsWith('#')) return;
-      e.preventDefault();
+    const jumpToFragment = (href: string) => {
       const dest = resolveMarkdownAnchor(article, href);
       if (!dest) return;
+      rememberPosition();
       const isHeading = /^H[1-6]$/.test(dest.tagName);
       if (isHeading) setActiveId(dest.id);
       if (typeof dest.scrollIntoView === 'function') {
@@ -456,9 +548,42 @@ export function MarkdownViewerPane({
         flashTimer = window.setTimeout(clearFlash, TARGET_FLASH_MS);
       }
     };
+    followLinkRef.current = (href: string) => {
+      const target = classifyMarkdownLink(href, docUriRef.current);
+      switch (target.kind) {
+        case 'fragment':
+          jumpToFragment(target.href);
+          break;
+        case 'document':
+          onOpenUriRef.current?.(target.uri, { fragment: target.fragment });
+          break;
+        case 'directory':
+          onRevealUriRef.current?.(target.uri);
+          break;
+        case 'external':
+          void engineClient.openExternalUrl(target.url);
+          break;
+        default:
+          break;
+      }
+    };
+    const onArticleClick = (e: MouseEvent) => {
+      // Middle-click follows a link too (a new tab is where it opens anyway).
+      if (e.type === 'auxclick' && e.button !== 1) return;
+      const target = e.target as Element | null;
+      const anchor = target?.closest?.('a');
+      if (!anchor || !article.contains(anchor)) return;
+      e.preventDefault();
+      const href = anchor.getAttribute('href') ?? '';
+      // Web links were already opened by the app shell, which stops their propagation.
+      if (classifyMarkdownLink(href, docUriRef.current).kind === 'external') return;
+      followLinkRef.current(href);
+    };
     article.addEventListener('click', onArticleClick);
+    article.addEventListener('auxclick', onArticleClick);
     cleanups.push(() => {
       article.removeEventListener('click', onArticleClick);
+      article.removeEventListener('auxclick', onArticleClick);
       clearFlash();
     });
 
@@ -467,7 +592,17 @@ export function MarkdownViewerPane({
     };
     // `alertTitles` is covered by `alertTitlesSignature`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docId, html, copyLabel, copiedLabel, plainTextLabel, footnotesLabel, backrefLabel, alertTitlesSignature]);
+  }, [
+    docId,
+    html,
+    copyLabel,
+    copiedLabel,
+    plainTextLabel,
+    footnotesLabel,
+    backrefLabel,
+    alertTitlesSignature,
+    rememberPosition,
+  ]);
 
   const onReaderSearchCountChangeRef = useRef(onReaderSearchCountChange);
   onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
@@ -499,14 +634,6 @@ export function MarkdownViewerPane({
       activeMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [readerHitIndex, searchQuery, caseSensitive, useRegex, html]);
-
-  /** Live reading position, or `null` when the article is not laid out. */
-  const measureAnchor = useCallback((): MarkdownReaderAnchor | null => {
-    const scroller = scrollRef.current;
-    const article = articleRef.current;
-    if (!scroller || !article || !article.isConnected) return null;
-    return captureReaderAnchor(readSourceBlocks(article, scroller), scroller.scrollTop);
-  }, []);
 
   const flushPendingCapture = useCallback(() => {
     if (captureTimerRef.current === null) return;
@@ -544,10 +671,21 @@ export function MarkdownViewerPane({
     const stage = stageRef.current;
 
     const apply = () => {
-      const top = resolveTargetScrollTop(readSourceBlocks(article, scroller), target);
+      let top: number | null;
+      if (target.kind === 'fragment') {
+        const dest = resolveMarkdownAnchor(article, target.href);
+        top = dest ? scrollTopOfElement(dest, scroller) : null;
+      } else {
+        top = resolveTargetScrollTop(readSourceBlocks(article, scroller), target);
+      }
       if (top === null) return;
       scroller.scrollTop = top;
       appliedTop = scroller.scrollTop;
+      if (target.kind === 'fragment') {
+        // Arriving at a linked spot is a navigation: it becomes the reading position.
+        const reached = captureReaderAnchor(readSourceBlocks(article, scroller), appliedTop);
+        if (reached) onReaderAnchorChangeRef.current?.(reached);
+      }
     };
     const stop = () => {
       if (!active) return;
@@ -584,6 +722,108 @@ export function MarkdownViewerPane({
     timer = window.setTimeout(stop, RESTORE_PIN_MS);
     return stop;
   }, [html, restoreKey]);
+
+  // Reader shortcuts: Alt+Left / Alt+Right step through jumps, Ctrl+A selects the article only
+  // and Ctrl+P prints it. The mouse back / forward buttons step too. All of them are kept from
+  // the WebView, whose defaults would navigate, select or print the whole app.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableKeyboardTarget(e) || isModalDialogOpen()) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        stepHistory(e.key === 'ArrowLeft' ? -1 : 1);
+      } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        selectArticle();
+      } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        printMarkdownArticle();
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      stepHistory(e.button === 3 ? -1 : 1);
+    };
+    // The browser would act on the button press itself as well.
+    const swallowSideButton = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('mousedown', swallowSideButton);
+    window.addEventListener('auxclick', swallowSideButton);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mousedown', swallowSideButton);
+      window.removeEventListener('auxclick', swallowSideButton);
+    };
+  }, [selectArticle, stepHistory]);
+
+  // Link target shown in the status bar while the pointer is over a link.
+  const handleArticleMouseOver = (e: ReactMouseEvent<HTMLElement>) => {
+    const anchor = (e.target as Element | null)?.closest?.('a[href]');
+    const href = anchor?.getAttribute('href') ?? '';
+    const target = href ? classifyMarkdownLink(href, docUri) : null;
+    setHoverHref(target && target.kind !== 'unsupported' ? displayMarkdownLink(href) : null);
+  };
+
+  // Reader entries for the shell's context menu, which lists them above its file actions.
+  const handleReaderContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
+    const target = e.target as Element | null;
+    const article = articleRef.current;
+    const selectedText = window.getSelection()?.toString() ?? '';
+    const selection = selectedText.trim();
+    const link = target?.closest?.('a[href]');
+    const linkHref = link && article?.contains(link) ? link.getAttribute('href') : null;
+    const followable =
+      linkHref !== null && classifyMarkdownLink(linkHref, docUri).kind !== 'unsupported';
+    const imageSrc = target?.closest?.('img[data-md-src]')?.getAttribute('data-md-src') ?? null;
+    const writeClipboard = (text: string) => void navigator.clipboard?.writeText(text);
+
+    const items: ContextMenuContribution[] = [];
+    if (selection) {
+      items.push({ id: 'md-copy', label: t('text_viewer.md_ctx_copy'), run: () => writeClipboard(selectedText) });
+    }
+    items.push({ id: 'md-select-all', label: t('text_viewer.md_ctx_select_all'), run: selectArticle });
+    if (selection && onFindText) {
+      items.push({
+        id: 'md-find-selection',
+        label: t('text_viewer.md_ctx_find_selection'),
+        run: () => onFindText(selection),
+      });
+    }
+    if (followable && linkHref !== null) {
+      items.push({
+        id: 'md-open-link',
+        label: t('text_viewer.md_ctx_open_link'),
+        run: () => followLinkRef.current(linkHref),
+      });
+      items.push({
+        id: 'md-copy-link',
+        label: t('text_viewer.md_ctx_copy_link'),
+        run: () => {
+          const address = markdownLinkAddress(linkHref, docUri);
+          if (address) writeClipboard(address);
+        },
+      });
+    }
+    if (imageSrc && onOpenUri) {
+      items.push({
+        id: 'md-open-image',
+        label: t('text_viewer.md_ctx_open_image'),
+        run: () => openLocalImage(imageSrc),
+      });
+    }
+    contributeContextMenuItems(items);
+  };
+
+  const openLocalImage = (relPath: string) => {
+    const target = classifyMarkdownLink(relPath, docUri);
+    if (target.kind === 'document') onOpenUri?.(target.uri);
+  };
 
   const minLevel = useMemo(
     () => (tocItems.length > 0 ? Math.min(...tocItems.map((i) => i.level)) : 1),
@@ -636,6 +876,7 @@ export function MarkdownViewerPane({
     if (!article) return;
     const target = article.querySelector(`#${id}`);
     if (target && typeof target.scrollIntoView === 'function') {
+      rememberPosition();
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     if (panelRef.current && getComputedStyle(panelRef.current).position === 'absolute') closeToc();
@@ -751,13 +992,20 @@ export function MarkdownViewerPane({
             </nav>
           </aside>
         )}
-        <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 min-w-0 flex-1 overflow-auto px-9 py-6">
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          onContextMenu={handleReaderContextMenu}
+          className="min-h-0 min-w-0 flex-1 overflow-auto px-9 py-6"
+        >
           <article
             ref={articleRef}
             data-testid="md-article"
             data-ov-print-root=""
             className={`ov-markdown mx-auto ${widthClass}`}
             style={{ fontSize: `${fontSize}px` }}
+            onMouseOver={handleArticleMouseOver}
+            onMouseLeave={() => setHoverHref(null)}
             dangerouslySetInnerHTML={{ __html: html }}
           />
         </div>
@@ -775,6 +1023,18 @@ export function MarkdownViewerPane({
           style={{ width: `${progressPct}%` }}
         />
       </div>
+
+      {hoverHref && (
+        <ViewerStatusItems>
+          <span
+            data-testid="md-link-target"
+            className="min-w-0 max-w-[60vw] truncate font-mono text-[11px] text-[var(--ov-muted)]"
+            title={hoverHref}
+          >
+            {hoverHref}
+          </span>
+        </ViewerStatusItems>
+      )}
 
       {/* Click-to-Zoom Image Lightbox (Dismiss on outside click or Escape) */}
       {lightboxImg && (

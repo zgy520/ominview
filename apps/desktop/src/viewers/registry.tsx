@@ -3,7 +3,10 @@ import type { DocOpenResponse } from '../types/core';
 
 export interface ViewerHostProps {
   tab: DocOpenResponse;
-  onOpenUri?: (uri: string) => void;
+  /** Opens a resource in a tab; `fragment` is a spot to show once it is rendered. */
+  onOpenUri?: (uri: string, options?: { fragment?: string | null }) => void;
+  /** Shows a local folder in the system file manager. */
+  onRevealUri?: (uri: string) => void;
   onReplaceTabUri?: (oldDocId: number, primaryUri: string, fallbackUris?: string[]) => void;
 }
 

@@ -26,10 +26,14 @@ export interface MarkdownReaderAnchor {
   topLine: number;
 }
 
-/** Where the reader should scroll to: an exact anchor, or a source line to interpolate. */
+/**
+ * Where the reader should scroll to: an exact anchor, a source line to interpolate, or an
+ * in-document fragment (`#heading`, resolved against the rendered DOM).
+ */
 export type MarkdownReaderTarget =
   | { kind: 'anchor'; anchor: MarkdownReaderAnchor }
-  | { kind: 'line'; line: number };
+  | { kind: 'line'; line: number }
+  | { kind: 'fragment'; href: string };
 
 const TOP_TOLERANCE_PX = 0.5;
 
@@ -51,6 +55,11 @@ export function readSourceBlocks(article: HTMLElement, scroller: HTMLElement): S
     blocks.push({ line, top: lastTop, height: rect.height });
   }
   return blocks;
+}
+
+/** Scroll offset that brings `el` to the top of `scroller`. */
+export function scrollTopOfElement(el: Element, scroller: HTMLElement): number {
+  return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
 }
 
 /** First line after `blocks[index]` that is greater than its own, if any. */
@@ -108,12 +117,12 @@ function scrollTopForLine(blocks: SourceBlock[], line: number): number {
   return block.top + clamp01((line - block.line) / (next - block.line)) * block.height;
 }
 
-/** Scroll offset for `target`, or `null` when nothing is tagged yet. */
+/** Scroll offset for `target`, or `null` when nothing is tagged yet (or it is a fragment). */
 export function resolveTargetScrollTop(
   blocks: SourceBlock[],
   target: MarkdownReaderTarget,
 ): number | null {
-  if (blocks.length === 0) return null;
+  if (blocks.length === 0 || target.kind === 'fragment') return null;
   if (target.kind === 'line') return scrollTopForLine(blocks, target.line);
   const { line, nth, ratio, topLine } = target.anchor;
   const first = lastIndexWhere(blocks, (b) => b.line < line) + 1;

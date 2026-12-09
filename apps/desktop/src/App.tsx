@@ -43,6 +43,11 @@ import type {
   GlobalHotkeyStatus,
   WorkspaceSessionState,
 } from './types/engine';
+import { setPendingFragment } from './utils/pendingFragments';
+import {
+  takeContextMenuContributions,
+  type ContextMenuContribution,
+} from './utils/contextMenuContributions';
 import { formatResourceUriLocation } from './utils/resourceUri';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
 import {
@@ -144,6 +149,8 @@ export function App() {
     y: number;
     uri: string;
     docId: number | null;
+    /** Entries the active viewer added for the right-clicked spot, shown first. */
+    viewerItems: ContextMenuContribution[];
   } | null>(null);
   const [draggingOver, setDraggingOver] = useState<boolean>(false);
   const [adPrivacyConsent, setAdPrivacyConsent] = useState<boolean>(true);
@@ -410,14 +417,17 @@ export function App() {
     [setTheme],
   );
 
-  async function handleOpenUri(uri: string) {
+  async function handleOpenUri(uri: string, fragment?: string | null) {
     const existing = useAppStore.getState().tabs.find((tb) => tb.uri === uri);
     if (existing) {
+      // Registered before the tab's viewer mounts, which takes it once rendered.
+      if (fragment) setPendingFragment(existing.uri, fragment);
       selectTab(existing.doc_id);
       return;
     }
     try {
       const opened = await engineClient.docOpen(uri);
+      if (fragment) setPendingFragment(opened.uri, fragment);
       openTab(opened);
       const recent = await engineClient.docListRecent(12);
       setRecentFiles(recent);
@@ -503,11 +513,16 @@ export function App() {
   }, [persistWorkspaceSession]);
   handleWindowCloseRef.current = handleWindowClose;
 
-  function openFileContextMenu(e: ReactMouseEvent, uri: string, docId: number | null) {
+  function openFileContextMenu(
+    e: ReactMouseEvent,
+    uri: string,
+    docId: number | null,
+    viewerItems: ContextMenuContribution[] = [],
+  ) {
     e.preventDefault();
     e.stopPropagation();
     const menuWidth = 224;
-    const menuHeight = docId !== null ? 184 : 52;
+    const menuHeight = (docId !== null ? 184 : 52) + viewerItems.length * 30;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
     const x = Math.max(8, Math.min(e.clientX, vw - menuWidth));
@@ -515,10 +530,12 @@ export function App() {
     setFileMenuOpen(false);
     setViewMenuOpen(false);
     setTabMenuOpen(false);
-    setFileContextMenu({ x, y, uri, docId });
+    setFileContextMenu({ x, y, uri, docId, viewerItems });
   }
 
   function handleAppContextMenu(e: ReactMouseEvent<HTMLDivElement>) {
+    // Taken for every event, so entries never leak into a later menu.
+    const viewerItems = takeContextMenuContributions();
     if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
     if (
@@ -540,7 +557,7 @@ export function App() {
       target &&
       mainWorkspaceRef.current?.contains(target)
     ) {
-      openFileContextMenu(e, activeTab.uri, activeTab.doc_id);
+      openFileContextMenu(e, activeTab.uri, activeTab.doc_id, viewerItems);
     } else {
       setFileContextMenu(null);
     }
@@ -710,12 +727,15 @@ export function App() {
         return;
       }
 
+      // No link may navigate the WebView itself.
       e.preventDefault();
-      e.stopPropagation();
 
       if (/^(https?:|mailto:)/i.test(href)) {
+        e.stopPropagation();
         void engineClient.openExternalUrl(href);
       }
+      // Other links keep propagating so a viewer can still act on them (relative Markdown
+      // links open as tabs); unhandled ones simply do nothing.
     };
 
     document.addEventListener('click', interceptAnchor, true);
@@ -1258,7 +1278,8 @@ export function App() {
                 <ActiveViewer
                   key={activeTab.doc_id}
                   tab={activeTab}
-                  onOpenUri={(uri) => void handleOpenUri(uri)}
+                  onOpenUri={(uri, options) => void handleOpenUri(uri, options?.fragment)}
+                  onRevealUri={(uri) => void handleRevealInFolder(uri)}
                   onReplaceTabUri={(oldDocId, uri, fallbackUris) =>
                     void handleReplaceTabUri(oldDocId, uri, fallbackUris)
                   }
@@ -1389,7 +1410,7 @@ export function App() {
               <div
                 ref={setStatusSlotEl}
                 data-testid="contextual-status-slot"
-                className="flex flex-wrap items-center gap-2"
+                className="flex min-w-0 flex-wrap items-center gap-2"
               />
             </>
           ) : (
@@ -1542,6 +1563,26 @@ export function App() {
           }}
           className="ov-popover fixed z-50 flex min-w-52 flex-col rounded-lg p-1 text-xs"
         >
+          {fileContextMenu.viewerItems.length > 0 && (
+            <>
+              {fileContextMenu.viewerItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`ctx-viewer-${item.id}`}
+                  onClick={() => {
+                    setFileContextMenu(null);
+                    item.run();
+                  }}
+                  className="ov-menu-item min-w-0 wrap-anywhere"
+                >
+                  {item.label}
+                </button>
+              ))}
+              <div className="my-1 border-t border-[var(--ov-border)]" />
+            </>
+          )}
           {fileContextMenu.docId !== null && (
             <button
               type="button"

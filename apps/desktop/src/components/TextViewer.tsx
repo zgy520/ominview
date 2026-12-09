@@ -15,6 +15,7 @@ import type {
 } from '../types/engine';
 import { extractCodeOutlineWithMeta } from './text/utils/codeOutline';
 import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
+import { isEditableKeyboardTarget, isModalDialogOpen } from './text/utils/keyboardGuards';
 import type { HighlightRule, HighlightSlot } from './text/utils/logHighlight';
 import { printMarkdownArticle } from './text/utils/markdownPrint';
 import { groupStackTraces } from './text/utils/stackTraceFold';
@@ -26,6 +27,7 @@ import {
   parsePersistedTextViewState,
 } from './text/utils/textViewerHelpers';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { clearPendingFragment, peekPendingFragment } from '../utils/pendingFragments';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import { CodeOutlinePanel } from './text/CodeOutlinePanel';
 import { CsvTableView } from './text/CsvTableView';
@@ -63,28 +65,15 @@ const MAX_COLS = 8192;
 const MAX_SEARCH_HITS = 10_000;
 const DEFAULT_FONT_SIZE = 14;
 
-function isEditableKeyboardTarget(e: KeyboardEvent): boolean {
-  if (e.defaultPrevented) return true;
-  const targetEl =
-    (e.target as HTMLElement | null) ?? (document.activeElement as HTMLElement | null);
-  const tag = targetEl?.tagName;
-  return (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    Boolean(targetEl?.isContentEditable)
-  );
-}
-
-function isModalDialogOpen(): boolean {
-  return typeof document !== 'undefined' && Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
-}
-
 interface TextViewerProps {
   tab: DocOpenResponse;
+  /** Opens another resource in a tab (Markdown links), optionally jumping to a fragment. */
+  onOpenUri?: (uri: string, options?: { fragment?: string | null }) => void;
+  /** Shows a local folder in the system file manager (Markdown links to directories). */
+  onRevealUri?: (uri: string) => void;
 }
 
-export function TextViewer({ tab }: TextViewerProps) {
+export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
   const { t, i18n } = useTranslation('common');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
@@ -163,6 +152,10 @@ export function TextViewer({ tab }: TextViewerProps) {
     startLine,
     setStartLine,
     clampSourceLine,
+    onContentChanged: (resp) =>
+      setInfo((prev) =>
+        prev ? { ...prev, total_lines: resp.total_lines, file_size: resp.file_size } : prev,
+      ),
     activeDocIdRef,
     needsScrollSyncRef,
   });
@@ -563,6 +556,8 @@ export function TextViewer({ tab }: TextViewerProps) {
         ? Math.max(0, tab.last_anchor.line_hint)
         : 0);
     const restoredMode: TextViewMode = currentSavedView?.viewMode ?? 'source';
+    // Spot requested by the Markdown link that opened (or switched to) this document.
+    const pendingFragment = peekPendingFragment(tab.uri);
     const restoredWrap = currentSavedView?.wrap ?? false;
     const restoredFontSize = currentSavedView?.fontSize ?? DEFAULT_FONT_SIZE;
     const restoredEncodingOverride = currentSavedView?.encodingOverride ?? null;
@@ -667,13 +662,16 @@ export function TextViewer({ tab }: TextViewerProps) {
       );
       if (cancelled || seq !== viewportSeqRef.current) return;
       const isIgnoreTab = detectIgnoreFile(tab.metadata.mime_or_ext ?? '', tab.metadata.title);
-      const effectiveMode: TextViewMode = !hasExplicitSavedViewMode
+      const baseMode: TextViewMode = !hasExplicitSavedViewMode
         ? docInfo.is_markdown
           ? 'markdown'
           : isIgnoreTab
             ? 'ignore_rules'
             : restoredMode
         : restoredMode;
+      // A link to a heading of this file shows it in the rendered view.
+      const effectiveMode: TextViewMode =
+        pendingFragment && docInfo.is_markdown ? 'markdown' : baseMode;
 
       await richViews.hydrateRichViewsOnInit({
         docId: tab.doc_id,
@@ -682,6 +680,7 @@ export function TextViewer({ tab }: TextViewerProps) {
         restoredMode,
         isIgnoreTab,
         restoredStartLine: restoredLine,
+        pendingFragment,
         targetStart,
         respLines: resp.lines,
         respTotalLines: resp.total_lines,
@@ -689,6 +688,7 @@ export function TextViewer({ tab }: TextViewerProps) {
         isCancelled: () => cancelled,
       });
       if (cancelled) return;
+      if (pendingFragment) clearPendingFragment(tab.uri);
 
       if (docInfo.is_csv) {
         if (resp.lines[0]?.line_number === 0) {
@@ -1379,6 +1379,14 @@ export function TextViewer({ tab }: TextViewerProps) {
     setViewMode('source');
   }, [richViews.syncPositionFromReader]);
 
+  /** Opens the find bar on `text` (e.g. "Find selection" in the reader's context menu). */
+  const handleFindText = (text: string) => {
+    searchFilter.setSearchOpen(true);
+    searchFilter.setSearchMode('find');
+    searchFilter.handleSearchQueryChange(text);
+    window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+  };
+
   const handleJumpRichViewToSourceLine = useCallback(
     (lineNum: number) => {
       needsScrollSyncRef.current = true;
@@ -1691,6 +1699,10 @@ export function TextViewer({ tab }: TextViewerProps) {
             mdRestoreKey={richViews.mdRestore?.key ?? 0}
             mdReaderProbeRef={richViews.readerProbeRef}
             onMdReaderAnchorChange={richViews.handleReaderAnchorChange}
+            docUri={tab.uri}
+            onOpenUri={onOpenUri}
+            onRevealUri={onRevealUri}
+            onFindText={handleFindText}
             mdReaderHitIdx={richViews.mdReaderHitIdx}
             findSearchQuery={
               searchFilter.searchOpen && searchFilter.searchMode === 'find'

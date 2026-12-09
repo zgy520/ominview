@@ -392,6 +392,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(docCtx.defaultPrevented).toBe(true);
 
     const ctxMenu = await screen.findByTestId('file-context-menu');
+    // The reader's own entries come first, above the file actions of the same menu.
+    expect(within(ctxMenu).getByTestId('ctx-viewer-md-select-all')).toHaveTextContent('Select All');
     fireEvent.click(within(ctxMenu).getByTestId('ctx-reload-file-btn'));
 
     await waitFor(() => {
