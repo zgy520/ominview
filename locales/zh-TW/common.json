@@ -580,6 +580,7 @@
     "align_justify": "兩端",
     "align_start": "靠左",
     "hyphens_auto": "自動斷字",
+    "orphan_tighten": "孤字收行",
     "measure_width": "欄寬",
     "measure_narrow": "適中",
     "measure_normal": "標準",

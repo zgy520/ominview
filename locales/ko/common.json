@@ -580,6 +580,7 @@
     "align_justify": "양쪽",
     "align_start": "왼쪽",
     "hyphens_auto": "하이픈",
+    "orphan_tighten": "외톨이 글자 맞춤",
     "measure_width": "줄 너비",
     "measure_narrow": "좁게",
     "measure_normal": "보통",

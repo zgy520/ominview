@@ -28,6 +28,7 @@ import { EpubImageLightbox, type EpubLightboxMedia } from './epub/EpubImageLight
 import { EpubPropertiesModal } from './epub/EpubPropertiesModal';
 import { EpubSearchBar } from './epub/EpubSearchBar';
 import { applyEpubSearchMarks, unwrapEpubSearchMarks } from './epub/epubSearchHighlight';
+import { scheduleEpubOrphanTightening } from './epub/epubOrphanTighten';
 import {
   EpubSelectionMenu,
   type EpubSelectionMenuState,
@@ -35,11 +36,13 @@ import {
 import { EpubTocSidebar } from './epub/EpubTocSidebar';
 import { EpubTypographyPopover } from './epub/EpubTypographyPopover';
 import {
+  captureVisibleBlockIndex,
   captureVerticalLineAnchor,
   COLUMN_GAP,
   computeBookProgressPercent,
   computeFontStack,
   computeMeasureMaxWidth,
+  computePaginatedColumnHeight,
   DEFAULT_EPUB_FONT_SIZE,
   formatEpubCfi,
   LINE_HEIGHTS,
@@ -158,6 +161,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const lastWheelFlipRef = useRef<number>(0);
   const ignoreScrollSyncRef = useRef<boolean>(false);
   const ignoreScrollTimerRef = useRef<number | null>(null);
+  const expectedScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const scrollSnapTimerRef = useRef<number | null>(null);
   const initialMetaRef = useRef<{
     docId: number;
     anchor: AnchorCoordinate | null;
@@ -210,6 +215,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   );
   const [textAlign, setTextAlign] = useState<EpubTextAlign>(savedView?.textAlign ?? 'auto');
   const [hyphens, setHyphens] = useState<boolean>(savedView?.hyphens ?? false);
+  const [orphanTighten, setOrphanTighten] = useState<boolean>(
+    savedView?.orphanTighten ?? true,
+  );
   const [measureWidth, setMeasureWidth] = useState<EpubMeasureWidth>(
     savedView?.measureWidth ?? 'normal',
   );
@@ -305,6 +313,13 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const isFixedLayout =
     Boolean(chapter?.is_fixed_layout) || book?.rendition_layout === 'pre-paginated';
   const isPaginated = !isFixedLayout && (layout === 'single' || layout === 'spread');
+  const hidePaginatedScrollbar =
+    isPaginated && !(writingMode === 'vertical' && verticalStepMode === 'line');
+  const paginatedColumnHeight = computePaginatedColumnHeight(
+    stageSize.h,
+    fontSize,
+    lineHeight,
+  );
   const hasSidebar = Boolean(book && (book.toc.length > 0 || bookmarks.length > 0 || searchHits.length > 0));
 
   const latestRef = useRef({
@@ -320,6 +335,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     styleMode,
     textAlign,
     hyphens,
+    orphanTighten,
     measureWidth,
     tocOpen,
     pageIndex,
@@ -338,6 +354,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     styleMode,
     textAlign,
     hyphens,
+    orphanTighten,
     measureWidth,
     tocOpen,
     pageIndex,
@@ -362,6 +379,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       styleMode: s.styleMode,
       textAlign: s.textAlign,
       hyphens: s.hyphens,
+      orphanTighten: s.orphanTighten,
       measureWidth: s.measureWidth,
       tocOpen: s.tocOpen,
       pageIndex: s.pageIndex,
@@ -400,6 +418,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       if (ignoreScrollTimerRef.current !== null) {
         window.clearTimeout(ignoreScrollTimerRef.current);
         ignoreScrollTimerRef.current = null;
+      }
+      if (scrollSnapTimerRef.current !== null) {
+        window.clearTimeout(scrollSnapTimerRef.current);
+        scrollSnapTimerRef.current = null;
       }
       if (searchReqIdRef.current > 0) {
         void engineClient.requestCancel(searchReqIdRef.current);
@@ -613,31 +635,39 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.doc_id]);
 
+  const armIgnoreScrollSync = useCallback(
+    (durationMs = 140, expected?: { left: number; top: number } | null) => {
+      if (ignoreScrollTimerRef.current !== null) {
+        window.clearTimeout(ignoreScrollTimerRef.current);
+        ignoreScrollTimerRef.current = null;
+      }
+      if (scrollSnapTimerRef.current !== null) {
+        window.clearTimeout(scrollSnapTimerRef.current);
+        scrollSnapTimerRef.current = null;
+      }
+      expectedScrollRef.current = expected ?? null;
+      ignoreScrollSyncRef.current = true;
+      ignoreScrollTimerRef.current = window.setTimeout(() => {
+        ignoreScrollSyncRef.current = false;
+        expectedScrollRef.current = null;
+        ignoreScrollTimerRef.current = null;
+      }, durationMs);
+    },
+    [],
+  );
+
   const syncVisibleBlock = useCallback(
     (stage: HTMLElement, article: HTMLElement) => {
-      const blocks = Array.from(article.querySelectorAll<HTMLElement>('[data-ov-block]'));
-      if (blocks.length === 0) return;
-      const stageRect = stage.getBoundingClientRect();
-      if (stageRect.width <= 0 && stageRect.height <= 0) return;
-      for (const el of blocks) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 && rect.height <= 0) continue;
-        const visibleInFlow =
-          writingMode === 'vertical'
-            ? rect.right >= stageRect.left && rect.left <= stageRect.right
-            : isPaginated
-              ? rect.right > stageRect.left + 2 &&
-                rect.left < stageRect.right - 2 &&
-                rect.bottom > stageRect.top
-              : rect.bottom >= stageRect.top;
-        if (visibleInFlow) {
-          const parsed = Number(el.getAttribute('data-ov-block'));
-          if (!Number.isNaN(parsed) && parsed !== blockIndexRef.current) {
-            blockIndexRef.current = parsed;
-            setBlockIndex(parsed);
-          }
-          break;
-        }
+      const parsed = captureVisibleBlockIndex(
+        stage,
+        article,
+        writingMode,
+        isPaginated,
+        blockIndexRef.current,
+      );
+      if (parsed !== blockIndexRef.current) {
+        blockIndexRef.current = parsed;
+        setBlockIndex(parsed);
       }
     },
     [isPaginated, writingMode],
@@ -646,11 +676,6 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const scrollToPage = useCallback(
     (targetPage: number, strideOverride?: number) => {
       const stage = stageRef.current;
-      if (ignoreScrollTimerRef.current !== null) {
-        window.clearTimeout(ignoreScrollTimerRef.current);
-        ignoreScrollTimerRef.current = null;
-      }
-      ignoreScrollSyncRef.current = true;
       pageIndexRef.current = targetPage;
       setPageIndex(targetPage);
       if (stage) {
@@ -659,28 +684,23 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           (writingMode === 'horizontal'
             ? Math.max(240, stage.clientWidth || stageSize.w) + COLUMN_GAP
             : Math.max(200, stage.clientWidth || stageSize.w));
+        const nextLeft = resolvePageScrollLeft(targetPage, stride, writingMode);
+        armIgnoreScrollSync(140, { left: nextLeft, top: 0 });
         stage.scrollTop = 0;
-        stage.scrollLeft = resolvePageScrollLeft(targetPage, stride, writingMode);
+        stage.scrollLeft = nextLeft;
         if (contentRef.current) {
           syncVisibleBlock(stage, contentRef.current);
         }
+      } else {
+        armIgnoreScrollSync(140, null);
       }
-      ignoreScrollTimerRef.current = window.setTimeout(() => {
-        ignoreScrollSyncRef.current = false;
-        ignoreScrollTimerRef.current = null;
-      }, 140);
     },
-    [writingMode, stageSize.w, syncVisibleBlock],
+    [armIgnoreScrollSync, writingMode, stageSize.w, syncVisibleBlock],
   );
 
   const scrollToVerticalPixel = useCallback(
     (targetAbsOffset: number, pageStride: number, totalPageCount: number) => {
       const stage = stageRef.current;
-      if (ignoreScrollTimerRef.current !== null) {
-        window.clearTimeout(ignoreScrollTimerRef.current);
-        ignoreScrollTimerRef.current = null;
-      }
-      ignoreScrollSyncRef.current = true;
       const maxScroll = stage
         ? Math.max(
             0,
@@ -689,9 +709,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           )
         : targetAbsOffset;
       const clampedAbs = Math.max(0, Math.min(maxScroll, targetAbsOffset));
+      const nextLeft = clampedAbs > 0 ? -clampedAbs : 0;
+      armIgnoreScrollSync(140, { left: nextLeft, top: 0 });
       if (stage) {
         stage.scrollTop = 0;
-        stage.scrollLeft = clampedAbs > 0 ? -clampedAbs : 0;
+        stage.scrollLeft = nextLeft;
         if (contentRef.current) {
           syncVisibleBlock(stage, contentRef.current);
         }
@@ -699,12 +721,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       const snapped = resolvePageFromScrollLeft(-clampedAbs, pageStride, totalPageCount);
       pageIndexRef.current = snapped;
       setPageIndex(snapped);
-      ignoreScrollTimerRef.current = window.setTimeout(() => {
-        ignoreScrollSyncRef.current = false;
-        ignoreScrollTimerRef.current = null;
-      }, 140);
     },
-    [stageSize.w, syncVisibleBlock],
+    [armIgnoreScrollSync, stageSize.w, syncVisibleBlock],
   );
 
   // Scroll/snap an arbitrary element inside the stage (used by CFI/fragment restore & search hits)
@@ -813,6 +831,13 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       pendingBlockRef.current = null;
       return null;
     };
+
+    const liveW = stage.clientWidth || stageSize.w;
+    const liveH = stage.clientHeight || stageSize.h;
+    if (isPaginated && (Math.abs(liveW - stageSize.w) > 1 || Math.abs(liveH - stageSize.h) > 1)) {
+      setStageSize({ w: liveW, h: liveH });
+      return;
+    }
 
     if (isPaginated && writingMode === 'horizontal') {
       stage.scrollTop = 0;
@@ -945,6 +970,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     styleMode,
     textAlign,
     hyphens,
+    orphanTighten,
     measureWidth,
     writingMode,
     verticalStepMode,
@@ -966,6 +992,31 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     if (!chapter?.css || styleMode !== 'publisher') return '';
     return rewriteEpubResourceUrls(chapter.css, tab.doc_id);
   }, [chapter?.css, styleMode, tab.doc_id]);
+
+  // Non-destructive orphan tightening (pulls 1-2 lonely trailing chars back onto previous line)
+  useEffect(() => {
+    const article = contentRef.current;
+    if (!article || !processedHtml || !chapter) return;
+    return scheduleEpubOrphanTightening(article, orphanTighten && !isFixedLayout, () => {
+      if (isPaginated) setLayoutTick((n) => n + 1);
+    });
+  }, [
+    processedHtml,
+    chapter,
+    orphanTighten,
+    isFixedLayout,
+    isPaginated,
+    fontSize,
+    lineHeight,
+    fontFamily,
+    styleMode,
+    textAlign,
+    hyphens,
+    measureWidth,
+    writingMode,
+    stageSize.w,
+    stageSize.h,
+  ]);
 
   // Enhance <pre> code blocks with one-click copy button (non-destructive)
   useEffect(() => {
@@ -1167,6 +1218,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     styleMode,
     textAlign,
     hyphens,
+    orphanTighten,
     measureWidth,
     tocOpen,
     pageIndex,
@@ -1385,15 +1437,40 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     [verticalStepMode, chapter, layout],
   );
 
+  function captureAndLockLiveBlock(): number {
+    const stage = stageRef.current;
+    const article = contentRef.current;
+    const liveBlock =
+      stage && article && chapter
+        ? captureVisibleBlockIndex(
+            stage,
+            article,
+            writingMode,
+            isPaginated,
+            blockIndexRef.current,
+          )
+        : blockIndexRef.current;
+    if (liveBlock !== blockIndexRef.current) {
+      blockIndexRef.current = liveBlock;
+      setBlockIndex(liveBlock);
+    }
+    pendingTargetSpineRef.current = chapter?.spine_index ?? null;
+    pendingBlockRef.current = liveBlock > 0 ? liveBlock : null;
+    pendingFragmentRef.current = null;
+    pendingPageEdgeRef.current = null;
+    return liveBlock;
+  }
+
   function handleLayoutChange(nextLayout: EpubLayoutMode) {
     if (nextLayout === layout) return;
     const stage = stageRef.current;
     const article = contentRef.current;
+    const liveBlock = captureAndLockLiveBlock();
     if (writingMode === 'vertical' && stage && article && chapter) {
       const anchor =
         preservedVerticalAnchorRef.current?.spineIndex === chapter.spine_index
           ? preservedVerticalAnchorRef.current.anchor
-          : captureVerticalLineAnchor(stage, article, blockIndexRef.current);
+          : captureVerticalLineAnchor(stage, article, liveBlock);
       preservedVerticalAnchorRef.current = { spineIndex: chapter.spine_index, anchor };
       pendingVerticalRestoreRef.current = {
         spineIndex: chapter.spine_index,
@@ -1401,12 +1478,32 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         targetStepMode: nextLayout === 'scroll' ? 'line' : verticalStepMode,
       };
     }
+    armIgnoreScrollSync(160, { left: 0, top: 0 });
     if (stage) {
       stage.scrollTop = 0;
       stage.scrollLeft = 0;
     }
-    pendingBlockRef.current = blockIndex > 0 ? blockIndex : null;
+    setTrackWidth(null);
     setLayout(nextLayout);
+  }
+
+  function handleWritingModeChange(nextMode: EpubWritingMode) {
+    if (nextMode === writingMode) return;
+    const stage = stageRef.current;
+    captureAndLockLiveBlock();
+    preservedVerticalAnchorRef.current = null;
+    pendingVerticalRestoreRef.current = null;
+    armIgnoreScrollSync(160, { left: 0, top: 0 });
+    if (stage) {
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+    }
+    setTrackWidth(null);
+    userOverrodeWritingModeRef.current.overridden = true;
+    setWritingMode(nextMode);
+    if (nextMode === 'vertical' && verticalStepMode === 'page' && layout === 'scroll') {
+      setLayout('single');
+    }
   }
 
   // Keyboard shortcuts: Ctrl+F search, Alt+ArrowLeft/Right history, Ctrl+0 reset, Arrow page/line turns
@@ -1421,9 +1518,29 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         }, 0);
         return;
       }
-      const target = e.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(target.tagName)) {
+      const targetEl = e.target instanceof Element ? e.target : null;
+      if (
+        targetEl &&
+        ((targetEl as HTMLElement).isContentEditable ||
+          ['INPUT', 'TEXTAREA', 'SELECT'].includes(targetEl.tagName))
+      ) {
         return;
+      }
+      const isInteractiveControl =
+        targetEl !== null &&
+        (['BUTTON', 'A'].includes(targetEl.tagName) ||
+          targetEl.getAttribute('role') === 'button');
+      if (isInteractiveControl) {
+        // Keep Enter/Space activating the focused button/link and let menus/dialogs/TOC handle arrows.
+        if (
+          e.key === ' ' ||
+          e.key === 'Enter' ||
+          targetEl.closest(
+            '[role="menu"], [role="dialog"], .ov-popover, [data-testid="epub-toc-sidebar"]',
+          )
+        ) {
+          return;
+        }
       }
       if (e.key === ' ' && (isPaginated || isFixedLayout)) {
         e.preventDefault();
@@ -1507,22 +1624,47 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     const article = contentRef.current;
     if (!stage || !article || !chapter) return;
 
-    if (!ignoreScrollSyncRef.current) {
-      preservedVerticalAnchorRef.current = null;
+    if (isPaginated && stage.scrollTop !== 0) {
+      stage.scrollTop = 0;
+    }
+    if (ignoreScrollSyncRef.current) {
+      const exp = expectedScrollRef.current;
+      const matchesExpected =
+        exp !== null &&
+        Math.abs(stage.scrollLeft - exp.left) <= 2 &&
+        Math.abs(stage.scrollTop - exp.top) <= 2;
+      if (matchesExpected || pendingBlockRef.current !== null) {
+        return;
+      }
+      // Genuine user/test scroll moved away from programmatic offset -> resume sync.
+      ignoreScrollSyncRef.current = false;
+      expectedScrollRef.current = null;
     }
 
+    preservedVerticalAnchorRef.current = null;
+
     if (isPaginated) {
-      if (stage.scrollTop !== 0) {
-        stage.scrollTop = 0;
+      const innerW = Math.max(240, stage.clientWidth || stageSize.w);
+      const pageStride = writingMode === 'horizontal' ? innerW + COLUMN_GAP : Math.max(200, innerW);
+      const snapped = resolvePageFromScrollLeft(stage.scrollLeft, pageStride, totalPages);
+      if (snapped !== pageIndexRef.current) {
+        pageIndexRef.current = snapped;
+        setPageIndex(snapped);
       }
-      if (!ignoreScrollSyncRef.current) {
-        const innerW = Math.max(240, stage.clientWidth || stageSize.w);
-        const pageStride = writingMode === 'horizontal' ? innerW + COLUMN_GAP : Math.max(200, innerW);
-        const snapped = resolvePageFromScrollLeft(stage.scrollLeft, pageStride, totalPages);
-        if (snapped !== pageIndexRef.current) {
-          pageIndexRef.current = snapped;
-          setPageIndex(snapped);
+      if (hidePaginatedScrollbar && totalPages > 1) {
+        if (scrollSnapTimerRef.current !== null) {
+          window.clearTimeout(scrollSnapTimerRef.current);
         }
+        scrollSnapTimerRef.current = window.setTimeout(() => {
+          scrollSnapTimerRef.current = null;
+          const activeStage = stageRef.current;
+          if (!activeStage || ignoreScrollSyncRef.current) return;
+          const expectedLeft = resolvePageScrollLeft(snapped, pageStride, writingMode);
+          if (Math.abs(activeStage.scrollLeft - expectedLeft) > 2) {
+            armIgnoreScrollSync(100);
+            activeStage.scrollLeft = expectedLeft;
+          }
+        }, 120);
       }
     } else if (writingMode === 'vertical') {
       const maxScroll = Math.max(0, stage.scrollWidth - stage.clientWidth);
@@ -1657,9 +1799,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
     const imgEl = targetEl.closest('img');
     if (imgEl) {
-      const src = imgEl.getAttribute('src');
-      if (src) {
-        setLightboxMedia({ kind: 'img', src, alt: imgEl.getAttribute('alt') ?? '' });
+      if (imgEl.getAttribute('data-ov-eq-img') !== 'inline') {
+        const src = imgEl.getAttribute('src');
+        if (src) {
+          setLightboxMedia({ kind: 'img', src, alt: imgEl.getAttribute('alt') ?? '' });
+        }
       }
       return;
     }
@@ -1843,7 +1987,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                 : writingMode === 'vertical'
                   ? 'overflow-x-auto overflow-y-hidden'
                   : 'overflow-y-auto overflow-x-hidden'
-            }${chapter && writingMode === 'vertical' && !isFixedLayout ? ' ov-epub-vertical' : ''}`}
+            }${hidePaginatedScrollbar ? ' ov-scrollbar-none' : ''}${
+              chapter && writingMode === 'vertical' && !isFixedLayout ? ' ov-epub-vertical' : ''
+            }`}
           >
             {!chapter ? (
               <div className="flex h-full items-center justify-center text-sm text-[var(--ov-muted)]">
@@ -1929,13 +2075,13 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                       fontFamily: fontStack,
                       padding: 0,
                       width: `${Math.max(280, stageSize.w)}px`,
-                      height: `${Math.max(240, stageSize.h)}px`,
-                      maxHeight: `${Math.max(240, stageSize.h)}px`,
+                      height: `${paginatedColumnHeight}px`,
+                      maxHeight: `${paginatedColumnHeight}px`,
                       boxSizing: 'border-box',
                       columnCount: layout === 'spread' ? 2 : 1,
                       columnGap: `${COLUMN_GAP}px`,
                       columnFill: 'auto',
-                      '--ov-page-h': `${Math.max(240, stageSize.h)}px`,
+                      '--ov-page-h': `${paginatedColumnHeight}px`,
                     } as CSSProperties & Record<string, string | number>
                   }
                   dangerouslySetInnerHTML={{ __html: processedHtml }}
@@ -2252,10 +2398,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             )}
             <button
               type="button"
-              onClick={() => {
-                userOverrodeWritingModeRef.current.overridden = true;
-                setWritingMode('horizontal');
-              }}
+              onClick={() => handleWritingModeChange('horizontal')}
               className="ov-btn-ghost ov-btn-ghost-active"
             >
               {t('epub_viewer.writing_vertical')}
@@ -2306,6 +2449,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               styleMode={styleMode}
               textAlign={textAlign}
               hyphens={hyphens}
+              orphanTighten={orphanTighten}
               measureWidth={measureWidth}
               writingMode={writingMode}
               verticalStepMode={verticalStepMode}
@@ -2316,14 +2460,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               onChangeStyleMode={setStyleMode}
               onChangeTextAlign={setTextAlign}
               onToggleHyphens={() => setHyphens((h) => !h)}
+              onToggleOrphanTighten={() => setOrphanTighten((v) => !v)}
               onChangeMeasureWidth={setMeasureWidth}
-              onChangeWritingMode={(next) => {
-                userOverrodeWritingModeRef.current.overridden = true;
-                setWritingMode(next);
-                if (next === 'vertical' && verticalStepMode === 'page' && layout === 'scroll') {
-                  setLayout('single');
-                }
-              }}
+              onChangeWritingMode={handleWritingModeChange}
               onChangeVerticalStepMode={handleVerticalStepModeChange}
             />
           )}

@@ -20,6 +20,7 @@ export interface EpubTabViewState {
   styleMode?: EpubStyleMode;
   textAlign?: EpubTextAlign;
   hyphens?: boolean;
+  orphanTighten?: boolean;
   measureWidth?: EpubMeasureWidth;
   tocOpen: boolean;
   pageIndex: number;

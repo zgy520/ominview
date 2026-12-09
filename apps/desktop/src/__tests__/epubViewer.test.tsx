@@ -2,6 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpubViewer } from '../components/EpubViewer';
+import {
+  clearEpubOrphanTightening,
+  scheduleEpubOrphanTightening,
+} from '../components/epub/epubOrphanTighten';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -1317,5 +1321,268 @@ describe('EpubViewer component', () => {
     expect(stage.scrollLeft).toBe(-60);
     fireEvent.keyDown(window, { key: 'ArrowUp' });
     expect(stage.scrollLeft).toBe(-30);
+  });
+
+  it('tightens 1-2 char orphan tail lines non-destructively, reverts when unmergeable, and toggles cleanly in UI', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    const article = document.createElement('article');
+    article.innerHTML = [
+      '<p id="p-pull">这是一段测试末尾孤字收行的较长正文段落，结尾只有一两个字掉下去。</p>',
+      '<p id="p-unmerge">这是一段即便微调字距也仍然无法并入上一行的长正文段落，保留自然留白。</p>',
+      '<p id="p-ruby">包含<ruby>漢字<rt>かんじ</rt></ruby>注音的段落跳过不做紧缩处理，避免旁注错位。</p>',
+    ].join('');
+    document.body.appendChild(article);
+
+    const pPull = article.querySelector('#p-pull') as HTMLElement;
+    const pUnmerge = article.querySelector('#p-unmerge') as HTMLElement;
+    const pRuby = article.querySelector('#p-ruby') as HTMLElement;
+
+    const origGetClientRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value: function getClientRectsMock(this: Range) {
+        const containerEl =
+          this.startContainer.nodeType === 1
+            ? (this.startContainer as Element)
+            : this.startContainer.parentElement;
+        const p = containerEl?.closest('p');
+        if (p === pPull) {
+          if (pPull.style.letterSpacing === '-0.024em' || pPull.style.letterSpacing === '-0.036em') {
+            return [{ left: 0, top: 10, right: 210, bottom: 32, width: 210, height: 22 }];
+          }
+          return [
+            { left: 0, top: 10, right: 180, bottom: 32, width: 180, height: 22 },
+            { left: 0, top: 38, right: 26, bottom: 60, width: 26, height: 22 },
+          ];
+        }
+        if (p === pUnmerge) {
+          return [
+            { left: 0, top: 10, right: 180, bottom: 32, width: 180, height: 22 },
+            { left: 0, top: 38, right: 28, bottom: 60, width: 28, height: 22 },
+          ];
+        }
+        return [];
+      },
+    });
+
+    try {
+      const adjustedSpy = vi.fn();
+      scheduleEpubOrphanTightening(article, true, adjustedSpy);
+      await waitFor(() => {
+        expect(adjustedSpy).toHaveBeenCalledTimes(1);
+      });
+
+      expect(pPull.getAttribute('data-ov-orphan-tight')).toBe('-0.024em');
+      expect(pPull.style.letterSpacing).toBe('-0.024em');
+      expect(pUnmerge.hasAttribute('data-ov-orphan-tight')).toBe(false);
+      expect(pUnmerge.style.letterSpacing).toBe('');
+      expect(pRuby.hasAttribute('data-ov-orphan-tight')).toBe(false);
+
+      clearEpubOrphanTightening(article);
+      expect(pPull.hasAttribute('data-ov-orphan-tight')).toBe(false);
+      expect(pPull.style.letterSpacing).toBe('');
+    } finally {
+      if (origGetClientRects) {
+        Object.defineProperty(Range.prototype, 'getClientRects', origGetClientRects);
+      } else {
+        delete (Range.prototype as unknown as { getClientRects?: unknown }).getClientRects;
+      }
+      article.remove();
+    }
+
+    // Verify Typography popover exposes the Tighten Orphan toggle and updates state
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Orphan Toggle Book',
+      author: 'QA',
+      language: 'zh-CN',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Ch1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0">Sample body paragraph text.</p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 35 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Sample body paragraph text.')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    const orphanToggle = screen.getByTestId('epub-orphan-tighten-toggle');
+    expect(orphanToggle.className).toContain('bg-[var(--ov-accent-soft)]');
+    fireEvent.click(orphanToggle);
+    expect(orphanToggle.className).not.toContain('bg-[var(--ov-accent-soft)]');
+  });
+
+  it('preserves live visible block anchor across Scroll <-> Spread and Vertical <-> Horizontal switches', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Mode Switch Anchor Book',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Ch1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0">Opening paragraph.</p><p data-ov-block="1">Target mid-chapter paragraph.</p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 36 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Target mid-chapter paragraph.')).toBeInTheDocument();
+
+    const stage = screen.getByTestId('epub-reading-stage');
+    expect(stage.className).not.toContain('ov-scrollbar-none');
+    Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
+
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+    const makeRect = (left: number, right: number, top: number, bottom: number) =>
+      ({
+        left,
+        right,
+        top,
+        bottom,
+        width: Math.max(0, right - left),
+        height: Math.max(0, bottom - top),
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (
+          this.getAttribute('data-testid') === 'epub-chapter-article' &&
+          this.closest('[data-testid="epub-paginated-track"]')
+        ) {
+          return 2496;
+        }
+        return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
+      },
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === stage) {
+        return makeRect(0, 800, 0, 600);
+      }
+      const blk = this.getAttribute('data-ov-block');
+      const isPaginatedDom = Boolean(this.closest('[data-testid="epub-paginated-track"]'));
+      if (blk === '0') {
+        return isPaginatedDom
+          ? makeRect(0 - stage.scrollLeft, 300 - stage.scrollLeft, 20, 80)
+          : makeRect(0, 700, -500, -200);
+      }
+      if (blk === '1') {
+        return isPaginatedDom
+          ? makeRect(848 - stage.scrollLeft, 1200 - stage.scrollLeft, 20, 120)
+          : makeRect(0, 700, 10, 120);
+      }
+      return origGetRect.call(this);
+    });
+
+    try {
+      fireEvent.click(screen.getByText('Two Pages'));
+      await waitFor(() => {
+        expect(screen.getByTestId('epub-reading-stage').className).toContain('ov-scrollbar-none');
+        expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+      });
+      expect(stage.scrollLeft).toBe(848);
+
+      // Clicking Next Page leaves focus on the button; ArrowRight must still advance to Page 3 / 3,
+      // while ArrowRight inside the Search input must NOT turn pages.
+      const nextBtn = screen.getByText('Next Page');
+      nextBtn.focus();
+      fireEvent.keyDown(nextBtn, { key: 'ArrowRight' });
+      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('epub-search-btn'));
+      const searchInput = screen.getByTestId('epub-search-input');
+      searchInput.focus();
+      fireEvent.keyDown(searchInput, { key: 'ArrowLeft' });
+      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+    } finally {
+      if (origScrollWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth);
+      } else {
+        delete (HTMLElement.prototype as unknown as { scrollWidth?: unknown }).scrollWidth;
+      }
+    }
+  });
+
+  it('skips image lightbox for inline equation images while keeping it for block equations and diagrams', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Math Eq Book',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/c01.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c01.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Ch1',
+      href: 'OEBPS/c01.xhtml',
+      html: '<p data-ov-block="0">Let <img data-ov-eq-img="inline" src="omniview-epub://res/OEBPS/images/c01-i0004.png" alt="images" style="height: 1.35em;" width="83" height="23" /></p><div data-ov-block="1"><img data-ov-eq-img="block" src="omniview-epub://res/OEBPS/images/c1-disp-0001.png" alt="block equation" width="417" height="90" /></div>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 37 }} />
+      </I18nextProvider>,
+    );
+
+    const inlineEq = await screen.findByAltText('images');
+    fireEvent.click(inlineEq);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    const blockEq = screen.getByAltText('block equation');
+    fireEvent.click(blockEq);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
 });

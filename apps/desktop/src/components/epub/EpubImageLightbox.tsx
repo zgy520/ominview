@@ -59,7 +59,7 @@ export function EpubImageLightbox({ media, onClose }: EpubImageLightboxProps) {
           e.stopPropagation();
           setZoomed((z) => !z);
         }}
-        className={`flex items-center justify-center overflow-auto rounded-lg ${
+        className={`flex items-center-safe justify-center-safe overflow-auto rounded-lg ${
           zoomed ? 'max-h-[90vh] max-w-[95vw] cursor-zoom-out' : 'max-h-[85vh] max-w-[92vw] cursor-zoom-in'
         }`}
       >

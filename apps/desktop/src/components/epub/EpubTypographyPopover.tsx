@@ -17,6 +17,7 @@ interface EpubTypographyPopoverProps {
   styleMode: EpubStyleMode;
   textAlign: EpubTextAlign;
   hyphens: boolean;
+  orphanTighten: boolean;
   measureWidth: EpubMeasureWidth;
   writingMode: EpubWritingMode;
   verticalStepMode: EpubVerticalStepMode;
@@ -27,6 +28,7 @@ interface EpubTypographyPopoverProps {
   onChangeStyleMode: (next: EpubStyleMode) => void;
   onChangeTextAlign: (next: EpubTextAlign) => void;
   onToggleHyphens: () => void;
+  onToggleOrphanTighten: () => void;
   onChangeMeasureWidth: (next: EpubMeasureWidth) => void;
   onChangeWritingMode: (next: EpubWritingMode) => void;
   onChangeVerticalStepMode: (next: EpubVerticalStepMode) => void;
@@ -42,6 +44,7 @@ export function EpubTypographyPopover({
   styleMode,
   textAlign,
   hyphens,
+  orphanTighten,
   measureWidth,
   writingMode,
   verticalStepMode,
@@ -52,6 +55,7 @@ export function EpubTypographyPopover({
   onChangeStyleMode,
   onChangeTextAlign,
   onToggleHyphens,
+  onToggleOrphanTighten,
   onChangeMeasureWidth,
   onChangeWritingMode,
   onChangeVerticalStepMode,
@@ -226,18 +230,32 @@ export function EpubTypographyPopover({
         </div>
       </div>
 
-      <button
-        type="button"
-        data-testid="epub-hyphens-toggle"
-        onClick={onToggleHyphens}
-        className={`rounded-md border px-2 py-1 text-center transition-colors ${
-          hyphens
-            ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] text-[var(--ov-popover-fg)]'
-            : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
-        }`}
-      >
-        {t('epub_viewer.hyphens_auto')}
-      </button>
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          data-testid="epub-hyphens-toggle"
+          onClick={onToggleHyphens}
+          className={`rounded-md border px-2 py-1 text-center transition-colors ${
+            hyphens
+              ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] text-[var(--ov-popover-fg)]'
+              : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
+          }`}
+        >
+          {t('epub_viewer.hyphens_auto')}
+        </button>
+        <button
+          type="button"
+          data-testid="epub-orphan-tighten-toggle"
+          onClick={onToggleOrphanTighten}
+          className={`rounded-md border px-2 py-1 text-center transition-colors ${
+            orphanTighten
+              ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] text-[var(--ov-popover-fg)]'
+              : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
+          }`}
+        >
+          {t('epub_viewer.orphan_tighten')}
+        </button>
+      </div>
 
       {writingMode === 'vertical' && (
         <div className="flex items-center justify-between gap-2 border-t border-[var(--ov-border-subtle)] pt-2">

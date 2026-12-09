@@ -580,6 +580,7 @@
     "align_justify": "両端",
     "align_start": "左揃え",
     "hyphens_auto": "ハイフン",
+    "orphan_tighten": "ぶら下げ詰め",
     "measure_width": "行長",
     "measure_narrow": "狭め",
     "measure_normal": "標準",

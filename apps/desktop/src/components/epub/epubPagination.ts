@@ -83,6 +83,7 @@ export function parsePersistedEpubState(
       ? raw.textAlign
       : 'auto';
   const hyphens = typeof raw.hyphens === 'boolean' ? raw.hyphens : false;
+  const orphanTighten = typeof raw.orphanTighten === 'boolean' ? raw.orphanTighten : true;
   const measureWidth: EpubMeasureWidth =
     raw.measureWidth === 'narrow' || raw.measureWidth === 'wide' || raw.measureWidth === 'normal'
       ? raw.measureWidth
@@ -105,10 +106,70 @@ export function parsePersistedEpubState(
     styleMode,
     textAlign,
     hyphens,
+    orphanTighten,
     measureWidth,
     tocOpen,
     pageIndex,
   };
+}
+
+/**
+ * Captures the first visible `[data-ov-block]` index in `stage` synchronously from current DOM
+ * geometry so mode/direction switches never depend on laggy React state or get clobbered by
+ * subsequent programmatic scroll resets.
+ */
+export function captureVisibleBlockIndex(
+  stage: HTMLElement,
+  article: HTMLElement,
+  writingMode: EpubWritingMode,
+  isPaginated: boolean,
+  fallbackBlockIndex: number,
+): number {
+  const blocks = Array.from(article.querySelectorAll<HTMLElement>('[data-ov-block]'));
+  if (blocks.length === 0) return fallbackBlockIndex;
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.width <= 0 && stageRect.height <= 0) return fallbackBlockIndex;
+
+  for (const el of blocks) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) continue;
+    const visibleInFlow =
+      writingMode === 'vertical'
+        ? rect.right >= stageRect.left + 2 && rect.left <= stageRect.right - 2
+        : isPaginated
+          ? rect.right > stageRect.left + 2 &&
+            rect.left < stageRect.right - 2 &&
+            rect.bottom > stageRect.top + 2
+          : rect.bottom >= stageRect.top + 4;
+    if (visibleInFlow) {
+      const parsed = Number(el.getAttribute('data-ov-block'));
+      return Number.isNaN(parsed) ? fallbackBlockIndex : parsed;
+    }
+  }
+  return fallbackBlockIndex;
+}
+
+/**
+ * Computes the column-container height for paginated EPUB reading: leaves a small integer-aligned
+ * vertical safety band (`paddingBlock` inside `article` handles ascender/descender clearance)
+ * while respecting minimum reader dimensions.
+ */
+export function computePaginatedColumnHeight(
+  stageHeightPx: number,
+  fontSizePx: number,
+  lineHeightRatio: number,
+): number {
+  const safeH = Math.max(240, Math.floor(stageHeightPx));
+  const linePx = Math.max(16, fontSizePx * lineHeightRatio);
+  const verticalPad = 8; // 4px top + 4px bottom inside article
+  const usable = Math.max(linePx, safeH - verticalPad);
+  const fullLines = Math.floor(usable / linePx);
+  if (fullLines < 4) {
+    return safeH;
+  }
+  const quantized = Math.floor(fullLines * linePx) + verticalPad;
+  // Never shrink by more than one line height; keep within [240, safeH].
+  return Math.max(240, Math.min(safeH, quantized));
 }
 
 export function resolvePageScrollLeft(

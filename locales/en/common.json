@@ -580,6 +580,7 @@
     "align_justify": "Justify",
     "align_start": "Left",
     "hyphens_auto": "Hyphens",
+    "orphan_tighten": "Tighten Orphan",
     "measure_width": "Measure",
     "measure_narrow": "Cozy",
     "measure_normal": "Standard",
