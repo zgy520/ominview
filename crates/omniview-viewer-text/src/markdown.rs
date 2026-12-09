@@ -1,15 +1,28 @@
 use omniview_core::CancelToken;
-use pulldown_cmark::{html, BlockQuoteKind, CowStr, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, BlockQuoteKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
+mod autolink;
 mod footnotes;
+mod sanitize;
 mod slug;
 mod source_map;
 
 /// Events between cancellation checks while rendering.
 const CANCEL_CHECK_INTERVAL: usize = 1024;
 
+/// Link target substituted for unsafe URLs (`javascript:` …); the reader ignores it.
+const BLOCKED_HREF: &str = "#blocked-unsafe-url";
+
+/// Scheme of safe local relative image paths, hydrated by the reader via `omniview-asset://`.
+const LOCAL_IMAGE_SCHEME: &str = "omniview-md-rel";
+
 /// Renders Markdown to XSS-safe HTML:
-/// - Strips all raw HTML blocks/inlines and unsafe URL schemes.
+/// - Keeps raw HTML only through a strict whitelist (`<details>`, `<kbd>`, `<sup>`, aligned
+///   images …): scripts, event handlers, styles, embeds and unsafe URL schemes are removed, and
+///   author ids are namespaced (`ov-md-user-*`).
+/// - Never lets a remote image load by itself: its URL travels in `data-md-remote-src` until
+///   the reader opts in.
+/// - Turns bare URLs, `www.` hosts and e-mail addresses into links (GFM autolink literals).
 /// - Parses leading YAML frontmatter into a clean read-only metadata card.
 /// - Enables GFM tables, strikethrough, tasklists, footnotes, and GitHub Alerts (`> [!NOTE]`).
 /// - Injects deterministic heading IDs (`ov-md-h-{n}`) plus GitHub-compatible slugs
@@ -51,6 +64,16 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
     // Whether each open table got a line-tagged wrapper.
     let mut table_wraps: Vec<bool> = Vec::new();
     let mut transformed: Vec<Event<'_>> = Vec::new();
+    // Any raw HTML in the source switches on whole-document sanitizing.
+    let mut has_raw_html = false;
+    // A text run is linkified as a whole: the parser may split it into several events.
+    let mut pending_text: Vec<CowStr<'_>> = Vec::new();
+    // Contexts whose text never becomes an autolink: links/image alt text, code blocks and
+    // raw `<a>` / `<code>`-like elements.
+    let mut link_depth: usize = 0;
+    let mut code_block_depth: usize = 0;
+    let mut raw_no_link_depth: usize = 0;
+    let mut remote_image: Option<RemoteImage<'_>> = None;
 
     for (index, (event, range)) in Parser::new_ext(body, options)
         .into_offset_iter()
@@ -59,15 +82,40 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
         if index % CANCEL_CHECK_INTERVAL == 0 && cancel.is_some_and(CancelToken::is_cancelled) {
             return None;
         }
+        // A remote image collapses into one tag carrying its alt text.
+        if let Some(image) = remote_image.as_mut() {
+            if image.absorb(&event) {
+                if let Some(done) = remote_image.take() {
+                    transformed.push(done.into_event());
+                }
+            }
+            continue;
+        }
+        if !matches!(event, Event::Text(_)) {
+            flush_text(&mut pending_text, &mut transformed);
+        }
         let source_line =
             (footnote_depth == 0).then(|| line_index.line_of(body_offset + range.start));
         match event {
-            Event::Html(_) | Event::InlineHtml(_) => {}
+            Event::Html(raw) => {
+                has_raw_html = true;
+                transformed.push(Event::Html(raw));
+            }
+            Event::InlineHtml(raw) => {
+                has_raw_html = true;
+                raw_no_link_depth = track_raw_no_link(&raw, raw_no_link_depth);
+                transformed.push(Event::InlineHtml(raw));
+            }
             Event::Text(text) => {
                 if let Some((_, heading_text)) = open_heading.as_mut() {
                     heading_text.push_str(&text);
                 }
-                transformed.push(Event::Text(text));
+                if link_depth == 0 && code_block_depth == 0 && raw_no_link_depth == 0 {
+                    pending_text.push(text);
+                } else {
+                    flush_text(&mut pending_text, &mut transformed);
+                    transformed.push(Event::Text(text));
+                }
             }
             Event::Code(code) => {
                 if let Some((_, heading_text)) = open_heading.as_mut() {
@@ -171,10 +219,11 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
                 title,
                 id,
             }) => {
+                link_depth += 1;
                 let safe_dest = if is_safe_url(&dest_url) {
                     dest_url
                 } else {
-                    "#blocked-unsafe-url".into()
+                    BLOCKED_HREF.into()
                 };
                 transformed.push(Event::Start(Tag::Link {
                     link_type,
@@ -183,26 +232,50 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
                     id,
                 }));
             }
+            Event::End(TagEnd::Link) => {
+                link_depth = link_depth.saturating_sub(1);
+                transformed.push(Event::End(TagEnd::Link));
+            }
             Event::Start(Tag::Image {
                 link_type,
                 dest_url,
                 title,
                 id,
             }) => {
-                if let Some(resolved_dest) = resolve_safe_image_url(&dest_url) {
+                if is_remote_image_url(&dest_url) {
+                    remote_image = Some(RemoteImage::new(dest_url, title));
+                    continue;
+                }
+                link_depth += 1;
+                if let Some(local_src) = local_image_src(&dest_url) {
                     transformed.push(Event::Start(Tag::Image {
                         link_type,
-                        dest_url: resolved_dest,
+                        dest_url: CowStr::from(local_src),
                         title,
                         id,
                     }));
                 }
             }
+            Event::End(TagEnd::Image) => {
+                link_depth = link_depth.saturating_sub(1);
+                transformed.push(Event::End(TagEnd::Image));
+            }
             Event::Start(tag @ (Tag::Paragraph | Tag::List(_) | Tag::Item | Tag::CodeBlock(_))) => {
+                if matches!(tag, Tag::CodeBlock(_)) {
+                    code_block_depth += 1;
+                }
                 push_block_start(&mut transformed, tag, source_line)
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                code_block_depth = code_block_depth.saturating_sub(1);
+                transformed.push(Event::End(TagEnd::CodeBlock));
             }
             other => transformed.push(other),
         }
+    }
+    flush_text(&mut pending_text, &mut transformed);
+    if let Some(unterminated) = remote_image.take() {
+        transformed.push(unterminated.into_event());
     }
 
     let (transformed, footnotes_html) = footnotes::relocate_footnotes(transformed);
@@ -215,7 +288,127 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
     html_out.push_str(&frontmatter_html);
     html::push_html(&mut html_out, transformed.into_iter());
     html_out.push_str(&footnotes_html);
+    if has_raw_html {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return None;
+        }
+        html_out = sanitize::sanitize_document(&html_out);
+    }
     Some(html_out)
+}
+
+/// A remote image being collected: its URL, title and plain alt text.
+struct RemoteImage<'a> {
+    url: CowStr<'a>,
+    title: CowStr<'a>,
+    alt: String,
+    /// Images nested in the alt text (CommonMark allows them; only their text counts).
+    nested: usize,
+}
+
+impl<'a> RemoteImage<'a> {
+    fn new(url: CowStr<'a>, title: CowStr<'a>) -> Self {
+        Self {
+            url,
+            title,
+            alt: String::new(),
+            nested: 0,
+        }
+    }
+
+    /// Takes the next event inside the image; returns `true` at the image's end.
+    fn absorb(&mut self, event: &Event<'_>) -> bool {
+        match event {
+            Event::Start(Tag::Image { .. }) => self.nested += 1,
+            Event::End(TagEnd::Image) if self.nested == 0 => return true,
+            Event::End(TagEnd::Image) => self.nested -= 1,
+            Event::Text(text) | Event::Code(text) => self.alt.push_str(text),
+            Event::SoftBreak | Event::HardBreak => self.alt.push(' '),
+            _ => {}
+        }
+        false
+    }
+
+    /// The image without `src`: nothing is fetched until the reader opts in.
+    fn into_event(self) -> Event<'a> {
+        let mut tag = format!(
+            r#"<img {}="{}" alt="{}""#,
+            sanitize::REMOTE_SRC_ATTR,
+            escape_html(self.url.trim()),
+            escape_html(&self.alt)
+        );
+        if !self.title.is_empty() {
+            tag.push_str(&format!(r#" title="{}""#, escape_html(&self.title)));
+        }
+        tag.push_str(" />");
+        Event::InlineHtml(CowStr::from(tag))
+    }
+}
+
+/// Emits a pending text run, with bare URLs and e-mail addresses turned into links.
+fn flush_text<'a>(pending: &mut Vec<CowStr<'a>>, out: &mut Vec<Event<'a>>) {
+    let text = match pending.len() {
+        0 => return,
+        1 => pending.remove(0),
+        _ => CowStr::from(
+            pending
+                .drain(..)
+                .map(|t| t.into_string())
+                .collect::<String>(),
+        ),
+    };
+    let Some(segments) = autolink::split(&text) else {
+        out.push(Event::Text(text));
+        return;
+    };
+    for segment in segments {
+        match segment {
+            autolink::Segment::Text(plain) => {
+                out.push(Event::Text(CowStr::from(plain.to_string())))
+            }
+            autolink::Segment::Url { text: label, href } => {
+                push_link(out, LinkType::Autolink, href, label)
+            }
+            autolink::Segment::Email(address) => {
+                push_link(out, LinkType::Email, address.to_string(), address)
+            }
+        }
+    }
+}
+
+fn push_link<'a>(out: &mut Vec<Event<'a>>, link_type: LinkType, href: String, label: &str) {
+    out.push(Event::Start(Tag::Link {
+        link_type,
+        dest_url: CowStr::from(href),
+        title: CowStr::Borrowed(""),
+        id: CowStr::Borrowed(""),
+    }));
+    out.push(Event::Text(CowStr::from(label.to_string())));
+    out.push(Event::End(TagEnd::Link));
+}
+
+/// Tracks raw HTML elements whose text must not be linkified (`<a>`, `<code>`, `<pre>`,
+/// `<kbd>`, `<samp>`), returning the new nesting depth.
+fn track_raw_no_link(raw: &str, depth: usize) -> usize {
+    let tag = raw.trim();
+    let (closing, rest) = match tag.strip_prefix("</") {
+        Some(rest) => (true, rest),
+        None => match tag.strip_prefix('<') {
+            Some(rest) => (false, rest),
+            None => return depth,
+        },
+    };
+    let name_len = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    let name = rest[..name_len].to_ascii_lowercase();
+    if !matches!(name.as_str(), "a" | "code" | "pre" | "kbd" | "samp") {
+        depth
+    } else if closing {
+        depth.saturating_sub(1)
+    } else if tag.ends_with("/>") {
+        depth
+    } else {
+        depth + 1
+    }
 }
 
 /// Pushes a block start, as line-tagged raw HTML when the block has a source line.
@@ -354,16 +547,20 @@ fn is_safe_url(url: &str) -> bool {
     true
 }
 
-fn resolve_safe_image_url<'a>(url: &CowStr<'a>) -> Option<CowStr<'a>> {
+fn is_remote_image_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// `omniview-md-rel://` source for a safe local relative image path; `None` for schemes,
+/// absolute paths and directory traversal.
+fn local_image_src(url: &str) -> Option<String> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return Some(url.clone());
-    }
-    // Block javascript:, data:, file:, etc.
+    // Block javascript:, data:, file:, http(s): (remote images are handled separately), etc.
     if let Some((scheme, _)) = lower.split_once(':') {
         if !scheme.contains('/') && !scheme.contains('\\') {
             return None;
@@ -388,7 +585,7 @@ fn resolve_safe_image_url<'a>(url: &CowStr<'a>) -> Option<CowStr<'a>> {
             return None;
         }
     }
-    Some(CowStr::from(format!("omniview-md-rel://{cleaned}")))
+    Some(format!("{LOCAL_IMAGE_SCHEME}://{cleaned}"))
 }
 
 #[cfg(test)]
@@ -608,7 +805,226 @@ mod tests {
         assert!(html.contains("Do not bypass security checks."));
         assert!(html.contains("omniview-md-rel://images/arch.png"));
         assert!(!html.contains("secret.png"));
-        assert!(html.contains("https://example.com/a.png"));
+        assert!(
+            html.contains(r#"<img data-md-remote-src="https://example.com/a.png" alt="Web" />"#)
+        );
+        assert!(!html.contains(r#" src="https://"#));
         assert!(html.contains("Footnote detail."));
+    }
+
+    #[test]
+    fn keeps_whitelisted_readme_html_with_nested_markdown() {
+        let md = concat!(
+            "<p align=\"center\"><img src=\"docs/logo.png\" width=\"200\" alt=\"Logo\"></p>\n\n",
+            "<details open>\n",
+            "<summary>Press <kbd>Ctrl</kbd>+<kbd>K</kbd></summary>\n\n",
+            "Inner **markdown** with H<sub>2</sub>O and x<sup>2</sup>.\n\n",
+            "</details>\n\n",
+            "Line<br>break and <mark>marked</mark> <abbr title=\"HyperText\">HTML</abbr>\n\n",
+            "<a name=\"install\"></a>\n\n",
+            "## Install\n",
+        );
+        let html = render_markdown_safe(md);
+        for expected in [
+            r#"<p align="center"><img src="omniview-md-rel://docs/logo.png" width="200" alt="Logo"></p>"#,
+            r#"<details open="">"#,
+            "<summary>Press <kbd>Ctrl</kbd>+<kbd>K</kbd></summary>",
+            r#"Inner <strong>markdown</strong> with H<sub>2</sub>O and x<sup>2</sup>."#,
+            "</details>",
+            "Line<br>break and <mark>marked</mark>",
+            r#"<abbr title="HyperText">HTML</abbr>"#,
+            r#"<a name="ov-md-user-install"></a>"#,
+            r#"<h2 id="ov-md-h-0" data-source-line="13" data-md-slug="install">Install</h2>"#,
+        ] {
+            assert!(html.contains(expected), "missing {expected}\n{html}");
+        }
+    }
+
+    #[test]
+    fn removes_scripts_handlers_embeds_styles_and_unsafe_urls_from_raw_html() {
+        let md = concat!(
+            "<script>alert(1)</script>\n\n",
+            "<img src=x onerror=alert(1)> <img src=\"//cdn.example/pixel.gif\"> ",
+            "<img src=\"data:image/png;base64,AAAA\"> <img src=\"../secret.png\">\n\n",
+            "<a href=\"javascript:alert(1)\">js</a> <a href=\"vbscript:x\">vb</a> ",
+            "<a href=\"data:text/html,x\">data</a> <a href=\"omniview-md-rel://x\">rel</a>\n\n",
+            "<iframe src=\"https://evil.example\"></iframe>\n\n",
+            "<svg onload=alert(1)><circle/></svg>\n\n",
+            "<div style=\"position:fixed;inset:0\" onclick=\"steal()\" class=\"fixed inset-0\">overlay</div>\n\n",
+            "<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example\">\n\n",
+            "<base href=\"https://evil.example/\">\n\n",
+            "<form action=\"https://evil.example\"><input type=\"text\" name=\"q\" value=\"v\">",
+            "<button formaction=\"https://evil.example\">go</button></form>\n\n",
+            "<object data=\"x.swf\"></object><embed src=\"x.swf\">\n\n",
+            "<style>body{display:none}</style>\n\n",
+            "<!-- secret comment -->\n\n",
+            "<div id=\"root\" role=\"button\">dup</div>\n\n",
+            "<img data-md-remote-src=\"javascript:alert(2)\" alt=\"spoof\">\n",
+        );
+        let html = render_markdown_safe(md);
+        let lower = html.to_ascii_lowercase();
+        for banned in [
+            "<script",
+            "alert(",
+            "onerror",
+            "onclick",
+            "onload",
+            "steal",
+            "javascript:",
+            "vbscript:",
+            "data:",
+            "<iframe",
+            "<svg",
+            "<meta",
+            "<base",
+            "<form",
+            "<button",
+            "<object",
+            "<embed",
+            "<style",
+            "display:none",
+            "secret",
+            "position:fixed",
+            "inset-0",
+            "evil.example",
+            "cdn.example",
+            "x.swf",
+            "role=",
+        ] {
+            assert!(!lower.contains(banned), "leaked {banned}\n{html}");
+        }
+        assert!(html.contains(r#"<img src="omniview-md-rel://x">"#));
+        assert!(
+            html.contains(r#"<input type="checkbox" disabled="">"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"<div id="ov-md-user-root">dup</div>"#));
+        assert!(html.contains(r##"<a href="#blocked-unsafe-url">rel</a>"##));
+        assert!(html.contains("overlay") && html.contains("go"));
+        assert!(html.contains(r#"<img alt="spoof">"#));
+    }
+
+    /// Values of `attr` in document order.
+    fn attribute_values(html: &str, attr: &str) -> Vec<String> {
+        let needle = format!(r#" {attr}=""#);
+        html.split(needle.as_str())
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').expect("closing quote")].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn sanitizing_keeps_every_renderer_attribute() {
+        let md = concat!(
+            "---\ntitle: T\n---\n\n",
+            "# Title\n\n",
+            "> [!NOTE]\n> n\n\n",
+            "- [x] done\n- [ ] todo\n\n",
+            "| L | C | R |\n|:--|:-:|--:|\n| 1 | 2 | 3 |\n\n",
+            "```rust\nfn main() {}\n```\n\n",
+            "3. third\n\n",
+            "![Local](img/a.png \"Tip\") ![Remote](https://example.com/r.png)\n\n",
+            "Text[^1] https://auto.example\n\n",
+            "[^1]: Note.\n",
+        );
+        let plain = render_markdown_safe(md);
+        let sanitized = render_markdown_safe(&format!("{md}\n<br>\n"));
+        assert_ne!(plain, sanitized, "the raw <br> must trigger sanitizing");
+        for attr in [
+            "id",
+            "class",
+            "role",
+            "style",
+            "href",
+            "src",
+            "alt",
+            "title",
+            "start",
+            "type",
+            "checked",
+            "data-source-line",
+            "data-md-slug",
+            "data-md-alert",
+            "data-md-alert-title",
+            "data-md-fnref",
+            "data-md-fn-backref",
+            "data-md-remote-src",
+            "data-testid",
+        ] {
+            assert_eq!(
+                attribute_values(&plain, attr),
+                attribute_values(&sanitized, attr),
+                "attribute {attr}\n{sanitized}"
+            );
+        }
+        assert!(sanitized.contains(r#"<th style="text-align: center">C</th>"#));
+    }
+
+    #[test]
+    fn remote_images_never_carry_a_src() {
+        let md = concat!(
+            "![md](https://a.example/md.png \"T\") ![insecure](http://b.example/i.png)\n\n",
+            "<img src=\"https://img.shields.io/badge/ci-passing-green.svg\" alt=\"CI\">\n",
+            "<picture><source srcset=\"https://a.example/dark.png\" media=\"(prefers-color-scheme: dark)\">",
+            "<img src=\"HTTPS://a.example/light.png\" alt=\"logo\"></picture>\n",
+        );
+        let html = render_markdown_safe(md);
+        assert!(!html.to_ascii_lowercase().contains(" src=\"http"), "{html}");
+        assert!(!html.contains("srcset") && !html.contains("<source"));
+        assert_eq!(
+            attribute_values(&html, "data-md-remote-src"),
+            [
+                "https://a.example/md.png",
+                "http://b.example/i.png",
+                "https://img.shields.io/badge/ci-passing-green.svg",
+                "HTTPS://a.example/light.png",
+            ]
+        );
+        assert!(html.contains(r#"alt="md" title="T""#));
+        assert!(html.contains("<picture>"));
+
+        // Without raw HTML the remote image is written directly, alt text included.
+        let plain = render_markdown_safe("![A *b* `c`](https://x.example/p.png)\n");
+        assert!(
+            plain.contains(r#"<img data-md-remote-src="https://x.example/p.png" alt="A b c" />"#)
+        );
+    }
+
+    #[test]
+    fn links_bare_urls_except_in_code_and_existing_links() {
+        let md = concat!(
+            "Visit https://example.com/docs, or www.rust-lang.org. Mail team@example.org.\n\n",
+            "详见 https://a.com/x，谢谢\n\n",
+            "`https://code.example` and [see https://in.link](https://target.example)\n\n",
+            "```\nhttps://block.example\n```\n\n",
+            "# Heading https://heading.example\n\n",
+            "Split &amp; https://after-entity.example/a_b_c path\n",
+        );
+        let html = render_markdown_safe(md);
+        for expected in [
+            r#"Visit <a href="https://example.com/docs">https://example.com/docs</a>, or "#,
+            r#"<a href="https://www.rust-lang.org">www.rust-lang.org</a>. Mail "#,
+            r#"<a href="mailto:team@example.org">team@example.org</a>."#,
+            r#"详见 <a href="https://a.com/x">https://a.com/x</a>，谢谢"#,
+            "<code>https://code.example</code>",
+            r#"<a href="https://target.example">see https://in.link</a>"#,
+            "<code>https://block.example\n</code>",
+            r#"Heading <a href="https://heading.example">https://heading.example</a></h1>"#,
+            r#"Split &amp; <a href="https://after-entity.example/a_b_c">https://after-entity.example/a_b_c</a> path"#,
+        ] {
+            assert!(html.contains(expected), "missing {expected}\n{html}");
+        }
+        assert!(!html.contains(r#"href="https://in.link""#));
+        assert!(!html.contains(r#"href="https://block.example""#));
+        assert!(!html.contains(r#"href="https://code.example""#));
+    }
+
+    #[test]
+    fn raw_anchors_and_code_elements_are_not_linkified() {
+        let md = "<a href=\"https://raw.example\">https://raw-anchor.example</a> and <code>https://raw-code.example</code> then https://free.example\n";
+        let html = render_markdown_safe(md);
+        assert!(html.contains(r#"<a href="https://raw.example">https://raw-anchor.example</a>"#));
+        assert!(html.contains("<code>https://raw-code.example</code>"));
+        assert!(html.contains(r#"<a href="https://free.example">https://free.example</a>"#));
     }
 }

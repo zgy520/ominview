@@ -10,6 +10,7 @@ import { OfficeViewer } from '../components/OfficeViewer';
 import { PdfViewer } from '../components/PdfViewer';
 import { PdfPropertiesModal } from '../components/pdf/PdfPropertiesModal';
 import { TextViewer } from '../components/TextViewer';
+import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -351,6 +352,44 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     // The footnote target flash is a separate visual state; the layout must hold there too.
     fireEvent.click(within(article).getByRole('link', { name: '1' }));
     expect(article.querySelector('#ov-md-fn-1')).toHaveClass('ov-md-target-flash');
+    assertNoLayoutViolations();
+  });
+
+  it('Markdown reader: remote image placeholders, privacy banner and raw HTML with long German labels', async () => {
+    resetRemoteImageConsent();
+    const longHost = `${'cdn-'.repeat(20)}images.example.com`;
+    mockTextDocument(['# Remote'], { isMarkdown: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
+      [
+        `<h1 id="ov-md-h-0" data-md-slug="remote">${LONG_KEY}</h1>`,
+        `<p align="center"><a href="https://github.com/${LONG_ID}"><img data-md-remote-src="https://${longHost}/${LONG_ID}.svg" alt=""></a> `,
+        `<img data-md-remote-src="https://${longHost}/badge.svg" alt="${LONG_WORDS}"> `,
+        `<img data-md-remote-src="http://${longHost}/insecure.png" alt="${LONG_KEY}"></p>`,
+        `<details open=""><summary>${LONG_WORDS} <kbd>${LONG_KEY}</kbd></summary><p>${LONG_VALUE}</p></details>`,
+        `<table><tbody><tr><td width="50%">${LONG_ID}</td><td>${LONG_URI}</td></tr></tbody></table>`,
+      ].join(''),
+    );
+    presetTextView(528, { viewMode: 'markdown', mdTocOpen: true });
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <TextViewer tab={textTab(528, 'remote.md', 'md')} />
+      </I18nextProvider>,
+    );
+
+    const banner = await screen.findByTestId('md-remote-images-banner');
+    expect(banner).toHaveTextContent('3 externe Bilder wurden zum Schutz Ihrer Privatsphäre blockiert');
+    await waitFor(() => expect(screen.getAllByTestId('md-remote-image')).toHaveLength(3));
+    expect(screen.getAllByTestId('md-remote-image')[0]).toHaveTextContent(longHost);
+    assertNoLayoutViolations();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Externe Bilder laden' }));
+    expect(screen.queryByTestId('md-remote-images-banner')).not.toBeInTheDocument();
+    const [insecure] = screen
+      .getAllByTestId('md-remote-image')
+      .filter((el) => el.dataset.state === 'insecure');
+    expect(insecure).toHaveAttribute('title', `Unsicheres (HTTP-)Bild nicht geladen: ${longHost}`);
     assertNoLayoutViolations();
   });
 

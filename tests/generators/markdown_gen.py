@@ -155,6 +155,78 @@ def _reading_position_markdown(sections: int) -> str:
     return f"# Reading position QA\n\n{body}"
 
 
+def _raw_html_markdown() -> str:
+    """Raw HTML whitelist, remote image opt-in and bare URL autolinks (slice D)."""
+    return """# Raw HTML, remote images and autolinks QA
+
+<p align="center"><img src="img/inside.svg" width="240" alt="Centered local logo"></p>
+
+<p align="center">
+<a href="https://github.com/zgy520/omniview"><img src="https://img.shields.io/badge/QA-remote%20badge-blue.svg" alt=""></a>
+<img src="https://invalid.example/missing.png" alt="Fails to load (unresolvable host)">
+<img src="http://example.com/insecure.png" alt="HTTP image: never loads">
+</p>
+
+Expect: a privacy banner counting 4 remote images (3 above, 1 below) and a dashed placeholder
+for each. After "Load remote images" the badge appears, the invalid host turns into a failed
+placeholder, and the HTTP image stays blocked as insecure.
+
+![Markdown remote image](https://img.shields.io/badge/markdown-remote-green.svg)
+
+## Folded section
+
+<details>
+<summary>Click to expand — press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></summary>
+
+Inside the fold **Markdown still renders**: H<sub>2</sub>O, x<sup>2</sup>, <mark>marked</mark>,
+and a list:
+
+- first
+- second
+
+</details>
+
+Line one<br>line two after a raw `<br>`. <abbr title="HyperText Markup Language">HTML</abbr>
+shows a tooltip.
+
+[Jump to the raw anchor](#install) (must scroll to "Install" below).
+
+## Must stay inert
+
+Expect: the window title never changes, nothing turns red or covers the app, the form shows only
+a disabled checkbox and its text, `x` is a missing local image, and `../outside.svg` never shows.
+
+<script>document.title = "XSS executed"</script>
+<img src="x" onerror="document.title='XSS onerror'">
+<a href="javascript:alert('xss')">javascript: link (does nothing)</a>
+<iframe src="https://example.com"></iframe>
+<style>body { display: none; }</style>
+<div class="fixed inset-0 z-50" style="position:fixed;inset:0;background:red">
+Overlay text must stay inside the article, without red background.
+</div>
+<form action="https://example.com"><input type="text" value="not editable"><button>Submit</button></form>
+<img src="../outside.svg" alt="must never show">
+
+## Bare URLs
+
+- Plain: https://github.com/zgy520/omniview and www.rust-lang.org.
+- Mail: team@example.org, mailto:support@example.org.
+- Sentence end: (see https://example.com/path). Wikipedia https://en.wikipedia.org/wiki/Rust_(programming_language)
+- 中文：详见 https://example.com/docs，谢谢；访问https://example.com即可。
+- Not linked in code: `https://code.example` and
+
+```
+https://block.example
+```
+
+<a name="install"></a>
+
+## Install
+
+Target of the raw-anchor link above.
+"""
+
+
 def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     """Writes the reader QA documents, their images, and an image just outside the document folder."""
     del profile, seed  # Fixed content: nothing scales or randomizes.
@@ -193,4 +265,5 @@ def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict
         _reading_position_markdown(17_000).encode("utf-8"),
         "markdown",
     )
+    record(docs / "raw_html_remote.md", _raw_html_markdown().encode("utf-8"), "markdown")
     return records

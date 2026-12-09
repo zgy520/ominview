@@ -2920,6 +2920,7 @@ dependencies = [
 name = "omniview-viewer-text"
 version = "0.1.0"
 dependencies = [
+ "ammonia",
  "chardetng",
  "encoding_rs",
  "memchr",

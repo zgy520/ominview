@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 omniview-core.workspace = true
+ammonia.workspace = true
 chardetng.workspace = true
 encoding_rs.workspace = true
 memchr.workspace = true

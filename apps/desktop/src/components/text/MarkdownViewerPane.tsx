@@ -35,6 +35,16 @@ import {
 } from './utils/markdownPosition';
 import { printMarkdownArticle } from './utils/markdownPrint';
 import {
+  REMOTE_IMAGE_ATTR,
+  REMOTE_IMAGE_PLACEHOLDER_CLASS,
+  REMOTE_IMAGE_STATE_ATTR,
+  grantRemoteImageConsent,
+  hasRemoteImageConsent,
+  isLoadableRemoteImage,
+  remoteImageHost,
+  type RemoteImageState,
+} from './utils/remoteImages';
+import {
   resolveSyntaxLanguage,
   syntaxTokenStyle,
   tokenizeSyntaxLine,
@@ -230,6 +240,10 @@ export function MarkdownViewerPane({
   const [isTruncatedLarge, setIsTruncatedLarge] = useState(false);
   const [previewLineCount, setPreviewLineCount] = useState(2000);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt: string } | null>(null);
+  const [remoteImageCount, setRemoteImageCount] = useState(0);
+  // Consent lives outside React (per document opening); this re-renders after granting it.
+  const [, setRemoteConsentTick] = useState(0);
+  const remoteImagesAllowed = hasRemoteImageConsent(docId);
 
   const copyLabel = t('text_viewer.md_copy_code');
   const copiedLabel = t('text_viewer.json_copied');
@@ -604,6 +618,86 @@ export function MarkdownViewerPane({
     rememberPosition,
   ]);
 
+  // Remote images: a placeholder each until the reader opts in, then `https:` images load.
+  useEffect(() => {
+    const article = articleRef.current;
+    if (!article) {
+      setRemoteImageCount(0);
+      return;
+    }
+    const images = Array.from(
+      article.querySelectorAll<HTMLImageElement>(`img[${REMOTE_IMAGE_ATTR}]`),
+    );
+    setRemoteImageCount(images.length);
+    const cleanups: Array<() => void> = [];
+    for (const img of images) {
+      const url = img.getAttribute(REMOTE_IMAGE_ATTR) ?? '';
+      const host = remoteImageHost(url);
+      const existing = img.previousElementSibling;
+      const placeholder =
+        existing instanceof HTMLElement && existing.classList.contains(REMOTE_IMAGE_PLACEHOLDER_CLASS)
+          ? existing
+          : document.createElement('span');
+      if (placeholder !== existing) {
+        placeholder.className = REMOTE_IMAGE_PLACEHOLDER_CLASS;
+        placeholder.setAttribute('data-testid', 'md-remote-image');
+        img.parentNode?.insertBefore(placeholder, img);
+      }
+      placeholder.textContent = img.getAttribute('alt') || host;
+      const setState = (state: RemoteImageState) => {
+        img.setAttribute(REMOTE_IMAGE_STATE_ATTR, state);
+        placeholder.dataset.state = state;
+        const titleKey =
+          state === 'failed'
+            ? 'text_viewer.md_remote_image_failed_title'
+            : state === 'insecure'
+              ? 'text_viewer.md_remote_image_insecure_title'
+              : 'text_viewer.md_remote_image_blocked_title';
+        placeholder.title = t(titleKey, { host });
+      };
+
+      if (!remoteImagesAllowed) {
+        setState('blocked');
+        continue;
+      }
+      if (!isLoadableRemoteImage(url)) {
+        setState('insecure');
+        continue;
+      }
+      const previous = img.getAttribute(REMOTE_IMAGE_STATE_ATTR);
+      if (previous === 'loaded' || previous === 'failed') {
+        setState(previous);
+        continue;
+      }
+      const onLoad = () => setState('loaded');
+      const onError = () => {
+        img.removeAttribute('src');
+        setState('failed');
+      };
+      img.addEventListener('load', onLoad);
+      img.addEventListener('error', onError);
+      cleanups.push(() => {
+        img.removeEventListener('load', onLoad);
+        img.removeEventListener('error', onError);
+      });
+      setState('loading');
+      if (img.getAttribute('src') !== url) {
+        img.setAttribute('src', url);
+      } else if (img.complete) {
+        // Finished while this effect was being re-run.
+        setState(img.naturalWidth > 0 ? 'loaded' : 'failed');
+      }
+    }
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, [docId, html, remoteImagesAllowed, t]);
+
+  const handleLoadRemoteImages = useCallback(() => {
+    grantRemoteImageConsent(docId);
+    setRemoteConsentTick((n) => n + 1);
+  }, [docId]);
+
   const onReaderSearchCountChangeRef = useRef(onReaderSearchCountChange);
   onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
 
@@ -902,6 +996,25 @@ export function MarkdownViewerPane({
               {t('text_viewer.mode_source')}
             </button>
           )}
+        </div>
+      )}
+      {remoteImageCount > 0 && !remoteImagesAllowed && (
+        <div
+          data-testid="md-remote-images-banner"
+          role="status"
+          className="flex items-center justify-between gap-2 border-b border-[var(--ov-border)] bg-[var(--ov-surface)] px-3 py-1.5 text-xs text-[var(--ov-fg)]"
+        >
+          <span className="min-w-0">
+            {t('text_viewer.md_remote_images_blocked', { count: remoteImageCount })}
+          </span>
+          <button
+            type="button"
+            data-testid="md-remote-images-load-btn"
+            onClick={handleLoadRemoteImages}
+            className="ov-btn-ghost border border-[var(--ov-border)] px-2 text-[11px]"
+          >
+            {t('text_viewer.md_remote_images_load')}
+          </button>
         </div>
       )}
 
