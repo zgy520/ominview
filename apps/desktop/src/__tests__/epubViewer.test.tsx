@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpubViewer } from '../components/EpubViewer';
@@ -367,6 +367,82 @@ describe('EpubViewer component', () => {
     Object.defineProperty(article, 'scrollWidth', { value: 2400, configurable: true });
 
     fireEvent.click(screen.getByText('Prev Page'));
+    expect(await screen.findByText('Body of chapter 1')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+    });
+  });
+
+  it('keeps the last-page intent when the outgoing chapter re-paginates while the previous chapter loads', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Backward Flip Race',
+      author: 'QA Studio',
+      language: 'en',
+      page_progression: 'ltr',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+    });
+    // Chapter 1 is held back until released so the outgoing chapter can re-layout mid-load;
+    // the background prefetch is rejected so the flip always takes the async load path.
+    const gate: { promise: Promise<void> | null; release: () => void } = {
+      promise: null,
+      release: () => {},
+    };
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => {
+      if (idx === 0) {
+        if (!gate.promise) throw new Error('prefetch disabled');
+        await gate.promise;
+      }
+      return {
+        spine_index: idx,
+        title: `Chapter ${idx + 1}`,
+        href: `OEBPS/ch${idx + 1}.xhtml`,
+        html: `<p data-ov-block="0">Body of chapter ${idx + 1}</p>`,
+        css: '',
+        is_fixed_layout: false,
+        prev_index: idx > 0 ? idx - 1 : null,
+        next_index: idx < 1 ? idx + 1 : null,
+      };
+    });
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{
+            ...baseEpubTab,
+            doc_id: 28,
+            view_state: { spineIndex: 1, layout: 'single', pageIndex: 0 },
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('Body of chapter 2')).toBeInTheDocument();
+    const stage = screen.getByTestId('epub-reading-stage');
+    Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
+    const article = screen.getByTestId('epub-chapter-article');
+    Object.defineProperty(article, 'scrollWidth', { value: 2400, configurable: true });
+
+    gate.promise = new Promise<void>((resolve) => {
+      gate.release = resolve;
+    });
+    fireEvent.click(screen.getByText('Prev Page'));
+    // An asset of the outgoing chapter finishes loading while chapter 1 is still in flight.
+    fireEvent.load(article);
+    await act(async () => {
+      gate.release();
+    });
+
     expect(await screen.findByText('Body of chapter 1')).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();

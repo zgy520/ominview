@@ -300,7 +300,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
     await renderWithI18n(<TextViewer tab={textTab(504, 'NOTES.md', 'md')} />);
 
-    expect(await screen.findByTestId('md-article')).toHaveTextContent(LONG_ID);
+    expect(await screen.findByTestId('md-article')).toBeInTheDocument();
+    // The article shell mounts before the rendered HTML arrives.
+    await waitFor(() => expect(screen.getByTestId('md-article')).toHaveTextContent(LONG_ID));
     expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
     expect(screen.getByTestId('log-bookmarks-panel')).toBeInTheDocument();
     assertNoLayoutViolations();

@@ -201,6 +201,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const pendingBlockRef = useRef<number | null>(null);
   const pendingFragmentRef = useRef<string | null>(null);
   const pendingPageEdgeRef = useRef<'start' | 'end' | null>(null);
+  // Spine the pending block/fragment/page-edge intents belong to; a re-layout of the
+  // outgoing chapter (asset load, resize) must not consume them mid-load.
+  const pendingTargetSpineRef = useRef<number | null>(null);
   const pendingSearchTargetRef = useRef<{
     spineIndex: number;
     blockIndex: number;
@@ -497,6 +500,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       targetPageEdge: 'start' | 'end' | null = null,
     ) => {
       const seq = ++chapterLoadSeqRef.current;
+      pendingTargetSpineRef.current = targetSpine;
       pendingBlockRef.current = targetBlock;
       pendingFragmentRef.current = targetFragment;
       pendingPageEdgeRef.current = targetPageEdge;
@@ -654,7 +658,21 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     const article = contentRef.current;
     if (!chapter || !stage || !article) return;
 
+    // Pending intents are only consumed by the chapter they target.
+    const ownsPending =
+      pendingTargetSpineRef.current === null ||
+      pendingTargetSpineRef.current === chapter.spine_index;
+
+    const takePageEdge = (): 'start' | 'end' | null => {
+      if (!ownsPending) return null;
+      const edge = pendingPageEdgeRef.current;
+      pendingPageEdgeRef.current = null;
+      return edge;
+    };
+
     const findPendingTarget = (): HTMLElement | null => {
+      if (!ownsPending) return null;
+      pendingTargetSpineRef.current = null;
       if (pendingFragmentRef.current) {
         const frag = pendingFragmentRef.current;
         pendingFragmentRef.current = null;
@@ -679,8 +697,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       setTotalPages(count);
       setTrackWidth(count * pageStride - COLUMN_GAP);
 
-      const pageEdge = pendingPageEdgeRef.current;
-      pendingPageEdgeRef.current = null;
+      const pageEdge = takePageEdge();
       const pendingTarget = findPendingTarget();
       if (pendingTarget) {
         focusElementInStage(pendingTarget, count, pageStride);
@@ -698,8 +715,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       const count = Math.max(1, Math.ceil(contentW / pageStride));
       setTotalPages(count);
 
-      const pageEdge = pendingPageEdgeRef.current;
-      pendingPageEdgeRef.current = null;
+      const pageEdge = takePageEdge();
       const pendingTarget = findPendingTarget();
       if (pendingTarget) {
         focusElementInStage(pendingTarget, count, pageStride);
@@ -712,7 +728,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     } else {
       setTrackWidth(null);
       setTotalPages(1);
-      pendingPageEdgeRef.current = null;
+      takePageEdge();
       const pendingTarget = findPendingTarget();
       if (pendingTarget) {
         pendingTarget.scrollIntoView?.({ block: 'start' });

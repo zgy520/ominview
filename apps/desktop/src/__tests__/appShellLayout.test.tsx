@@ -248,7 +248,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(within(menuSlot).getByRole('button', { name: 'Find' })).toBeInTheDocument();
 
     // Restore the global side preference, then change it with this outline open.
-    const edge = screen.getByRole('button', { name: 'Show table of contents' });
+    // The outline handle appears once the rendered headings have been collected.
+    const edge = await screen.findByRole('button', { name: 'Show table of contents' });
     expect(edge.parentElement).toHaveAttribute('data-side', 'right');
     fireEvent.click(edge);
     fireEvent.click(screen.getByRole('button', { name: 'Subscription & Ad Privacy' }));

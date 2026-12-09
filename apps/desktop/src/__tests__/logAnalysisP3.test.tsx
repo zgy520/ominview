@@ -209,7 +209,8 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
 
     fireEvent.click(screen.getByTestId('search-results-drawer-toggle'));
     const drawer = await screen.findByTestId('search-results-drawer');
-    expect(drawer).toHaveTextContent('2 lines · 3 hits');
+    // Streamed hits arrive asynchronously after the drawer opens.
+    await waitFor(() => expect(drawer).toHaveTextContent('2 lines · 3 hits'));
 
     await waitFor(() => {
       expect(readLinesSpy).toHaveBeenCalled();
