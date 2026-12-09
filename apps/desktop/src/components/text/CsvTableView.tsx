@@ -72,8 +72,17 @@ export function CsvTableView({
   const [sortState, setSortState] = useState<SortState | null>(null);
   const [localFilterText, setLocalFilterText] = useState('');
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const [toolbarHeight, setToolbarHeight] = useState<number>(29);
+
+  // The "copied" feedback must not outlive the table: its timer would update a view that is gone.
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     const el = toolbarRef.current;
@@ -237,7 +246,11 @@ export function CsvTableView({
     if (!selectedCell) return;
     void navigator.clipboard?.writeText(selectedCell.value);
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopied(false);
+    }, 1200);
   };
 
   const numFmt = useMemo(

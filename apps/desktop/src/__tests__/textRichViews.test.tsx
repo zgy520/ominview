@@ -9,6 +9,7 @@ import { TextViewer } from '../components/TextViewer';
 import { MarkdownViewerPane, MD_READER_MAX_HITS } from '../components/text/MarkdownViewerPane';
 import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from '../components/text/utils/markdownAnchors';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
+import { assertNoLayoutViolations } from './support/layoutInvariants';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -252,7 +253,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
       has_stack_traces: false,
     });
 
-    render(
+    const { unmount } = render(
       <I18nextProvider i18n={i18n}>
         <TextViewer tab={makeTab(803, 'users.csv', 'csv')} />
       </I18nextProvider>,
@@ -269,13 +270,27 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     // Click cell (row 1, col 1) -> shows full value in formula bar and copies
     fireEvent.click(screen.getByTestId('csv-cell-1-1'));
     expect(screen.getByTestId('csv-cell-full-value')).toHaveTextContent('Tokyo, JP');
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     fireEvent.click(screen.getByTestId('csv-cell-copy-btn'));
     expect(writeText).toHaveBeenCalledWith('Tokyo, JP');
+    // The "copied" feedback ends on a timer of its own.
+    const feedbackCall = setTimeoutSpy.mock.calls.findIndex(([, delay]) => delay === 1200);
+    expect(feedbackCall).toBeGreaterThanOrEqual(0);
+    const feedbackTimer = setTimeoutSpy.mock.results[feedbackCall]?.value;
+    setTimeoutSpy.mockRestore();
 
     // Uncheck "First row as header" -> falls back to Col 1/Col 2 and renders row 0 as data
     fireEvent.click(screen.getByTestId('csv-header-toggle'));
     expect(screen.getByTestId('csv-th-0')).toHaveTextContent('Col 1');
     expect(screen.getByTestId('csv-cell-0-0')).toHaveTextContent('Name');
+
+    // Closing the view drops that timer: left pending, it would fire into a view that is gone
+    // (and, once the test file is done, into a torn-down test environment). The layout audit
+    // that normally follows the test runs here, while the table is still mounted.
+    assertNoLayoutViolations();
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(feedbackTimer);
   });
 
   it('renders Markdown TOC sidebar, jumps to headings, and copies fenced code blocks', async () => {
