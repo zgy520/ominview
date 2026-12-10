@@ -61,6 +61,7 @@ import {
   type PendingCodeBlock,
 } from './utils/codeHighlight';
 import { searchReader, type ReaderSearchHits } from './utils/readerSearch';
+import { scrollAndSettle, scrollTopFor, type ScrollBlock } from './utils/settleScroll';
 
 export type { MarkdownTocItem };
 export { MD_READER_MAX_HITS } from './utils/readerSearch';
@@ -88,6 +89,14 @@ const MAX_JUMP_HISTORY = 50;
 const ACTIVE_HEADING_OFFSET_PX = 48;
 /** In-reader search runs once typing pauses for this long. */
 const READER_SEARCH_DEBOUNCE_MS = 120;
+/**
+ * Rendered HTML of at least this many characters makes a long document (`ov-md-long`, roughly
+ * 100 KB of Markdown and up): blocks off screen skip layout and painting (see index.css), and
+ * jumps are corrected while blocks around the destination take their real height
+ * (settleScroll.ts). Measured on a 3.8 MB document: open 4.2 s → 0.7 s, a font size step
+ * 7.3 s → 0.2 s.
+ */
+const LONG_DOCUMENT_HTML_CHARS = 256 * 1024;
 
 /** Runs `callback` before the next frame (a timer stands in where frames are unavailable). */
 function requestFrame(callback: () => void): number {
@@ -180,6 +189,11 @@ export function MarkdownViewerPane({
   onReaderAnchorChangeRef.current = onReaderAnchorChange;
   const htmlRef = useRef(html);
   htmlRef.current = html;
+  const longDocument = html.length >= LONG_DOCUMENT_HTML_CHARS;
+  const longDocumentRef = useRef(longDocument);
+  longDocumentRef.current = longDocument;
+  // Corrections still pending for the last jump in a long document.
+  const stopSettleRef = useRef<(() => void) | null>(null);
   const articleIndexRef = useRef<ArticleIndex | null>(null);
   const codeHighlighterRef = useRef<CodeHighlighter | null>(null);
   // Scroll indicators (progress, current outline entry) update at most once per frame.
@@ -265,12 +279,41 @@ export function MarkdownViewerPane({
     history.forward = [];
   }, [measureAnchor]);
 
+  /**
+   * Scrolls to `targetTop()`: at once, and in a long document corrected on the next frames
+   * while the blocks around the destination take their real height.
+   */
+  const jumpTo = useCallback((targetTop: () => number | null) => {
+    const scroller = scrollRef.current;
+    stopSettleRef.current?.();
+    stopSettleRef.current = null;
+    if (!scroller) return;
+    if (longDocumentRef.current) {
+      stopSettleRef.current = scrollAndSettle(scroller, targetTop);
+      return;
+    }
+    const top = targetTop();
+    if (top !== null) scroller.scrollTop = top;
+  }, []);
+
+  /** Brings `el` into view: smoothly, or in a long document at once and corrected (see jumpTo). */
+  const scrollToElement = useCallback(
+    (el: Element, block: ScrollBlock) => {
+      const scroller = scrollRef.current;
+      if (scroller && longDocumentRef.current) {
+        jumpTo(() => (el.isConnected ? scrollTopFor(el, scroller, block) : null));
+      } else if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block });
+      }
+    },
+    [jumpTo],
+  );
+
   /** Steps back (-1) or forward (1) through the jump history; false when there is nothing. */
   const stepHistory = useCallback(
     (direction: -1 | 1): boolean => {
       const scroller = scrollRef.current;
-      const index = getArticleIndex();
-      if (!scroller || !index) return false;
+      if (!scroller || !getArticleIndex()) return false;
       const history = historyRef.current;
       const [from, to] =
         direction < 0 ? [history.back, history.forward] : [history.forward, history.back];
@@ -278,14 +321,18 @@ export function MarkdownViewerPane({
       if (!destination) return false;
       const here = measureAnchor();
       if (here) to.push(here);
-      const top = resolveTargetScrollTop(measureSourceBlocks(index.blocks, scroller), {
-        kind: 'anchor',
-        anchor: destination,
+      jumpTo(() => {
+        const index = getArticleIndex();
+        return index
+          ? resolveTargetScrollTop(measureSourceBlocks(index.blocks, scroller), {
+              kind: 'anchor',
+              anchor: destination,
+            })
+          : null;
       });
-      if (top !== null) scroller.scrollTop = top;
       return true;
     },
-    [getArticleIndex, measureAnchor],
+    [getArticleIndex, jumpTo, measureAnchor],
   );
 
   /** Reading progress bar, written directly: it changes on every scrolled frame. */
@@ -579,9 +626,7 @@ export function MarkdownViewerPane({
       rememberPosition();
       const isHeading = /^H[1-6]$/.test(dest.tagName);
       if (isHeading) setActiveId(dest.id);
-      if (typeof dest.scrollIntoView === 'function') {
-        dest.scrollIntoView({ behavior: 'smooth', block: isHeading ? 'start' : 'center' });
-      }
+      scrollToElement(dest, isHeading ? 'start' : 'center');
       if (!isHeading) {
         // Footnotes often sit at the very bottom where scrolling cannot bring them to the top.
         clearFlash();
@@ -645,6 +690,7 @@ export function MarkdownViewerPane({
     mathErrorLabel,
     alertTitlesSignature,
     rememberPosition,
+    scrollToElement,
     setProgress,
   ]);
 
@@ -745,7 +791,9 @@ export function MarkdownViewerPane({
     if (!article) return;
     const run = () => {
       searchHitsRef.current?.clear();
-      const hits = searchReader(article, scrollRef.current, searchQuery, caseSensitive, useRegex);
+      const hits = searchReader(article, scrollRef.current, searchQuery, caseSensitive, useRegex, {
+        settle: longDocumentRef.current,
+      });
       searchHitsRef.current = hits;
       onReaderSearchCountChangeRef.current?.(hits.count);
       activateHit(readerHitIndexRef.current, true);
@@ -761,11 +809,14 @@ export function MarkdownViewerPane({
     return () => window.clearTimeout(timer);
   }, [html, searchQuery, caseSensitive, useRegex, activateHit]);
 
-  // Highlights are registered for the whole page: they go with the reader.
+  // Highlights are registered for the whole page: they go with the reader, as do the corrections
+  // of a jump still settling.
   useEffect(
     () => () => {
       searchHitsRef.current?.clear();
       searchHitsRef.current = null;
+      stopSettleRef.current?.();
+      stopSettleRef.current = null;
     },
     [],
   );
@@ -852,8 +903,14 @@ export function MarkdownViewerPane({
     };
     const reapplyNow = () => {
       if (!active) return;
-      // Something else moved the view (search hit, outline, scroll anchoring): leave it there.
-      if (appliedTop !== null && Math.abs(scroller.scrollTop - appliedTop) > 2) {
+      // Something else moved the view (search hit, outline, scroll anchoring): leave it there. In
+      // a long document the browser's scroll anchoring also moves it while blocks take their real
+      // height; only the user's own input ends the pin there.
+      if (
+        !longDocumentRef.current &&
+        appliedTop !== null &&
+        Math.abs(scroller.scrollTop - appliedTop) > 2
+      ) {
         stop();
         return;
       }
@@ -1073,16 +1130,16 @@ export function MarkdownViewerPane({
       setActiveId(id);
       const article = articleRef.current;
       if (!article) return;
-      const target = article.querySelector(`#${CSS.escape(id)}`);
-      if (target && typeof target.scrollIntoView === 'function') {
+      const target = article.querySelector(`[id="${id.replace(/["\\]/g, '\\$&')}"]`);
+      if (target) {
         rememberPosition();
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        scrollToElement(target, 'start');
       }
       if (panelRef.current && getComputedStyle(panelRef.current).position === 'absolute') {
         closeToc();
       }
     },
-    [closeToc, rememberPosition],
+    [closeToc, rememberPosition, scrollToElement],
   );
 
   const widthClass = widthMode === 'full' ? 'max-w-none' : 'max-w-3xl';
@@ -1178,7 +1235,7 @@ export function MarkdownViewerPane({
             ref={articleRef}
             data-testid="md-article"
             data-ov-print-root=""
-            className={`ov-markdown mx-auto ${widthClass}`}
+            className={`ov-markdown mx-auto ${widthClass}${longDocument ? ' ov-md-long' : ''}`}
             style={{ fontSize: `${fontSize}px` }}
             onMouseOver={handleArticleMouseOver}
             onMouseLeave={() => setHoverHref(null)}

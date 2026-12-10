@@ -688,6 +688,48 @@ body,
   word-wrap: break-word;
 }
 .ov-markdown > :first-child { margin-block-start: 0; }
+/* Long documents (`ov-md-long`, set by the reader above a size, see MarkdownViewerPane): top-level
+   blocks off screen skip layout and painting. Until a block is first shown its height is an
+   estimate per kind of block; afterwards the real one is remembered (`auto`). The reader corrects
+   jumps while blocks around the destination take their real height (utils/settleScroll.ts).
+   Skipping implies containment, which clips a block's painting to its box and stops margins from
+   collapsing through it, so only kinds of blocks that cope with that take part: ordered list
+   numbers can outgrow the list's padding, and a display formula's margins collapse through its
+   paragraph. Measured on the QA documents, long and short documents lay out to the same height. */
+.ov-markdown.ov-md-long > :is(
+    p:not(:has(> .ov-md-math-display)),
+    h1, h2, h3, h4, h5, h6, ul,
+    pre, .ov-md-code-wrap, .ov-md-table-wrap, div.ov-md-math-display, hr
+  ) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3.5em;
+}
+/* Formulas can not wrap: a wide one in such a block scrolls inside it (like display formulas,
+   code and tables) instead of being clipped. */
+.ov-markdown.ov-md-long > :is(p:not(:has(> .ov-md-math-display)), h1, h2, h3, h4, h5, h6, ul):has(math) {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.ov-markdown.ov-md-long > :is(h1, h2, h3, h4, h5, h6) {
+  contain-intrinsic-block-size: auto 2.2em;
+}
+.ov-markdown.ov-md-long > :is(pre, .ov-md-code-wrap, div.ov-md-math-display) {
+  contain-intrinsic-block-size: auto 10em;
+}
+.ov-markdown.ov-md-long > :is(ul, .ov-md-table-wrap) {
+  contain-intrinsic-block-size: auto 6em;
+}
+/* Inside a contained list the margins of its first and last items would add to the list's own
+   instead of collapsing with them. */
+.ov-markdown.ov-md-long > ul > li:first-child,
+.ov-markdown.ov-md-long > ul > li:first-child > :first-child {
+  margin-block-start: 0;
+}
+.ov-markdown.ov-md-long > ul > li:last-child,
+.ov-markdown.ov-md-long > ul > li:last-child > :last-child,
+.ov-markdown.ov-md-long > ul > li:last-child > :is(ul, ol) > li:last-child {
+  margin-block-end: 0;
+}
 .ov-markdown h1 {
   font-size: 1.75em;
   font-weight: 700;
@@ -1136,6 +1178,10 @@ body,
   .ov-markdown {
     max-width: 100% !important;
     padding: 0 !important;
+  }
+  /* Every block of a long document is printed, not only those laid out on screen. */
+  .ov-markdown.ov-md-long > * {
+    content-visibility: visible !important;
   }
 
   /* Article print (`printReaderArticle` sets `data-ov-print="markdown" | "epub"` on <html>):

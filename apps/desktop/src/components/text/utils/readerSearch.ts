@@ -8,6 +8,7 @@
  * walk ten times slower on large documents); a match inside a skipped subtree is dropped when
  * found.
  */
+import { scrollAndSettle } from './settleScroll';
 
 /** Upper bound of in-reader search highlights; the search bar shows `N+` once reached. */
 export const MD_READER_MAX_HITS = 2000;
@@ -98,12 +99,19 @@ function findMatches(root: HTMLElement, re: RegExp): Array<{ node: Text; start: 
 
 /**
  * Scrolls `scroller` (and any scrolling area inside it, such as a wide code block or table) so
- * that `rect()` sits in the middle.
+ * that `rect()` sits in the middle: smoothly, or with `settle` (a long document, whose blocks get
+ * their real height only when shown) instantly and corrected until it holds. Returns a function
+ * cancelling those corrections, if any.
  */
-function reveal(target: Element, rect: () => DOMRect, scroller: HTMLElement | null): void {
+function reveal(
+  target: Element,
+  rect: () => DOMRect,
+  scroller: HTMLElement | null,
+  settle: boolean,
+): (() => void) | null {
   if (!scroller) {
     target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    return;
+    return null;
   }
   for (let el = target.parentElement; el && el !== scroller; el = el.parentElement) {
     if (el.scrollWidth <= el.clientWidth) continue;
@@ -113,14 +121,19 @@ function reveal(target: Element, rect: () => DOMRect, scroller: HTMLElement | nu
       el.scrollLeft += hit.left - box.left - (el.clientWidth - hit.width) / 2;
     }
   }
-  const hit = rect();
-  const box = scroller.getBoundingClientRect();
-  const top = scroller.scrollTop + hit.top - box.top - (scroller.clientHeight - hit.height) / 2;
+  const centeredTop = () => {
+    const hit = rect();
+    const box = scroller.getBoundingClientRect();
+    return scroller.scrollTop + hit.top - box.top - (scroller.clientHeight - hit.height) / 2;
+  };
+  if (settle) return scrollAndSettle(scroller, () => (target.isConnected ? centeredTop() : null));
+  const top = Math.max(0, centeredTop());
   if (typeof scroller.scrollTo === 'function') {
-    scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    scroller.scrollTo({ top, behavior: 'smooth' });
   } else {
-    scroller.scrollTop = Math.max(0, top);
+    scroller.scrollTop = top;
   }
+  return null;
 }
 
 /** Ancestors of the hits that matter to `touches` (code blocks). */
@@ -136,6 +149,7 @@ function hitBlocks(nodes: Iterable<Node>): Set<Element> {
 function highlightHits(
   matches: ReadonlyArray<{ node: Text; start: number; end: number }>,
   scroller: HTMLElement | null,
+  settle: boolean,
 ): ReaderSearchHits {
   const ranges = matches.map(({ node, start, end }) => {
     const range = document.createRange();
@@ -149,18 +163,25 @@ function highlightHits(
   CSS.highlights.set(HIT_HIGHLIGHT, all);
   CSS.highlights.set(ACTIVE_HIT_HIGHLIGHT, current);
   const blocks = hitBlocks(matches.map((m) => m.node));
+  let stopReveal: (() => void) | null = null;
   return {
     count: ranges.length,
     activate(index, scroll) {
+      stopReveal?.();
+      stopReveal = null;
       current.clear();
       if (ranges.length === 0) return;
       const range = ranges[((index % ranges.length) + ranges.length) % ranges.length];
       current.add(range);
       const anchor = range.startContainer.parentElement;
-      if (scroll && anchor) reveal(anchor, () => range.getBoundingClientRect(), scroller);
+      if (scroll && anchor) {
+        stopReveal = reveal(anchor, () => range.getBoundingClientRect(), scroller, settle);
+      }
     },
     touches: (element) => blocks.has(element),
     clear() {
+      stopReveal?.();
+      stopReveal = null;
       // Only our own highlights: another reader may have registered newer ones.
       if (CSS.highlights.get(HIT_HIGHLIGHT) === all) CSS.highlights.delete(HIT_HIGHLIGHT);
       if (CSS.highlights.get(ACTIVE_HIT_HIGHLIGHT) === current) {
@@ -173,6 +194,8 @@ function highlightHits(
 function markHits(
   root: HTMLElement,
   matches: ReadonlyArray<{ node: Text; start: number; end: number }>,
+  scroller: HTMLElement | null,
+  settle: boolean,
 ): ReaderSearchHits {
   const marks: HTMLElement[] = [];
   // Matches of one text node are consecutive: each node is rebuilt once.
@@ -196,19 +219,26 @@ function markHits(
     node.parentNode?.replaceChild(frag, node);
   }
   let active: HTMLElement | null = null;
+  let stopReveal: (() => void) | null = null;
   return {
     count: marks.length,
     activate(index, scroll) {
+      stopReveal?.();
+      stopReveal = null;
       active?.classList.remove(ACTIVE_MARK_CLASS);
       active = null;
       if (marks.length === 0) return;
       const mark = marks[((index % marks.length) + marks.length) % marks.length];
       mark.classList.add(ACTIVE_MARK_CLASS);
       active = mark;
-      if (scroll) mark.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      if (!scroll) return;
+      if (settle) stopReveal = reveal(mark, () => mark.getBoundingClientRect(), scroller, true);
+      else mark.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     },
     touches: (element) => element.querySelector(`mark.${MARK_CLASS}`) !== null,
     clear() {
+      stopReveal?.();
+      stopReveal = null;
       const parents = new Set<Node>();
       for (const mark of Array.from(root.querySelectorAll(`mark.${MARK_CLASS}`))) {
         const parent = mark.parentNode;
@@ -222,6 +252,11 @@ function markHits(
   };
 }
 
+export interface ReaderSearchOptions {
+  /** A long document: hits are brought into view instantly and corrected (settleScroll.ts). */
+  settle?: boolean;
+}
+
 /**
  * Finds `query` in the text under `root` and highlights the hits (at most
  * {@link MD_READER_MAX_HITS}). `scroller` is the reader's scroll container, used to bring the
@@ -233,10 +268,13 @@ export function searchReader(
   query: string,
   caseSensitive: boolean,
   useRegex: boolean,
+  { settle = false }: ReaderSearchOptions = {},
 ): ReaderSearchHits {
   const re = searchRegExp(query, caseSensitive, useRegex);
   if (!re) return NO_HITS;
   const matches = findMatches(root, re);
   if (matches.length === 0) return NO_HITS;
-  return supportsHighlightApi() ? highlightHits(matches, scroller) : markHits(root, matches);
+  return supportsHighlightApi()
+    ? highlightHits(matches, scroller, settle)
+    : markHits(root, matches, scroller, settle);
 }

@@ -438,4 +438,46 @@ describe('MarkdownViewerPane restore pinning', () => {
     expect(scroller.scrollTop).toBe(900);
     await waitFor(() => expect(onAnchor).toHaveBeenCalledTimes(1));
   });
+
+  it('in a long document, keeps re-applying the position when scroll anchoring moves the view', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    // Over 256 K characters of HTML: blocks take their real height only when shown.
+    const filler = `<p data-source-line="99">${'lorem '.repeat(45_000)}</p>`;
+    render(
+      <I18nextProvider i18n={i18n}>
+        <MarkdownViewerPane
+          docId={907}
+          html={`<p data-source-line="0"><img src="https://example.com/a.png" alt="" /></p>${TEN_BLOCKS_HTML.replace('<p data-source-line="0">Block 0</p>', '')}${filler}`}
+          fontSize={14}
+          widthMode="standard"
+          tocOpen={false}
+          restoreTarget={{ kind: 'line', line: 60 }}
+          restoreKey={1}
+          onTocChange={vi.fn()}
+          onAdjustFontSize={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const article = screen.getByTestId('md-article');
+    expect(article).toHaveClass('ov-md-long');
+    const scroller = readerScroller();
+    expect(scroller.scrollTop).toBe(1200);
+
+    // The browser moves the view by itself (scroll anchoring while blocks above get their real
+    // height), without any input from the user: the restore is not given up.
+    scroller.scrollTop = 1260;
+    article.setAttribute('data-test-shift', '300');
+    act(() => {
+      article.querySelector('img')!.dispatchEvent(new Event('load'));
+    });
+    expect(scroller.scrollTop).toBe(1500);
+
+    // The user's own scrolling still ends it.
+    userScrollTo(900);
+    article.setAttribute('data-test-shift', '600');
+    act(() => {
+      article.querySelector('img')!.dispatchEvent(new Event('load'));
+    });
+    expect(scroller.scrollTop).toBe(900);
+  });
 });

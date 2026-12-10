@@ -250,6 +250,34 @@ describe('Markdown reader links, history, shortcuts and context menu', () => {
     expect(flashed('ov-md-math-a%20b')).toBe(true);
   });
 
+  it('marks long documents and jumps there at once, corrected, instead of scrolling smoothly', async () => {
+    // Over 256 K characters of HTML: off-screen blocks skip layout (ov-md-long in index.css).
+    const longHtml = `${LINKS_HTML}<p data-source-line="100">${'lorem '.repeat(45_000)}</p>`;
+    const smooth = vi.spyOn(Element.prototype, 'scrollIntoView');
+    await renderPane({ html: longHtml, tocOpen: true });
+    expect(screen.getByTestId('md-article')).toHaveClass('ov-md-long');
+
+    scroller().scrollTop = 200;
+    fireEvent.click(screen.getByRole('link', { name: 'jump' }));
+    // Set right away (and re-checked on the next frames), not left to a smooth scroll that would
+    // aim at estimated block heights.
+    expect(scroller().scrollTop).toBe(1600);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true }));
+    expect(scroller().scrollTop).toBe(200);
+
+    fireEvent.click(screen.getByTestId('md-toc-item-ov-md-h-0'));
+    expect(scroller().scrollTop).toBe(1600);
+    expect(smooth).not.toHaveBeenCalled();
+  });
+
+  it('keeps short documents as they were: no long-document mode, smooth jumps', async () => {
+    const smooth = vi.spyOn(Element.prototype, 'scrollIntoView');
+    await renderPane();
+    expect(screen.getByTestId('md-article')).not.toHaveClass('ov-md-long');
+    fireEvent.click(screen.getByRole('link', { name: 'jump' }));
+    expect(smooth).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+  });
+
   it('selects only the article with Ctrl+A and prints only the article with Ctrl+P', async () => {
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
     await renderPane();

@@ -36,9 +36,11 @@ DEFAULT_MD = ROOT / "tests" / ".generated" / "markdown" / "reader_qa" / "docs" /
 DEFAULT_OUT = ROOT / "tests" / ".generated" / "bench"
 DEFAULT_EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 
-# `baseline`: the reader as it is. `cv`: top-level blocks with `content-visibility: auto`.
-# `prewrap`: code block headers added before the document enters the page.
-VARIANTS = ("baseline", "cv", "prewrap")
+# `baseline`: the reader as it is for short documents. `long`: the article gets `ov-md-long`, the
+# reader's long-document mode from the built CSS (off-screen blocks skip layout and painting).
+# `contain`: only the containment that mode implies, no skipping: compare `height_px` with
+# `baseline` to see how much it changes the spacing (margins no longer collapse through blocks).
+VARIANTS = ("baseline", "long", "contain")
 
 # Runs in the page. Mirrors MarkdownViewerPane: the same text walk, skip selector and hit cap.
 BENCH_JS = r"""
@@ -177,8 +179,8 @@ BENCH_JS = r"""
     '[data-md-alert-title]', '.ov-md-footnotes', '[data-md-fn-backref]', '[data-md-math-error]',
     'img[data-md-remote-src]', 'mark.ov-md-hit'];
   // The reader's code block header: wrapper, badge, copy button with its own listener.
-  const wrapCodeBlocks = (root = article) => {
-    for (const pre of Array.from(root.querySelectorAll('pre'))) {
+  const wrapCodeBlocks = () => {
+    for (const pre of Array.from(article.querySelectorAll('pre'))) {
       const code = pre.querySelector('code');
       if (!code) continue;
       const raw = code.textContent;
@@ -197,25 +199,17 @@ BENCH_JS = r"""
     }
   };
 
-  if (variant === 'cv') {
+  if (variant === 'long') article.classList.add('ov-md-long');
+  if (variant === 'contain') {
     const style = document.createElement('style');
-    style.textContent = '.ov-markdown > * { content-visibility: auto; contain-intrinsic-size: auto 3em; }';
+    style.textContent = '.ov-markdown > * { contain: layout paint style; }';
     document.head.appendChild(style);
   }
-  if (variant === 'prewrap') {
-    // Code blocks wrapped while the document is still detached, then inserted once.
-    out.open_ms = time(() => {
-      const template = document.createElement('template');
-      template.innerHTML = window.__DOC__;
-      wrapCodeBlocks(template.content);
-      article.appendChild(template.content);
-    });
-    out.elements = article.getElementsByTagName('*').length;
-  } else {
-    out.open_ms = time(() => { article.innerHTML = window.__DOC__; });
-    out.elements = article.getElementsByTagName('*').length;
-    out.code_wrap_ms = time(wrapCodeBlocks);
-  }
+  out.open_ms = time(() => { article.innerHTML = window.__DOC__; });
+  out.elements = article.getElementsByTagName('*').length;
+  out.code_wrap_ms = time(wrapCodeBlocks);
+  // Laid out fully, except in `long` (estimated heights for blocks not shown yet).
+  out.height_px = scroller.scrollHeight;
   out.relayout_font_ms = time(() => { article.style.fontSize = '15px'; });
   time(() => { article.style.fontSize = '14px'; });
   out.relayout_width_ms = time(() => { scroller.style.width = '900px'; });

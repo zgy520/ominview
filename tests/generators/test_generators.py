@@ -95,6 +95,11 @@ class TestGenerators(unittest.TestCase):
             )
             files = {r["file"] for r in rec1}
             self.assertIn("markdown/reader_qa/docs/reader_defects.md", files)
+            # Long-document mode needs rendered HTML above 256 K characters (~2.1 x the source).
+            long_doc = next(
+                r for r in rec1 if r["file"] == "markdown/reader_qa/docs/long_document.md"
+            )
+            self.assertGreater(long_doc["bytes"], 128 * 1024)
             # Both images sit next to the document folder on purpose: one is reached through
             # `../`, the other only through blocked escapes.
             self.assertIn("markdown/reader_qa/parent.svg", files)

@@ -316,6 +316,33 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
+  it('Markdown reader in long-document mode with long code, wide table, wide inline formula and long words', async () => {
+    const wideRow = Array.from({ length: 120 }, (_, i) => `<mi>x</mi><mo>+</mo><mn>${i}</mn>`).join('');
+    mockTextDocument(['# Long'], { isMarkdown: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
+      [
+        `<h1 id="ov-md-h-0" data-source-line="0">${LONG_KEY}</h1>`,
+        `<pre data-source-line="2"><code>${LONG_VALUE}${LONG_ID}</code></pre>`,
+        `<div class="ov-md-table-wrap" data-source-line="6"><table><thead><tr><th>${LONG_KEY}</th></tr></thead><tbody><tr><td>${LONG_ID}</td></tr></tbody></table></div>`,
+        `<p data-source-line="9">${LONG_WORDS} <span class="ov-md-math"><math><mrow>${wideRow}</mrow></math></span> ${LONG_URI}</p>`,
+        `<ol data-source-line="11">${Array.from({ length: 12 }, (_, i) => `<li>${LONG_ID} ${i}</li>`).join('')}</ol>`,
+        `<ul data-source-line="24"><li><input type="checkbox" disabled=""> ${LONG_FILE}</li></ul>`,
+        // Over 256 K characters of HTML: the reader switches to its long-document mode.
+        `<p data-source-line="26">${LONG_WORDS.repeat(1200)}</p>`,
+        `<h2 id="ov-md-h-1" data-source-line="28">${LONG_KEY}</h2>`,
+      ].join(''),
+    );
+    presetTextView(505, { viewMode: 'markdown', mdTocOpen: true, mdWidthMode: 'full' });
+
+    await renderWithI18n(<TextViewer tab={textTab(505, 'LONG.md', 'md')} />);
+
+    const article = await screen.findByTestId('md-article');
+    await waitFor(() => expect(article).toHaveClass('ov-md-long'));
+    expect(await screen.findByTestId('markdown-toc-panel')).toBeInTheDocument();
+    assertNoLayoutViolations();
+  });
+
   it('Markdown reader: frontmatter, alerts, task list, footnotes and truncation banner with long German labels', async () => {
     mockTextDocument(['# Lang'], { isMarkdown: true });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);

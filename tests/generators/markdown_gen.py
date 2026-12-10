@@ -165,6 +165,36 @@ def _reading_position_markdown(sections: int) -> str:
     return f"# Reading position QA\n\n{body}"
 
 
+def _long_document_markdown(sections: int) -> str:
+    """Long-document mode (slice M2): rendered HTML above 256 K characters, so blocks off screen
+    skip layout until shown. Jumps, history, search and restoring must still land exactly."""
+    intro = (
+        "# Long document QA\n\n"
+        "Expect: this file opens in the long-document mode. Every jump below lands exactly on its "
+        "target (headings at the top, the equation in the middle, briefly highlighted), and "
+        "Alt+Left comes back. Ctrl+wheel changes the font size without a pause. Searching "
+        "`Section 499` brings the last section into view. Reopening the file returns to the same "
+        "heading.\n\n"
+        "Jump to: [Section 050](#section-050) · [Section 250](#section-250) · "
+        "[Section 480](#section-480) · [the ordered list](#a-long-ordered-list) · "
+        "the far equation $\\eqref{eq:far}$.\n"
+    )
+    body = "\n".join(_reading_position_section(i) for i in range(1, sections + 1))
+    ordered = "\n".join(f"{n}. Step {n}: the number in front stays fully visible." for n in range(1, 121))
+    wide = " + ".join(f"a_{{{n}}}" for n in range(80))
+    tail = (
+        "\n## A long ordered list\n\n"
+        f"{ordered}\n\n"
+        "## Formulas far down\n\n"
+        "$$\n\\begin{equation}\nE = mc^2 \\label{eq:far}\n\\end{equation}\n$$\n\n"
+        f"A paragraph with a very wide inline formula that must stay reachable: ${wide}$.\n\n"
+        "## Task list at the end\n\n"
+        "- [x] Checkboxes keep their place in front of the text\n"
+        "- [ ] Also on the last screen of a long document\n"
+    )
+    return intro + "\n" + body + tail
+
+
 def _raw_html_markdown() -> str:
     """Raw HTML whitelist, remote image opt-in and bare URL autolinks (slice D)."""
     return """# Raw HTML, remote images and autolinks QA
@@ -438,6 +468,8 @@ def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict
     )
     record(docs / "raw_html_remote.md", _raw_html_markdown().encode("utf-8"), "markdown")
     record(docs / "math.md", _math_markdown().encode("utf-8"), "markdown")
+    # Long-document mode: rendered HTML above the reader's 256 K character threshold.
+    record(docs / "long_document.md", _long_document_markdown(500).encode("utf-8"), "markdown")
     if profile == "bench":
         # Just below the 4 MiB threshold above which the reader shows a 2,000-line preview.
         record(
