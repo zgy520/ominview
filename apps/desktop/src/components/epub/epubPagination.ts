@@ -1,7 +1,9 @@
 import type {
   EpubFontFamily,
+  EpubFontWeight,
   EpubLayoutMode,
   EpubMeasureWidth,
+  EpubParagraphSpacing,
   EpubStyleMode,
   EpubTabViewState,
   EpubTextAlign,
@@ -73,6 +75,7 @@ export function parsePersistedEpubState(
     raw.fontFamily === 'publisher' ||
     raw.fontFamily === 'serif' ||
     raw.fontFamily === 'sans' ||
+    raw.fontFamily === 'system_sans' ||
     raw.fontFamily === 'mono'
       ? raw.fontFamily
       : 'serif';
@@ -88,6 +91,16 @@ export function parsePersistedEpubState(
     raw.measureWidth === 'narrow' || raw.measureWidth === 'wide' || raw.measureWidth === 'normal'
       ? raw.measureWidth
       : 'normal';
+  const paragraphSpacing: EpubParagraphSpacing =
+    raw.paragraphSpacing === 'compact' || raw.paragraphSpacing === 'relaxed'
+      ? raw.paragraphSpacing
+      : 'normal';
+  const fontWeight: EpubFontWeight = raw.fontWeight === 'medium' ? 'medium' : 'normal';
+  const codeLineNumbers = typeof raw.codeLineNumbers === 'boolean' ? raw.codeLineNumbers : false;
+  const splitSpineIndex =
+    typeof raw.splitSpineIndex === 'number' && Number.isFinite(raw.splitSpineIndex)
+      ? Math.max(0, Math.floor(raw.splitSpineIndex))
+      : null;
   const tocOpen = typeof raw.tocOpen === 'boolean' ? raw.tocOpen : false;
   const pageIndex =
     typeof raw.pageIndex === 'number' && Number.isFinite(raw.pageIndex)
@@ -108,6 +121,10 @@ export function parsePersistedEpubState(
     hyphens,
     orphanTighten,
     measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    splitSpineIndex,
     tocOpen,
     pageIndex,
   };
@@ -183,9 +200,22 @@ export function captureVisibleBlockIndex(
     if (isVisible(rect)) {
       const parsed = Number(el.getAttribute('data-ov-block'));
       const blockNum = Number.isNaN(parsed) ? fallbackBlockIndex : parsed;
-      if (isPaginated && writingMode === 'horizontal' && rect.left < stageRect.left - 8) {
-        if (fallbackSpanningBlock === null) fallbackSpanningBlock = blockNum;
-        continue;
+      if (isPaginated && writingMode === 'horizontal') {
+        const rects = typeof el.getClientRects === 'function' ? Array.from(el.getClientRects()) : [];
+        const startsInView =
+          rects.length > 0
+            ? rects.some(
+                (cr) =>
+                  (cr.width > 0 || cr.height > 0) &&
+                  cr.left >= stageRect.left - 8 &&
+                  cr.left < stageRect.right - 2 &&
+                  cr.bottom > stageRect.top + 2,
+              ) && rects[0].left >= stageRect.left - 8
+            : rect.left >= stageRect.left - 8;
+        if (!startsInView) {
+          if (fallbackSpanningBlock === null) fallbackSpanningBlock = blockNum;
+          continue;
+        }
       }
       return blockNum;
     }
@@ -299,6 +329,8 @@ export function computeFontStack(fontFamily: EpubFontFamily): string {
       return 'inherit';
     case 'sans':
       return 'system-ui, "Microsoft YaHei UI", "PingFang SC", sans-serif';
+    case 'system_sans':
+      return 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif';
     case 'mono':
       return '"Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace';
     case 'serif':

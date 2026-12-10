@@ -1,7 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import type {
   EpubFontFamily,
+  EpubFontWeight,
   EpubMeasureWidth,
+  EpubParagraphSpacing,
   EpubStyleMode,
   EpubTextAlign,
   EpubVerticalStepMode,
@@ -19,6 +21,9 @@ interface EpubTypographyPopoverProps {
   hyphens: boolean;
   orphanTighten: boolean;
   measureWidth: EpubMeasureWidth;
+  paragraphSpacing?: EpubParagraphSpacing;
+  fontWeight?: EpubFontWeight;
+  codeLineNumbers?: boolean;
   writingMode: EpubWritingMode;
   verticalStepMode: EpubVerticalStepMode;
   onChangeFontSize: (updater: (prev: number) => number) => void;
@@ -30,11 +35,14 @@ interface EpubTypographyPopoverProps {
   onToggleHyphens: () => void;
   onToggleOrphanTighten: () => void;
   onChangeMeasureWidth: (next: EpubMeasureWidth) => void;
+  onChangeParagraphSpacing?: (next: EpubParagraphSpacing) => void;
+  onChangeFontWeight?: (next: EpubFontWeight) => void;
+  onToggleCodeLineNumbers?: () => void;
   onChangeWritingMode: (next: EpubWritingMode) => void;
   onChangeVerticalStepMode: (next: EpubVerticalStepMode) => void;
 }
 
-const FONT_CYCLE: EpubFontFamily[] = ['serif', 'sans', 'mono', 'publisher'];
+const FONT_CYCLE: EpubFontFamily[] = ['serif', 'sans', 'system_sans', 'mono', 'publisher'];
 
 export function EpubTypographyPopover({
   fontSize,
@@ -46,6 +54,9 @@ export function EpubTypographyPopover({
   hyphens,
   orphanTighten,
   measureWidth,
+  paragraphSpacing = 'normal',
+  fontWeight = 'normal',
+  codeLineNumbers = false,
   writingMode,
   verticalStepMode,
   onChangeFontSize,
@@ -57,6 +68,9 @@ export function EpubTypographyPopover({
   onToggleHyphens,
   onToggleOrphanTighten,
   onChangeMeasureWidth,
+  onChangeParagraphSpacing,
+  onChangeFontWeight,
+  onToggleCodeLineNumbers,
   onChangeWritingMode,
   onChangeVerticalStepMode,
 }: EpubTypographyPopoverProps) {
@@ -69,9 +83,11 @@ export function EpubTypographyPopover({
       ? 'epub_viewer.font_publisher'
       : fontFamily === 'mono'
         ? 'epub_viewer.font_mono'
-        : fontFamily === 'sans'
-          ? 'epub_viewer.font_sans'
-          : 'epub_viewer.font_serif';
+        : fontFamily === 'system_sans'
+          ? 'epub_viewer.font_system_sans'
+          : fontFamily === 'sans'
+            ? 'epub_viewer.font_sans'
+            : 'epub_viewer.font_serif';
 
   const cycleFont = () => {
     const idx = FONT_CYCLE.indexOf(fontFamily);
@@ -230,6 +246,55 @@ export function EpubTypographyPopover({
         </div>
       </div>
 
+      {onChangeParagraphSpacing && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[var(--ov-muted)]">{t('epub_viewer.para_spacing')}</span>
+          <div className="ov-segmented">
+            {(
+              [
+                ['compact', 'epub_viewer.spacing_compact'],
+                ['normal', 'epub_viewer.spacing_normal'],
+                ['relaxed', 'epub_viewer.spacing_relaxed'],
+              ] as const
+            ).map(([id, key]) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`epub-spacing-${id}`}
+                onClick={() => onChangeParagraphSpacing(id)}
+                className={`ov-seg-item ${paragraphSpacing === id ? 'ov-seg-item-active' : ''}`}
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {onChangeFontWeight && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[var(--ov-muted)]">{t('epub_viewer.font_weight')}</span>
+          <div className="ov-segmented">
+            {(
+              [
+                ['normal', 'epub_viewer.weight_normal'],
+                ['medium', 'epub_viewer.weight_medium'],
+              ] as const
+            ).map(([id, key]) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`epub-weight-${id}`}
+                onClick={() => onChangeFontWeight(id)}
+                className={`ov-seg-item ${fontWeight === id ? 'ov-seg-item-active' : ''}`}
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
@@ -256,6 +321,21 @@ export function EpubTypographyPopover({
           {t('epub_viewer.orphan_tighten')}
         </button>
       </div>
+
+      {onToggleCodeLineNumbers && (
+        <button
+          type="button"
+          data-testid="epub-code-linenums-toggle"
+          onClick={onToggleCodeLineNumbers}
+          className={`w-full rounded-md border px-2 py-1 text-center transition-colors ${
+            codeLineNumbers
+              ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] text-[var(--ov-popover-fg)]'
+              : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
+          }`}
+        >
+          {t('epub_viewer.code_line_numbers')}
+        </button>
+      )}
 
       {writingMode === 'vertical' && (
         <div className="flex items-center justify-between gap-2 border-t border-[var(--ov-border-subtle)] pt-2">

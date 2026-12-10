@@ -28,6 +28,7 @@ import { EpubFootnotePopover, type EpubFootnoteData } from './epub/EpubFootnoteP
 import { EpubImageLightbox, type EpubLightboxMedia } from './epub/EpubImageLightbox';
 import { EpubPropertiesModal } from './epub/EpubPropertiesModal';
 import { EpubSearchBar } from './epub/EpubSearchBar';
+import { EpubSplitPane } from './epub/EpubSplitPane';
 import { applyEpubSearchMarks, unwrapEpubSearchMarks } from './epub/epubSearchHighlight';
 import { scheduleEpubOrphanTightening } from './epub/epubOrphanTighten';
 import {
@@ -66,8 +67,10 @@ import type {
   EpubChapterAnchorItem,
   EpubChapterContent,
   EpubFontFamily,
+  EpubFontWeight,
   EpubLayoutMode,
   EpubMeasureWidth,
+  EpubParagraphSpacing,
   EpubSearchHit,
   EpubSidebarTab,
   EpubStyleMode,
@@ -299,6 +302,21 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const [measureWidth, setMeasureWidth] = useState<EpubMeasureWidth>(
     savedView?.measureWidth ?? 'normal',
   );
+  const [paragraphSpacing, setParagraphSpacing] = useState<EpubParagraphSpacing>(
+    savedView?.paragraphSpacing ?? 'normal',
+  );
+  const [fontWeight, setFontWeight] = useState<EpubFontWeight>(savedView?.fontWeight ?? 'normal');
+  const [codeLineNumbers, setCodeLineNumbers] = useState<boolean>(
+    savedView?.codeLineNumbers ?? false,
+  );
+  const [splitOpen, setSplitOpen] = useState<boolean>(
+    savedView?.splitSpineIndex !== null && savedView?.splitSpineIndex !== undefined,
+  );
+  const [splitSpineIndex, setSplitSpineIndex] = useState<number>(
+    savedView?.splitSpineIndex ?? initialAnchorSpine,
+  );
+  const [splitFragment, setSplitFragment] = useState<string | null>(null);
+  const [missingAnchorToast, setMissingAnchorToast] = useState<boolean>(false);
   const [tocOpen, setTocOpen] = useState<boolean>(savedView?.tocOpen ?? false);
   const [sidebarTab, setSidebarTab] = useState<EpubSidebarTab>('toc');
   const [typographyOpen, setTypographyOpen] = useState<boolean>(false);
@@ -429,6 +447,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     hyphens,
     orphanTighten,
     measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    splitSpineIndex: splitOpen ? splitSpineIndex : null,
     tocOpen,
     pageIndex,
     ready: false,
@@ -448,6 +470,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     hyphens,
     orphanTighten,
     measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    splitSpineIndex: splitOpen ? splitSpineIndex : null,
     tocOpen,
     pageIndex,
     ready: book !== null && chapter !== null,
@@ -473,6 +499,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       hyphens: s.hyphens,
       orphanTighten: s.orphanTighten,
       measureWidth: s.measureWidth,
+      paragraphSpacing: s.paragraphSpacing,
+      fontWeight: s.fontWeight,
+      codeLineNumbers: s.codeLineNumbers,
+      splitSpineIndex: s.splitSpineIndex,
       tocOpen: s.tocOpen,
       pageIndex: s.pageIndex,
     };
@@ -583,7 +613,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       return () => ro.disconnect();
     }
     return undefined;
-  }, [tocOpen, layout, writingMode, marginLevel, searchOpen]);
+  }, [tocOpen, layout, writingMode, marginLevel, searchOpen, splitOpen]);
 
   // Re-paginate when chapter article dimensions change (e.g. async image/font loads)
   useEffect(() => {
@@ -926,8 +956,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       const stage = stageRef.current;
       if (!stage) return;
       if (isPaginated && writingMode === 'horizontal') {
-        const leftOffset =
-          el.getBoundingClientRect().left - stage.getBoundingClientRect().left + stage.scrollLeft;
+        const rects =
+          typeof el.getClientRects === 'function' ? Array.from(el.getClientRects()) : [];
+        const firstRect = rects.find((r) => r.width > 0 || r.height > 0);
+        const rectLeft = firstRect ? firstRect.left : el.getBoundingClientRect().left;
+        const leftOffset = rectLeft - stage.getBoundingClientRect().left + stage.scrollLeft;
         const targetPage = Math.max(
           0,
           Math.min(totalPageCount - 1, Math.floor(Math.max(0, leftOffset + 4) / pageStride)),
@@ -1016,7 +1049,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         const frag = pendingFragmentRef.current;
         pendingFragmentRef.current = null;
         pendingBlockRef.current = null;
-        return article.querySelector<HTMLElement>(`[id="${CSS.escape(frag)}"]`);
+        const found = article.querySelector<HTMLElement>(`[id="${CSS.escape(frag)}"]`);
+        if (!found) {
+          setMissingAnchorToast(true);
+        }
+        return found;
       }
       if (pendingBlockRef.current !== null && pendingBlockRef.current > 0) {
         const blk = pendingBlockRef.current;
@@ -1237,7 +1274,54 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     setChapterAnchors(extractChapterAnchors(article));
   }, [processedHtml, chapter?.spine_index]);
 
-  // Enhance <pre> code blocks with language badge, wrap/scroll toggle & one-click copy
+  // Auto-dismiss missing anchor hint toast
+  useEffect(() => {
+    if (!missingAnchorToast) return;
+    const id = window.setTimeout(() => setMissingAnchorToast(false), 2400);
+    return () => window.clearTimeout(id);
+  }, [missingAnchorToast]);
+
+  // Attach graceful offline/unsupported media fallback notice for <audio>/<video>
+  useEffect(() => {
+    const article = contentRef.current;
+    if (!article || !processedHtml) return;
+    const msg = t('epub_viewer.media_unavailable');
+    const cleanups: Array<() => void> = [];
+
+    const showFallback = (mediaEl: HTMLElement) => {
+      if (mediaEl.dataset.ovMediaFallback === '1') return;
+      mediaEl.dataset.ovMediaFallback = '1';
+      if (!mediaEl.parentNode) return;
+      const box = document.createElement('div');
+      box.className = 'ov-epub-media-fallback';
+      box.setAttribute('data-testid', 'epub-media-fallback');
+      box.textContent = msg;
+      mediaEl.parentNode.insertBefore(box, mediaEl.nextSibling);
+    };
+
+    for (const media of Array.from(article.querySelectorAll<HTMLMediaElement>('audio, video'))) {
+      const hasSrc =
+        Boolean(media.getAttribute('src')?.trim()) ||
+        media.querySelectorAll('source[src]').length > 0;
+      if (!hasSrc) {
+        showFallback(media);
+        continue;
+      }
+      const onErr = () => showFallback(media);
+      media.addEventListener('error', onErr);
+      for (const srcEl of Array.from(media.querySelectorAll('source'))) {
+        srcEl.addEventListener('error', onErr);
+        cleanups.push(() => srcEl.removeEventListener('error', onErr));
+      }
+      cleanups.push(() => media.removeEventListener('error', onErr));
+    }
+
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, [processedHtml, t]);
+
+  // Enhance <pre> code blocks with language badge, wrap/scroll toggle, optional line numbers & copy
   useEffect(() => {
     const article = contentRef.current;
     if (!article || !processedHtml) return;
@@ -1246,14 +1330,38 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     const wrapLabel = t('epub_viewer.code_wrap');
     const scrollLabel = t('epub_viewer.code_scroll');
     const cleanups: Array<() => void> = [];
+    let cancelled = false;
+    let rafHandle: number | null = null;
 
-    for (const pre of Array.from(article.querySelectorAll('pre'))) {
-      if (pre.parentElement?.classList.contains('ov-epub-code-wrap')) continue;
+    const decoratePre = (pre: HTMLPreElement) => {
+      const existingWrap = pre.closest('.ov-epub-code-wrap');
+      if (existingWrap) {
+        // Sync line-number gutter state when toggling setting on already-wrapped blocks
+        const body = existingWrap.querySelector<HTMLElement>('.ov-epub-code-body');
+        const oldGutter = existingWrap.querySelector('.ov-epub-code-gutter');
+        if (codeLineNumbers && body && !oldGutter) {
+          const lineCount = Math.max(1, (pre.textContent ?? '').split('\n').length);
+          const gutter = document.createElement('div');
+          gutter.className = 'ov-epub-code-gutter';
+          gutter.setAttribute('data-testid', 'epub-code-gutter');
+          gutter.setAttribute('aria-hidden', 'true');
+          gutter.textContent = Array.from({ length: lineCount }, (_, i) => String(i + 1)).join('\n');
+          gutter.style.whiteSpace = 'pre';
+          body.insertBefore(gutter, pre);
+        } else if (!codeLineNumbers && oldGutter) {
+          oldGutter.remove();
+        }
+        return;
+      }
       const rawCode = pre.textContent ?? '';
-      if (!rawCode.trim() || !pre.parentNode) continue;
+      if (!rawCode.trim() || !pre.parentNode) return;
 
       const wrap = document.createElement('div');
       wrap.className = 'ov-epub-code-wrap';
+
+      const body = document.createElement('div');
+      body.className = 'ov-epub-code-body';
+      pre.classList.add('min-w-0');
 
       const toolbar = document.createElement('div');
       toolbar.className = 'ov-epub-code-toolbar';
@@ -1313,7 +1421,18 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       toolbar.appendChild(btn);
 
       pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
+      if (codeLineNumbers) {
+        const lineCount = Math.max(1, rawCode.replace(/\n$/, '').split('\n').length);
+        const gutter = document.createElement('div');
+        gutter.className = 'ov-epub-code-gutter';
+        gutter.setAttribute('data-testid', 'epub-code-gutter');
+        gutter.setAttribute('aria-hidden', 'true');
+        gutter.style.whiteSpace = 'pre';
+        gutter.textContent = Array.from({ length: lineCount }, (_, i) => String(i + 1)).join('\n');
+        body.appendChild(gutter);
+      }
+      body.appendChild(pre);
+      wrap.appendChild(body);
       wrap.appendChild(toolbar);
 
       cleanups.push(() => {
@@ -1321,12 +1440,34 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         btn.removeEventListener('click', onCopy);
         wrapBtn.removeEventListener('click', onToggleWrap);
       });
+    };
+
+    const pres = Array.from(article.querySelectorAll('pre'));
+    if (pres.length <= 16 || typeof window.requestAnimationFrame !== 'function') {
+      for (const pre of pres) decoratePre(pre);
+    } else {
+      let idx = 0;
+      const runBatch = () => {
+        if (cancelled) return;
+        const limit = Math.min(pres.length, idx + 12);
+        for (; idx < limit; idx += 1) {
+          decoratePre(pres[idx]);
+        }
+        if (idx < pres.length) {
+          rafHandle = window.requestAnimationFrame(runBatch);
+        }
+      };
+      runBatch();
     }
 
     return () => {
+      cancelled = true;
+      if (rafHandle !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafHandle);
+      }
       for (const fn of cleanups) fn();
     };
-  }, [processedHtml, isPaginated, t]);
+  }, [processedHtml, isPaginated, codeLineNumbers, t]);
 
   const effectiveSearchSpine = searchScope === 'chapter' ? spineIndex : null;
 
@@ -1505,10 +1646,30 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     hyphens,
     orphanTighten,
     measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    splitOpen,
+    splitSpineIndex,
     tocOpen,
     pageIndex,
     persistEpubState,
   ]);
+
+  const loadChapterForSplit = useCallback(
+    async (targetIdx: number): Promise<EpubChapterContent | null> => {
+      const cached = chapterCacheRef.current.map.get(targetIdx);
+      if (cached) return cached;
+      try {
+        const ch = await engineClient.epubReadChapter(tab.doc_id, targetIdx);
+        cacheChapter(ch);
+        return ch;
+      } catch {
+        return null;
+      }
+    },
+    [tab.doc_id, cacheChapter],
+  );
 
   const currentNavLocation = useCallback(
     () => ({
@@ -2449,6 +2610,15 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         )}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {missingAnchorToast && (
+            <div
+              data-testid="epub-missing-anchor-toast"
+              role="status"
+              className="border-b border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-4 py-1 text-[11px] text-[var(--ov-muted)]"
+            >
+              {t('epub_viewer.missing_anchor_hint')}
+            </div>
+          )}
           {chapter && book && (
             <div
               data-testid="epub-running-header"
@@ -2639,6 +2809,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-align={textAlign}
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
+                  data-ov-spacing={paragraphSpacing}
+                  data-ov-weight={fontWeight}
                   onClick={handleContentClick}
                   onMouseOver={handleContentMouseOver}
                   onMouseOut={handleContentMouseOut}
@@ -2682,6 +2854,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-align={textAlign}
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
+                  data-ov-spacing={paragraphSpacing}
+                  data-ov-weight={fontWeight}
                   onClick={handleContentClick}
                   onMouseOver={handleContentMouseOver}
                   onMouseOut={handleContentMouseOut}
@@ -2713,6 +2887,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-align={textAlign}
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
+                  data-ov-spacing={paragraphSpacing}
+                  data-ov-weight={fontWeight}
                   onClick={handleContentClick}
                   onMouseOver={handleContentMouseOver}
                   onMouseOut={handleContentMouseOut}
@@ -2787,6 +2963,36 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             </div>
           </div>
         </div>
+        {splitOpen && book && !isFixedLayout && (
+          <EpubSplitPane
+            docId={tab.doc_id}
+            book={book}
+            splitSpineIndex={splitSpineIndex}
+            splitFragment={splitFragment}
+            mainSpineIndex={spineIndex}
+            theme={theme}
+            styleMode={styleMode}
+            fontSize={fontSize}
+            lineHeight={lineHeight}
+            fontFamily={fontFamily}
+            textAlign={textAlign}
+            paragraphSpacing={paragraphSpacing}
+            fontWeight={fontWeight}
+            loadChapterForSplit={loadChapterForSplit}
+            onChangeSplitLocation={(idx, frag) => {
+              setSplitSpineIndex(idx);
+              setSplitFragment(frag);
+            }}
+            onSyncFromMain={() => {
+              setSplitSpineIndex(spineIndex);
+              setSplitFragment(activeFragment);
+            }}
+            onJumpMainToSplit={() => {
+              navigateWithHistory(splitSpineIndex, 0, splitFragment);
+            }}
+            onClose={() => setSplitOpen(false)}
+          />
+        )}
       </div>
 
       {/* Bottom 2px Reading Progress Bar */}
@@ -2813,6 +3019,16 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             setFootnote(null);
             navigateWithHistory(targetSpine, 0, targetFragment);
           }}
+          onOpenInSplit={
+            book && !isFixedLayout
+              ? () => {
+                  setSplitSpineIndex(footnote.targetSpine);
+                  setSplitFragment(footnote.targetFragment);
+                  setSplitOpen(true);
+                  setFootnote(null);
+                }
+              : undefined
+          }
           onNavigateLink={(href, anchorEl) => {
             if (href.startsWith('#ov-epub-link:') && book) {
               const targetRaw = href.slice('#ov-epub-link:'.length);
@@ -3116,6 +3332,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               hyphens={hyphens}
               orphanTighten={orphanTighten}
               measureWidth={measureWidth}
+              paragraphSpacing={paragraphSpacing}
+              fontWeight={fontWeight}
+              codeLineNumbers={codeLineNumbers}
               writingMode={writingMode}
               verticalStepMode={verticalStepMode}
               onChangeFontSize={setFontSize}
@@ -3127,11 +3346,33 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               onToggleHyphens={() => setHyphens((h) => !h)}
               onToggleOrphanTighten={() => setOrphanTighten((v) => !v)}
               onChangeMeasureWidth={setMeasureWidth}
+              onChangeParagraphSpacing={setParagraphSpacing}
+              onChangeFontWeight={setFontWeight}
+              onToggleCodeLineNumbers={() => setCodeLineNumbers((v) => !v)}
               onChangeWritingMode={handleWritingModeChange}
               onChangeVerticalStepMode={handleVerticalStepModeChange}
             />
           )}
         </div>
+
+        {!isFixedLayout && book && book.spine_count > 0 && (
+          <button
+            type="button"
+            data-testid="epub-split-toggle-btn"
+            onClick={() => {
+              setSplitOpen((prev) => {
+                if (!prev) {
+                  setSplitSpineIndex(spineIndex);
+                  setSplitFragment(null);
+                }
+                return !prev;
+              });
+            }}
+            className={`ov-btn-ghost ${splitOpen ? 'ov-btn-ghost-active' : ''}`}
+          >
+            {t('epub_viewer.split_toggle')}
+          </button>
+        )}
 
         <button
           type="button"

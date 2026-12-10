@@ -1,0 +1,247 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { rewriteEpubResourceUrls } from '../../services/engineClient';
+import type { ThemeId } from '../../store/appStore';
+import type {
+  EpubBookInfo,
+  EpubChapterContent,
+  EpubFontFamily,
+  EpubFontWeight,
+  EpubParagraphSpacing,
+  EpubStyleMode,
+  EpubTextAlign,
+} from '../../types/epub';
+import { IconWinClose } from '../Icons';
+import { applyEpubThemeContrastGuard } from './epubContrast';
+import { computeFontStack } from './epubPagination';
+
+export interface EpubSplitPaneProps {
+  docId: number;
+  book: EpubBookInfo;
+  splitSpineIndex: number;
+  splitFragment: string | null;
+  mainSpineIndex: number;
+  theme: ThemeId;
+  styleMode: EpubStyleMode;
+  fontSize: number;
+  lineHeight: number;
+  fontFamily: EpubFontFamily;
+  textAlign: EpubTextAlign;
+  paragraphSpacing: EpubParagraphSpacing;
+  fontWeight: EpubFontWeight;
+  loadChapterForSplit: (spineIndex: number) => Promise<EpubChapterContent | null>;
+  onChangeSplitLocation: (spineIndex: number, fragment: string | null) => void;
+  onSyncFromMain: () => void;
+  onJumpMainToSplit: () => void;
+  onClose: () => void;
+}
+
+export function EpubSplitPane({
+  docId,
+  book,
+  splitSpineIndex,
+  splitFragment,
+  mainSpineIndex,
+  theme,
+  styleMode,
+  fontSize,
+  lineHeight,
+  fontFamily,
+  textAlign,
+  paragraphSpacing,
+  fontWeight,
+  loadChapterForSplit,
+  onChangeSplitLocation,
+  onSyncFromMain,
+  onJumpMainToSplit,
+  onClose,
+}: EpubSplitPaneProps) {
+  const { t } = useTranslation('common');
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const articleRef = useRef<HTMLElement | null>(null);
+  const [splitChapter, setSplitChapter] = useState<EpubChapterContent | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    void loadChapterForSplit(splitSpineIndex)
+      .then((ch) => {
+        if (!cancelled) setSplitChapter(ch);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [splitSpineIndex, loadChapterForSplit]);
+
+  const processedHtml = useMemo(() => {
+    if (!splitChapter) return '';
+    return rewriteEpubResourceUrls(splitChapter.html, docId);
+  }, [splitChapter, docId]);
+
+  const processedCss = useMemo(() => {
+    if (!splitChapter?.css || styleMode !== 'publisher') return '';
+    return rewriteEpubResourceUrls(splitChapter.css, docId);
+  }, [splitChapter?.css, styleMode, docId]);
+
+  useEffect(() => {
+    const article = articleRef.current;
+    if (!article || !processedHtml) return;
+    applyEpubThemeContrastGuard(article, theme, styleMode);
+  }, [processedHtml, theme, styleMode]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    const article = articleRef.current;
+    if (!stage || !article || !splitChapter) return;
+    if (splitFragment) {
+      const target = article.querySelector<HTMLElement>(`[id="${CSS.escape(splitFragment)}"]`);
+      if (target) {
+        target.scrollIntoView?.({ block: 'start' });
+        return;
+      }
+    }
+    stage.scrollTop = 0;
+  }, [splitChapter, splitFragment]);
+
+  const chapterTitles = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const toc of book.toc) {
+      if (!map.has(toc.spine_index)) {
+        map.set(toc.spine_index, toc.title);
+      }
+    }
+    return map;
+  }, [book.toc]);
+
+  const fontStack = computeFontStack(fontFamily);
+  const publisherClass = styleMode === 'publisher' ? 'ov-epub-publisher' : '';
+
+  return (
+    <section
+      data-testid="epub-split-pane"
+      aria-label={t('epub_viewer.split_toggle')}
+      className="flex min-h-0 min-w-0 flex-1 flex-col border-s border-[var(--ov-border-subtle)] bg-[var(--ov-surface)]"
+    >
+      {processedCss && <style data-testid="epub-split-publisher-style">{processedCss}</style>}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-2.5 py-1 text-xs">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <button
+            type="button"
+            data-testid="epub-split-prev"
+            disabled={splitSpineIndex <= 0}
+            onClick={() => onChangeSplitLocation(Math.max(0, splitSpineIndex - 1), null)}
+            aria-label={t('epub_viewer.prev_chapter')}
+            className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:opacity-40"
+          >
+            ‹
+          </button>
+          <select
+            data-testid="epub-split-chapter-select"
+            value={splitSpineIndex}
+            onChange={(e) => onChangeSplitLocation(Number(e.target.value), null)}
+            aria-label={t('epub_viewer.split_toggle')}
+            className="ov-input h-6 min-w-0 max-w-52 flex-1 truncate text-[11px]"
+          >
+            {book.spine.map((sp) => (
+              <option key={sp.index} value={sp.index}>
+                {chapterTitles.get(sp.index) ?? `${sp.index + 1}. ${sp.id}`}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            data-testid="epub-split-next"
+            disabled={splitSpineIndex + 1 >= book.spine.length}
+            onClick={() =>
+              onChangeSplitLocation(Math.min(book.spine.length - 1, splitSpineIndex + 1), null)
+            }
+            aria-label={t('epub_viewer.next_chapter')}
+            className="rounded px-1.5 py-0.5 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:opacity-40"
+          >
+            ›
+          </button>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="epub-split-sync-main"
+            disabled={splitSpineIndex === mainSpineIndex}
+            onClick={onSyncFromMain}
+            className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:opacity-40"
+          >
+            {t('epub_viewer.split_sync_main')}
+          </button>
+          <button
+            type="button"
+            data-testid="epub-split-send-main"
+            onClick={onJumpMainToSplit}
+            className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+          >
+            {t('epub_viewer.split_jump_main')}
+          </button>
+          <button
+            type="button"
+            data-testid="epub-split-close"
+            onClick={onClose}
+            aria-label={t('epub_viewer.split_close')}
+            title={t('epub_viewer.split_close')}
+            className="ms-1 rounded p-1 text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+          >
+            <IconWinClose size={11} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={stageRef}
+        data-testid="epub-split-stage"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--ov-bg)] p-5"
+      >
+        {loading && !splitChapter ? (
+          <div className="flex h-full items-center justify-center text-xs text-[var(--ov-muted)]">
+            {t('epub_viewer.loading')}
+          </div>
+        ) : (
+          <article
+            ref={articleRef}
+            data-testid="epub-split-article"
+            lang={book.language || undefined}
+            data-ov-align={textAlign}
+            data-ov-spacing={paragraphSpacing}
+            data-ov-weight={fontWeight}
+            onClick={(e) => {
+              const anchor = (e.target as HTMLElement | null)?.closest('a');
+              if (!anchor) return;
+              const href = anchor.getAttribute('href') ?? '';
+              if (href.startsWith('#ov-epub-link:')) {
+                e.preventDefault();
+                const [pathPart, frag] = href.slice('#ov-epub-link:'.length).split('#');
+                const targetIdx = book.spine.findIndex(
+                  (s) => s.href.toLowerCase() === pathPart.toLowerCase(),
+                );
+                if (targetIdx >= 0) {
+                  onChangeSplitLocation(targetIdx, frag ?? null);
+                }
+              } else if (href.startsWith('#') && href.length > 1) {
+                e.preventDefault();
+                onChangeSplitLocation(splitSpineIndex, href.slice(1));
+              }
+            }}
+            className={`ov-epub-content ${publisherClass} wrap-anywhere`}
+            style={{
+              fontSize: `${fontSize}px`,
+              lineHeight: `${lineHeight}`,
+              fontFamily: fontStack,
+            }}
+            dangerouslySetInnerHTML={{ __html: processedHtml }}
+          />
+        )}
+      </div>
+    </section>
+  );
+}

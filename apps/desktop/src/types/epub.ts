@@ -1,7 +1,9 @@
 export type EpubLayoutMode = 'scroll' | 'single' | 'spread';
 export type EpubWritingMode = 'horizontal' | 'vertical';
 export type EpubVerticalStepMode = 'page' | 'line';
-export type EpubFontFamily = 'publisher' | 'serif' | 'sans' | 'mono';
+export type EpubFontFamily = 'publisher' | 'serif' | 'sans' | 'system_sans' | 'mono';
+export type EpubParagraphSpacing = 'compact' | 'normal' | 'relaxed';
+export type EpubFontWeight = 'normal' | 'medium';
 export type EpubStyleMode = 'publisher' | 'clean';
 export type EpubTextAlign = 'auto' | 'justify' | 'start';
 export type EpubMeasureWidth = 'narrow' | 'normal' | 'wide';
@@ -22,6 +24,10 @@ export interface EpubTabViewState {
   hyphens?: boolean;
   orphanTighten?: boolean;
   measureWidth?: EpubMeasureWidth;
+  paragraphSpacing?: EpubParagraphSpacing;
+  fontWeight?: EpubFontWeight;
+  codeLineNumbers?: boolean;
+  splitSpineIndex?: number | null;
   tocOpen: boolean;
   pageIndex: number;
 }

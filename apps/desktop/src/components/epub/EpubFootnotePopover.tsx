@@ -12,6 +12,7 @@ export interface EpubFootnoteData {
 interface EpubFootnotePopoverProps {
   footnote: EpubFootnoteData;
   onJumpToSource: () => void;
+  onOpenInSplit?: () => void;
   onNavigateLink?: (href: string, anchorEl: HTMLAnchorElement) => void;
   onClose: () => void;
 }
@@ -19,6 +20,7 @@ interface EpubFootnotePopoverProps {
 export function EpubFootnotePopover({
   footnote,
   onJumpToSource,
+  onOpenInSplit,
   onNavigateLink,
   onClose,
 }: EpubFootnotePopoverProps) {
@@ -52,6 +54,16 @@ export function EpubFootnotePopover({
           {titleText} {footnote.label ? `· ${footnote.label}` : ''}
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
+          {onOpenInSplit && (
+            <button
+              type="button"
+              data-testid="epub-peek-open-split-btn"
+              onClick={onOpenInSplit}
+              className="ov-btn-ghost h-6 border border-[var(--ov-border)] px-2 text-[11px]"
+            >
+              {t('epub_viewer.split_open_here')}
+            </button>
+          )}
           <button
             type="button"
             data-testid={isXref ? 'epub-xref-jump-btn' : 'epub-footnote-jump-btn'}

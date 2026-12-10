@@ -2048,4 +2048,92 @@ describe('EpubViewer component', () => {
     expect(await screen.findByTestId('epub-fxl-spread')).toBeInTheDocument();
     expect(screen.getByText('FXL Spread Page 3')).toBeInTheDocument();
   });
+
+  it('supports Slice 8 Split View comparison, paragraph spacing/weight, code line numbers, broken media & missing anchor hint', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Split Architecture Guide',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      idx === 0
+        ? {
+            spine_index: 0,
+            title: 'Chapter 1',
+            href: 'OEBPS/ch1.xhtml',
+            html: [
+              '<p data-ov-block="0">Intro paragraph with <a data-type="xref" href="#ov-epub-link:OEBPS/ch2.xhtml#sec_ref">Ch2 Ref</a> and <a href="#missing_dest">Dead Anchor</a></p>',
+              '<pre data-ov-block="1">line1\nline2\nline3</pre>',
+              '<video data-ov-block="2" controls></video>',
+            ].join(''),
+            prev_index: null,
+            next_index: 1,
+          }
+        : {
+            spine_index: 1,
+            title: 'Chapter 2',
+            href: 'OEBPS/ch2.xhtml',
+            html: '<section id="sec_ref" data-ov-block="0"><p>Target Answer in Chapter 2</p></section>',
+            prev_index: 0,
+            next_index: null,
+          },
+    );
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 44 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText(/Intro paragraph/)).toBeInTheDocument();
+    // 1. Offline/broken <video> without valid source renders graceful fallback banner
+    expect(screen.getByTestId('epub-media-fallback')).toBeInTheDocument();
+
+    // 2. Missing anchor triggers non-blocking status toast
+    fireEvent.click(screen.getByText('Dead Anchor'));
+    expect(await screen.findByTestId('epub-missing-anchor-toast')).toBeInTheDocument();
+
+    // 3. Appearance popover: Paragraph Gap = Relaxed, Weight = Medium, Code Line Nos = On
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    fireEvent.click(screen.getByTestId('epub-spacing-relaxed'));
+    fireEvent.click(screen.getByTestId('epub-weight-medium'));
+    fireEvent.click(screen.getByTestId('epub-code-linenums-toggle'));
+
+    const article = screen.getByTestId('epub-chapter-article');
+    expect(article).toHaveAttribute('data-ov-spacing', 'relaxed');
+    expect(article).toHaveAttribute('data-ov-weight', 'medium');
+    expect(await screen.findByTestId('epub-code-gutter')).toHaveTextContent('1 2 3');
+
+    // 4. Open xref Peek -> Open in Split launches EpubSplitPane showing Chapter 2 target
+    fireEvent.click(screen.getByText('Ch2 Ref'), { altKey: true });
+    expect(await screen.findByTestId('epub-xref-popover')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('epub-peek-open-split-btn'));
+
+    const splitPane = await screen.findByTestId('epub-split-pane');
+    expect(splitPane).toBeInTheDocument();
+    expect(await screen.findByText('Target Answer in Chapter 2')).toBeInTheDocument();
+
+    // Sync split back to main (Chapter 1) & close split
+    fireEvent.click(screen.getByTestId('epub-split-sync-main'));
+    await waitFor(() => {
+      expect(screen.getByTestId('epub-split-chapter-select')).toHaveValue('0');
+    });
+    fireEvent.click(screen.getByTestId('epub-split-close'));
+    expect(screen.queryByTestId('epub-split-pane')).not.toBeInTheDocument();
+  });
 });
