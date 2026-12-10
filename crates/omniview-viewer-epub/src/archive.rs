@@ -132,8 +132,12 @@ impl EpubArchive {
         let size = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             match &mut *guard {
-                ArchiveKind::Memory(z) => z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0),
-                ArchiveKind::Stream(z) => z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0),
+                ArchiveKind::Memory(z) => {
+                    z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0)
+                }
+                ArchiveKind::Stream(z) => {
+                    z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0)
+                }
             }
         };
         self.sizes_ci

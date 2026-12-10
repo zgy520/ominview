@@ -1769,12 +1769,16 @@ mod tests {
         assert!(css_head.len() <= 8192 && css_head.ends_with('a'));
         assert!(!sanitize_chapter_html(&sbo_fragment, "OEBPS/ch09.xhtml").is_empty());
 
-        let mut unclosed_head = String::from("<head><meta name=\"viewport\" content=\"width=600, height=800\">");
+        let mut unclosed_head =
+            String::from("<head><meta name=\"viewport\" content=\"width=600, height=800\">");
         while unclosed_head.len() < 8191 {
             unclosed_head.push('a');
         }
         unclosed_head.push_str("’<p>body</p>");
-        assert_eq!(extract_viewport_dimensions(&unclosed_head), Some([600, 800]));
+        assert_eq!(
+            extract_viewport_dimensions(&unclosed_head),
+            Some([600, 800])
+        );
     }
 
     #[test]

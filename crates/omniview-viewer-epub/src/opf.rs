@@ -377,10 +377,10 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                 if let Ok(bytes) = archive.read_entry(&entry.href) {
                     let xml = decode_text_bytes(&bytes);
                     if landmarks.is_empty() {
-        landmarks = parse_opf_guide_landmarks(&opf_doc, &opf_path, &path_to_spine);
-    }
+                        landmarks = parse_opf_guide_landmarks(&opf_doc, &opf_path, &path_to_spine);
+                    }
 
-    if toc.is_empty() {
+                    if toc.is_empty() {
                         toc = parse_epub2_ncx(&xml, &entry.href, &path_to_spine);
                     }
                     if page_list.is_empty() {
@@ -630,8 +630,7 @@ fn parse_epub3_nav_by_type(
             n.is_element()
                 && n.tag_name().name() == "nav"
                 && n.attributes().any(|a| {
-                    (a.name() == "type"
-                        && a.value().split_whitespace().any(|t| t == target_type))
+                    (a.name() == "type" && a.value().split_whitespace().any(|t| t == target_type))
                         || (a.name() == "role"
                             && ((target_type == "page-list" && a.value() == "doc-pagelist")
                                 || (target_type == "toc" && a.value() == "doc-toc")))
