@@ -1313,19 +1313,38 @@ body,
   line-height: 0;
 }
 .ov-epub-paginated img,
-.ov-epub-paginated svg {
-  max-height: calc(var(--ov-page-h, 520px) - 3rem);
+.ov-epub-paginated svg,
+.ov-epub-paginated video {
+  max-height: calc(var(--ov-page-h, 520px) - 3.5rem);
   max-width: 100%;
   object-fit: contain;
 }
+/* Override both defaults and publisher @layer rules so tall blocks paginate across columns instead of clipping vertically. */
 .ov-epub-paginated figure,
 .ov-epub-paginated pre,
 .ov-epub-paginated blockquote,
-.ov-epub-paginated table {
+.ov-epub-paginated aside,
+.ov-epub-paginated table,
+.ov-epub-paginated tbody,
+.ov-epub-paginated .ov-epub-table-wrap,
+.ov-epub-paginated div,
+.ov-epub-paginated section {
+  break-inside: auto;
+  page-break-inside: auto;
+}
+.ov-epub-paginated tr {
   break-inside: avoid;
+  page-break-inside: avoid;
+}
+.ov-epub-paginated thead {
+  display: table-header-group;
 }
 .ov-epub-paginated figure {
   margin-block: 0.5em;
+}
+.ov-epub-paginated figcaption {
+  break-before: avoid;
+  page-break-before: avoid;
 }
 .ov-epub-paginated h1,
 .ov-epub-paginated h2,
@@ -1350,6 +1369,11 @@ body,
   border-radius: 0.375rem;
   background: var(--ov-surface);
   font-size: 0.88em;
+}
+.ov-epub-paginated pre {
+  overflow-x: visible;
+  overflow-y: visible;
+  overflow-wrap: anywhere;
 }
 .ov-epub-content code {
   font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
@@ -1399,8 +1423,21 @@ mark.ov-epub-hit-active {
 }
 .ov-epub-content blockquote { border-inline-start: 3px solid var(--ov-accent); padding-inline-start: 0.85em; color: var(--ov-muted); margin-block: 0.65em; }
 .ov-epub-content table { width: 100%; max-width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 0.75em; font-size: 0.9em; }
-.ov-epub-table-wrap { max-width: 100%; overflow-x: auto; margin-block: 0.75em; break-inside: avoid; }
+.ov-epub-table-wrap { max-width: 100%; overflow-x: auto; margin-block: 0.75em; }
 .ov-epub-content .ov-epub-table-wrap > table { width: auto; min-width: 100%; max-width: none; table-layout: auto; margin-block: 0; }
+.ov-epub-paginated .ov-epub-table-wrap {
+  overflow-x: visible;
+}
+.ov-epub-paginated .ov-epub-table-wrap > table {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  table-layout: fixed;
+}
+.ov-epub-paginated th,
+.ov-epub-paginated td {
+  overflow-wrap: anywhere;
+}
 .ov-epub-content th, .ov-epub-content td { border: 1px solid var(--ov-border); padding: 0.4rem 0.6rem; text-align: start; }
 .ov-epub-content th { background: var(--ov-surface); font-weight: 600; }
 .ov-epub-content a { color: var(--ov-accent); text-decoration: underline; }
@@ -1438,7 +1475,7 @@ mark.ov-epub-hit-active {
 .ov-epub-fixed-layout svg,
 .ov-epub-fixed-layout img {
   max-width: 100%;
-  max-height: 85vh;
+  max-height: calc(var(--ov-page-h, 85vh) - 2.5rem);
   object-fit: contain;
 }
 

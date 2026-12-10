@@ -129,6 +129,41 @@ pub struct EpubViewerSession {
     search_block_cache: ChapterBlockCache,
 }
 
+fn extract_heading_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    for tag in ["<h1", "<h2", "<h3"] {
+        if let Some(open) = lower.find(tag) {
+            let after_open = &lower[open..];
+            let Some(gt_rel) = after_open.find('>') else {
+                continue;
+            };
+            let content_start = open + gt_rel + 1;
+            let close_tag = format!("</{}>", &tag[1..]);
+            let Some(close_rel) = lower[content_start..].find(&close_tag) else {
+                continue;
+            };
+            let raw_slice = &html[content_start..content_start + close_rel];
+            let mut text = String::new();
+            let mut in_tag = false;
+            for ch in raw_slice.chars() {
+                if ch == '<' {
+                    in_tag = true;
+                } else if ch == '>' {
+                    in_tag = false;
+                } else if !in_tag {
+                    text.push(ch);
+                }
+            }
+            let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !cleaned.is_empty() {
+                let capped: String = cleaned.chars().take(80).collect();
+                return Some(capped);
+            }
+        }
+    }
+    None
+}
+
 impl EpubViewerSession {
     pub fn open(handle: Arc<dyn ResourceHandle>) -> Result<Self, AppError> {
         let archive = EpubArchive::open(handle)?;
@@ -199,7 +234,14 @@ impl EpubViewerSession {
                 .split_whitespace()
                 .any(|p| p == "rendition:layout-pre-paginated");
 
-        let title = self.chapter_title_for(spine_index, &item.id);
+        let title = self
+            .package
+            .toc
+            .iter()
+            .find(|t| t.spine_index == spine_index)
+            .map(|t| t.title.clone())
+            .or_else(|| extract_heading_title(&processed.html))
+            .unwrap_or_else(|| item.id.clone());
         let prev_index = spine_index.checked_sub(1);
         let next_index = if spine_index + 1 < self.package.spine.len() {
             Some(spine_index + 1)
@@ -514,5 +556,20 @@ impl DocumentSession for EpubViewerSession {
 
     fn as_asset_provider(&self) -> Option<&dyn AssetProvider> {
         Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_heading_title;
+
+    #[test]
+    fn extracts_first_clean_heading_for_chapters_omitted_from_toc() {
+        let html = r#"<div id="ch"><h2 data-ov-block="0"><span class="num">9.</span> Regularization </h2><p>Text</p></div>"#;
+        assert_eq!(
+            extract_heading_title(html).as_deref(),
+            Some("9. Regularization")
+        );
+        assert_eq!(extract_heading_title("<p>No heading</p>"), None);
     }
 }

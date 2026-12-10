@@ -376,7 +376,11 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
             if let Some(entry) = manifest.get(&id) {
                 if let Ok(bytes) = archive.read_entry(&entry.href) {
                     let xml = decode_text_bytes(&bytes);
-                    if toc.is_empty() {
+                    if landmarks.is_empty() {
+        landmarks = parse_opf_guide_landmarks(&opf_doc, &opf_path, &path_to_spine);
+    }
+
+    if toc.is_empty() {
                         toc = parse_epub2_ncx(&xml, &entry.href, &path_to_spine);
                     }
                     if page_list.is_empty() {
@@ -385,6 +389,10 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                 }
             }
         }
+    }
+
+    if landmarks.is_empty() {
+        landmarks = parse_opf_guide_landmarks(&opf_doc, &opf_path, &path_to_spine);
     }
 
     if toc.is_empty() {
@@ -446,14 +454,174 @@ fn split_href_and_fragment(base_file: &str, raw_href: &str) -> Option<(String, O
     Some((resolved, frag))
 }
 
+fn extract_nav_sections(src: &str) -> String {
+    let lower = src.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut pos = 0usize;
+    while let Some(rel_start) = lower[pos..].find("<nav") {
+        let start = pos + rel_start;
+        let after = lower.as_bytes().get(start + 4).copied();
+        if !matches!(after, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')) {
+            pos = start + 4;
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut cursor = start;
+        let mut end = None;
+        while cursor < lower.len() {
+            if let Some(rel_lt) = lower[cursor..].find('<') {
+                let tag_pos = cursor + rel_lt;
+                if lower[tag_pos..].starts_with("<nav")
+                    && matches!(
+                        lower.as_bytes().get(tag_pos + 4).copied(),
+                        Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')
+                    )
+                {
+                    depth += 1;
+                    cursor = tag_pos + 4;
+                    continue;
+                }
+                if lower[tag_pos..].starts_with("</nav") {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        if let Some(rel_gt) = lower[tag_pos..].find('>') {
+                            end = Some(tag_pos + rel_gt + 1);
+                            break;
+                        }
+                    }
+                    cursor = tag_pos + 5;
+                    continue;
+                }
+                cursor = tag_pos + 1;
+            } else {
+                break;
+            }
+        }
+        if let Some(nav_end) = end {
+            out.push_str(&src[start..nav_end]);
+            pos = nav_end;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn prepare_tolerant_nav_xml<'a>(xml: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    let clean = strip_harmless_xml_doctype(xml);
+    if Document::parse(&clean).is_ok() {
+        return Some(clean);
+    }
+
+    // Strip leading <?xml ...?> PI before wrapping fragment/namespace-less nav docs.
+    let body = {
+        let trimmed = clean.trim_start();
+        if trimmed.starts_with("<?xml") {
+            trimmed
+                .find("?>")
+                .map(|i| trimmed[i + 2..].trim_start())
+                .unwrap_or(trimmed)
+        } else {
+            trimmed
+        }
+    };
+
+    let wrapped = format!(
+        "<ov_nav_root xmlns:epub=\"http://www.idpf.org/2007/ops\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">{body}</ov_nav_root>"
+    );
+    if Document::parse(&wrapped).is_ok() {
+        return Some(std::borrow::Cow::Owned(wrapped));
+    }
+
+    // Fallback for HTML5 nav documents containing unclosed <meta>/<link> in <head> or &nbsp; entities.
+    let navs = extract_nav_sections(body);
+    if navs.is_empty() {
+        return None;
+    }
+    let normalized = navs
+        .replace("&nbsp;", "&#160;")
+        .replace("&rsquo;", "&#8217;")
+        .replace("&lsquo;", "&#8216;")
+        .replace("&rdquo;", "&#8221;")
+        .replace("&ldquo;", "&#8220;")
+        .replace("&mdash;", "&#8212;")
+        .replace("&ndash;", "&#8211;")
+        .replace("&hellip;", "&#8230;")
+        .replace("&copy;", "&#169;")
+        .replace("&reg;", "&#174;")
+        .replace("&trade;", "&#8482;")
+        .replace("<br>", "<br/>")
+        .replace("<hr>", "<hr/>");
+    let wrapped_navs = format!(
+        "<ov_nav_root xmlns:epub=\"http://www.idpf.org/2007/ops\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">{normalized}</ov_nav_root>"
+    );
+    if Document::parse(&wrapped_navs).is_ok() {
+        Some(std::borrow::Cow::Owned(wrapped_navs))
+    } else {
+        None
+    }
+}
+
+fn parse_opf_guide_landmarks(
+    opf_doc: &Document<'_>,
+    opf_path: &str,
+    path_to_spine: &HashMap<String, usize>,
+) -> Vec<EpubTocItem> {
+    let Some(guide) = opf_doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "guide")
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for rf in guide
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "reference")
+    {
+        let Some(raw_href) = rf.attribute("href") else {
+            continue;
+        };
+        let Some((resolved, fragment)) = split_href_and_fragment(opf_path, raw_href) else {
+            continue;
+        };
+        let Some(&spine_index) = path_to_spine.get(&resolved.to_ascii_lowercase()) else {
+            continue;
+        };
+        let title = rf
+            .attribute("title")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                rf.attribute("type")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default()
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        out.push(EpubTocItem {
+            title,
+            level: 1,
+            spine_index,
+            fragment,
+            href: resolved,
+        });
+    }
+    out
+}
+
 fn parse_epub3_nav_by_type(
     xml: &str,
     nav_path: &str,
     path_to_spine: &HashMap<String, usize>,
     target_type: &str,
 ) -> Vec<EpubTocItem> {
-    let clean = strip_harmless_xml_doctype(xml);
-    let Ok(doc) = Document::parse(&clean) else {
+    let Some(prepared) = prepare_tolerant_nav_xml(xml) else {
+        return Vec::new();
+    };
+    let Ok(doc) = Document::parse(&prepared) else {
         return Vec::new();
     };
     let matched_nav = doc
@@ -462,7 +630,11 @@ fn parse_epub3_nav_by_type(
             n.is_element()
                 && n.tag_name().name() == "nav"
                 && n.attributes().any(|a| {
-                    a.name() == "type" && a.value().split_whitespace().any(|t| t == target_type)
+                    (a.name() == "type"
+                        && a.value().split_whitespace().any(|t| t == target_type))
+                        || (a.name() == "role"
+                            && ((target_type == "page-list" && a.value() == "doc-pagelist")
+                                || (target_type == "toc" && a.value() == "doc-toc")))
                 })
         })
         .or_else(|| {
@@ -479,7 +651,7 @@ fn parse_epub3_nav_by_type(
 
     let mut out = Vec::new();
     if let Some(root_ol) = nav
-        .children()
+        .descendants()
         .find(|n| n.is_element() && n.tag_name().name() == "ol")
     {
         walk_nav_ol(root_ol, 1, nav_path, path_to_spine, &mut out);
@@ -788,5 +960,56 @@ mod tests {
             "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><package>&xxe;</package>";
         let kept = strip_harmless_xml_doctype(entity_dtd);
         assert!(Document::parse(&kept).is_err());
+    }
+
+    #[test]
+    fn parses_stripped_sbo_nav_fragments_without_xmlns_epub_and_opf_guide_fallback() {
+        let mut path_to_spine = HashMap::new();
+        path_to_spine.insert("cover.xhtml".to_string(), 0);
+        path_to_spine.insert("f01.xhtml".to_string(), 1);
+        path_to_spine.insert("ch01.xhtml".to_string(), 2);
+
+        let sbo_nav = r#"<div id="sbo-rt-content"><section aria-label="chapter opening">
+            <nav class="tocList" epub:type="toc" id="toc" role="doc-toc">
+                <h1>Table of Contents</h1>
+                <ol><li><a href="ch01.xhtml#s1">Chapter 1</a></li></ol>
+            </nav>
+            <nav class="guideList" epub:type="landmarks" id="guide">
+                <h2>Guide</h2>
+                <div><ol><li><a epub:type="cover" href="cover.xhtml">Cover Page</a></li></ol></div>
+            </nav>
+            <nav class="pageList" epub:type="page-list" id="pages" hidden="hidden" role="doc-pagelist">
+                <h2>Pages</h2>
+                <ol><li><a href="f01.xhtml#Page_ii">ii</a></li></ol>
+            </nav>
+        </section></div>"#;
+
+        let toc = parse_epub3_nav_by_type(sbo_nav, "navigation.xhtml", &path_to_spine, "toc");
+        assert_eq!(toc.len(), 1);
+        assert_eq!(toc[0].title, "Chapter 1");
+
+        let landmarks =
+            parse_epub3_nav_by_type(sbo_nav, "navigation.xhtml", &path_to_spine, "landmarks");
+        assert_eq!(landmarks.len(), 1);
+        assert_eq!(landmarks[0].title, "Cover Page");
+        assert_eq!(landmarks[0].spine_index, 0);
+
+        let pages =
+            parse_epub3_nav_by_type(sbo_nav, "navigation.xhtml", &path_to_spine, "page-list");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].title, "ii");
+        assert_eq!(pages[0].fragment.as_deref(), Some("Page_ii"));
+
+        let opf_xml = r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+            <guide>
+                <reference type="cover" title="Cover" href="cover.xhtml"/>
+                <reference type="text" title="Beginning" href="ch01.xhtml#start"/>
+            </guide>
+        </package>"#;
+        let opf_doc = Document::parse(opf_xml).unwrap();
+        let guide_lm = parse_opf_guide_landmarks(&opf_doc, "content.opf", &path_to_spine);
+        assert_eq!(guide_lm.len(), 2);
+        assert_eq!(guide_lm[0].title, "Cover");
+        assert_eq!(guide_lm[1].fragment.as_deref(), Some("start"));
     }
 }

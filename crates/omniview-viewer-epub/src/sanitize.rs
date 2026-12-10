@@ -48,19 +48,40 @@ pub fn process_chapter_xhtml(
     }
 }
 
-/// Extracts fixed-layout `<meta name="viewport" content="width=..., height=...">` dimensions.
-pub fn extract_viewport_dimensions(raw_xhtml: &str) -> Option<[u32; 2]> {
-    let lower = raw_xhtml.to_ascii_lowercase();
-    let head_slice = if let Some(h_start) = lower.find("<head") {
+fn floor_char_boundary(s: &str, max_byte: usize) -> usize {
+    let mut idx = max_byte.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn find_head_slice<'a>(
+    raw_xhtml: &'a str,
+    lower: &str,
+    unclosed_head_limit: Option<usize>,
+) -> &'a str {
+    if let Some(h_start) = lower.find("<head") {
         let end = lower[h_start..]
             .find("</head>")
             .map(|e| h_start + e)
-            .unwrap_or(raw_xhtml.len().min(h_start + 8192));
-        &raw_xhtml[h_start..end]
-    } else {
-        let end = lower.find("<body").unwrap_or(raw_xhtml.len().min(8192));
-        &raw_xhtml[..end]
-    };
+            .unwrap_or_else(|| {
+                unclosed_head_limit
+                    .map(|limit| floor_char_boundary(raw_xhtml, h_start.saturating_add(limit)))
+                    .unwrap_or(raw_xhtml.len())
+            });
+        return &raw_xhtml[h_start..end];
+    }
+    let end = lower
+        .find("<body")
+        .unwrap_or_else(|| floor_char_boundary(raw_xhtml, 8192));
+    &raw_xhtml[..end]
+}
+
+/// Extracts fixed-layout `<meta name="viewport" content="width=..., height=...">` dimensions.
+pub fn extract_viewport_dimensions(raw_xhtml: &str) -> Option<[u32; 2]> {
+    let lower = raw_xhtml.to_ascii_lowercase();
+    let head_slice = find_head_slice(raw_xhtml, &lower, Some(8192));
 
     for tag in scan_tags(head_slice, "meta") {
         let name = extract_attr(tag, "name").unwrap_or_default();
@@ -105,16 +126,7 @@ fn extract_and_sanitize_chapter_css(
     let lower = raw_xhtml.to_ascii_lowercase();
 
     // 1. Linked stylesheets (<link rel="stylesheet" href="...">) in <head>
-    let head_slice = if let Some(h_start) = lower.find("<head") {
-        let end = lower[h_start..]
-            .find("</head>")
-            .map(|e| h_start + e)
-            .unwrap_or(raw_xhtml.len());
-        &raw_xhtml[h_start..end]
-    } else {
-        let end = lower.find("<body").unwrap_or(raw_xhtml.len().min(8192));
-        &raw_xhtml[..end]
-    };
+    let head_slice = find_head_slice(raw_xhtml, &lower, None);
 
     let resolver = |path: &str| -> Option<String> {
         archive
@@ -1429,6 +1441,50 @@ fn annotate_blocks_for_cfi(html: &str) -> String {
         }
     }
     out.push_str(&html[cursor..]);
+    if block_idx == 0 {
+        return annotate_leaf_div_blocks(&out);
+    }
+    out
+}
+
+fn annotate_leaf_div_blocks(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(html.len() + 128);
+    let mut cursor = 0usize;
+    let mut block_idx = 0usize;
+
+    while let Some(rel_lt) = lower[cursor..].find("<div") {
+        let abs_lt = cursor + rel_lt;
+        let next_b = bytes.get(abs_lt + 4).copied();
+        if !matches!(next_b, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            out.push_str(&html[cursor..abs_lt + 4]);
+            cursor = abs_lt + 4;
+            continue;
+        }
+        let Some(gt_rel) = lower[abs_lt..].find('>') else {
+            break;
+        };
+        let tag_end = abs_lt + gt_rel;
+        let after_open = &lower[tag_end + 1..];
+        let next_nested_div = after_open.find("<div");
+        let next_close_div = after_open.find("</div>");
+        let is_leaf_div = match (next_nested_div, next_close_div) {
+            (Some(nd), Some(cd)) => cd < nd,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if is_leaf_div {
+            out.push_str(&html[cursor..abs_lt + 4]);
+            out.push_str(&format!(" data-ov-block=\"{block_idx}\""));
+            block_idx += 1;
+            cursor = abs_lt + 4;
+        } else {
+            out.push_str(&html[cursor..tag_end + 1]);
+            cursor = tag_end + 1;
+        }
+    }
+    out.push_str(&html[cursor..]);
     out
 }
 
@@ -1697,5 +1753,37 @@ mod tests {
         assert_eq!(clean.matches("class=\"ov-epub-table-wrap\"").count(), 1);
         assert!(clean.starts_with("<div class=\"ov-epub-table-wrap\"><table data-ov-block=\"0\""));
         assert!(clean.ends_with("</table></div>"));
+    }
+
+    #[test]
+    fn head_slice_handles_multibyte_utf8_across_8192_byte_boundary_without_head_or_body() {
+        let mut sbo_fragment = String::from("<div id=\"sbo-rt-content\"><p>");
+        while sbo_fragment.len() < 8191 {
+            sbo_fragment.push('a');
+        }
+        // Bytes 8191..8194 span '’' (U+2019 RIGHT SINGLE QUOTATION MARK), crossing 8192.
+        sbo_fragment.push_str("’s algorithm</p></div>");
+        assert!(extract_viewport_dimensions(&sbo_fragment).is_none());
+
+        let css_head = find_head_slice(&sbo_fragment, &sbo_fragment.to_ascii_lowercase(), None);
+        assert!(css_head.len() <= 8192 && css_head.ends_with('a'));
+        assert!(!sanitize_chapter_html(&sbo_fragment, "OEBPS/ch09.xhtml").is_empty());
+
+        let mut unclosed_head = String::from("<head><meta name=\"viewport\" content=\"width=600, height=800\">");
+        while unclosed_head.len() < 8191 {
+            unclosed_head.push('a');
+        }
+        unclosed_head.push_str("’<p>body</p>");
+        assert_eq!(extract_viewport_dimensions(&unclosed_head), Some([600, 800]));
+    }
+
+    #[test]
+    fn annotates_leaf_div_blocks_when_chapter_lacks_semantic_block_tags() {
+        let html = r#"<body><div class="wrapper"><div class="line">Alpha</div><div class="line">Beta</div></div></body>"#;
+        let clean = sanitize_chapter_html(html, "OEBPS/divonly.xhtml");
+        assert!(clean.contains("<div data-ov-block=\"0\" class=\"line\">Alpha</div>"));
+        assert!(clean.contains("<div data-ov-block=\"1\" class=\"line\">Beta</div>"));
+        assert!(!clean.contains("data-ov-block=\"2\""));
+        assert!(!clean.contains("<div data-ov-block=\"0\" class=\"wrapper\""));
     }
 }

@@ -10,6 +10,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
+import projectCss from '../index.css?raw';
 
 const baseEpubTab: DocOpenResponse = {
   doc_id: 20,
@@ -1624,5 +1625,240 @@ describe('EpubViewer component', () => {
       await screen.findByText('10101010101010101010101010101010'),
     ).toBeInTheDocument();
     expect(container.querySelector('.ov-epub-table-wrap > table')).toBeTruthy();
+  });
+
+  it('surfaces localized error banner and retry recovery when initial or next chapter load fails', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Resilient EPUB',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+    });
+    let ch1Attempts = 0;
+    let failCh2 = true;
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => {
+      if (idx === 0) {
+        ch1Attempts += 1;
+        if (ch1Attempts === 1) {
+          throw { code: 'CORRUPTED_DOCUMENT', params: {} };
+        }
+        return {
+          spine_index: 0,
+          title: 'Chapter 1',
+          href: 'OEBPS/ch1.xhtml',
+          html: '<p data-ov-block="0">Recovered chapter one content.</p>',
+          prev_index: null,
+          next_index: 1,
+        };
+      }
+      if (failCh2) {
+        throw new Error('Failed to fetch');
+      }
+      return {
+        spine_index: 1,
+        title: 'Chapter 2',
+        href: 'OEBPS/ch2.xhtml',
+        html: '<p data-ov-block="0">Recovered chapter two content.</p>',
+        prev_index: 0,
+        next_index: null,
+      };
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 39 }} />
+      </I18nextProvider>,
+    );
+
+    const initAlert = await screen.findByTestId('epub-load-error');
+    expect(initAlert).toHaveAttribute('role', 'alert');
+    expect(initAlert).toHaveTextContent('The document appears corrupted or unreadable');
+
+    fireEvent.click(screen.getByTestId('epub-load-retry'));
+    expect(await screen.findByText('Recovered chapter one content.')).toBeInTheDocument();
+    expect(screen.queryByTestId('epub-load-error')).not.toBeInTheDocument();
+
+    // Navigating to chapter 2 fails first -> non-destructive banner preserves chapter 1, retry recovers chapter 2.
+    fireEvent.click(screen.getByTestId('epub-scroll-next-chapter'));
+    const navAlert = await screen.findByTestId('epub-load-error');
+    expect(navAlert).toHaveAttribute('role', 'alert');
+    expect(screen.getByText('Recovered chapter one content.')).toBeInTheDocument();
+
+    failCh2 = false;
+    fireEvent.click(screen.getByTestId('epub-load-retry'));
+    expect(await screen.findByText('Recovered chapter two content.')).toBeInTheDocument();
+    expect(screen.queryByTestId('epub-load-error')).not.toBeInTheDocument();
+  });
+
+  it('overrides monolithic break-inside and overflow-x rules in paginated EPUB mode CSS', () => {
+    const preBaseIdx = projectCss.indexOf('.ov-epub-content pre {');
+    const prePaginatedIdx = projectCss.indexOf('.ov-epub-paginated pre {');
+    expect(preBaseIdx).toBeGreaterThan(-1);
+    expect(prePaginatedIdx).toBeGreaterThan(preBaseIdx);
+
+    const prePaginatedRule = projectCss.slice(
+      prePaginatedIdx,
+      projectCss.indexOf('}', prePaginatedIdx) + 1,
+    );
+    expect(prePaginatedRule).toContain('overflow-x: visible');
+    expect(prePaginatedRule).toContain('overflow-y: visible');
+
+    const wrapPaginatedIdx = projectCss.indexOf('.ov-epub-paginated .ov-epub-table-wrap {');
+    expect(wrapPaginatedIdx).toBeGreaterThan(-1);
+    const wrapPaginatedRule = projectCss.slice(
+      wrapPaginatedIdx,
+      projectCss.indexOf('}', wrapPaginatedIdx) + 1,
+    );
+    expect(wrapPaginatedRule).toContain('overflow-x: visible');
+
+    expect(projectCss).toContain('.ov-epub-paginated video');
+    expect(projectCss).toContain('.ov-epub-paginated tr');
+    expect(projectCss).toContain('break-inside: auto');
+  });
+
+  it('isolates vertical-rl trackWidth from article width and enables ArrowDown/Up stepping in vertical scroll mode', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Vertical Novel',
+      author: 'Soseki',
+      language: 'ja',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Ch1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0">縦書きの本文段落です。</p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 40 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('縦書きの本文段落です。')).toBeInTheDocument();
+
+    const stage = screen.getByTestId('epub-reading-stage');
+    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this === stage) return 800;
+        return origClientWidth?.get ? origClientWidth.get.call(this) : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.getAttribute('data-testid') === 'epub-chapter-article') return 2000;
+        if (this === stage) return 2450;
+        return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
+      },
+    });
+
+    try {
+      // Switch to Vertical (auto-switches from scroll to single page)
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+      fireEvent.click(screen.getByTestId('epub-writing-vertical'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+      });
+      const track = screen.getByTestId('epub-paginated-track');
+      const article = screen.getByTestId('epub-chapter-article');
+      expect(track.style.minWidth).toBe('2400px');
+      expect(article.style.minWidth).toBe('');
+      expect(article.style.width).toBe('fit-content');
+
+      // Flipping left in vertical-rl advances page without altering total pages (even though stage.scrollWidth > trackWidth)
+      fireEvent.keyDown(window, { key: 'ArrowLeft' });
+      expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+      expect(stage.scrollLeft).toBe(-800);
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+
+      // Switch to Scroll while keeping Vertical: ArrowDown advances along vertical-rl flow
+      fireEvent.click(screen.getByText('Scroll'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('epub-paginated-track')).not.toBeInTheDocument();
+      });
+      fireEvent.keyDown(window, { key: 'ArrowDown' });
+      expect(stage.scrollLeft).toBeLessThan(0);
+    } finally {
+      if (origScrollWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth);
+      } else {
+        delete (HTMLElement.prototype as unknown as { scrollWidth?: unknown }).scrollWidth;
+      }
+      if (origClientWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
+      } else {
+        delete (HTMLElement.prototype as unknown as { clientWidth?: unknown }).clientWidth;
+      }
+    }
+  });
+
+  it('opens image lightbox when clicking <img> inside non-navigable <a> wrapper', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Linked Image Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Ch1',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0"><a href="images/fig1.png"><img src="omniview-epub://res/OEBPS/images/fig1.png" alt="Figure 1" /></a></p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 41 }} />
+      </I18nextProvider>,
+    );
+
+    const img = await screen.findByAltText('Figure 1');
+    fireEvent.click(img);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
 });

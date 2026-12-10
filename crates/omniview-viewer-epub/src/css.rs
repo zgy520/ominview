@@ -193,7 +193,10 @@ fn try_expand_import(
 
 fn parse_css_import(stmt: &str) -> Option<(String, Option<String>)> {
     let trimmed = stmt.trim();
-    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("@import") {
+    if !trimmed
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("@import"))
+    {
         return None;
     }
     let after_kw = trimmed[7..].trim_start();
@@ -201,7 +204,10 @@ fn parse_css_import(stmt: &str) -> Option<(String, Option<String>)> {
         return None;
     }
 
-    let (href, rest) = if after_kw.len() >= 4 && after_kw[..4].eq_ignore_ascii_case("url(") {
+    let (href, rest) = if after_kw
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("url("))
+    {
         let inner_start = 4;
         let close_rel = find_closing_paren(&after_kw[inner_start..])?;
         let raw = after_kw[inner_start..inner_start + close_rel].trim();
@@ -728,13 +734,19 @@ fn find_matching_brace(src: &str, open_idx: usize) -> usize {
 fn find_closing_paren(src: &str) -> Option<usize> {
     let bytes = src.as_bytes();
     let mut i = 0usize;
+    let mut depth = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'"' || bytes[i] == b'\'' {
             i = skip_quoted(src, i);
             continue;
         }
-        if bytes[i] == b')' {
-            return Some(i);
+        if bytes[i] == b'(' {
+            depth += 1;
+        } else if bytes[i] == b')' {
+            if depth == 0 {
+                return Some(i);
+            }
+            depth -= 1;
         }
         i += 1;
     }
@@ -847,5 +859,17 @@ mod tests {
         assert!(out.contains("position: relative;"));
         assert!(!out.contains("position: fixed;"));
         assert!(out.contains("url(\"#grad1\")"));
+    }
+
+    #[test]
+    fn preserves_nested_parens_in_unquoted_urls_and_handles_multibyte_import_prefix() {
+        let css = r#"
+            @import "中文样式.css";
+            @规则_非ASCII {};
+            .badge { background-image: url(../images/epub_(2).png); }
+        "#;
+        let out = sanitize_and_scope_css(css, "OEBPS/styles/main.css");
+        assert!(out.contains("omniview-epub://res/OEBPS/images/epub_(2).png"));
+        assert!(parse_css_import("@中文").is_none());
     }
 }

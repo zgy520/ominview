@@ -2,7 +2,8 @@ use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
 use omniview_core::{AppError, ReadSeek, ResourceHandle};
 use std::collections::{HashMap, VecDeque};
-use std::io::{Cursor, Read, Seek};
+use std::io::{BufReader, Cursor, Read, Seek};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use zip::ZipArchive;
 
@@ -16,13 +17,14 @@ const ENTRY_CACHE_CAP_BYTES: usize = 16 * 1024 * 1024;
 pub struct EpubArchive {
     inner: Mutex<ArchiveKind>,
     index_ci: HashMap<String, String>,
-    sizes_ci: HashMap<String, u64>,
+    sizes_ci: Mutex<HashMap<String, u64>>,
+    cumulative_unpacked: AtomicU64,
     cache: Mutex<EntryLruCache>,
 }
 
 enum ArchiveKind {
     Memory(ZipArchive<Cursor<Vec<u8>>>),
-    Stream(ZipArchive<Box<dyn ReadSeek + Send>>),
+    Stream(ZipArchive<BufReader<Box<dyn ReadSeek + Send>>>),
 }
 
 struct EntryLruCache {
@@ -88,7 +90,7 @@ impl EpubArchive {
             ArchiveKind::Memory(archive)
         } else {
             let seeker = handle.open_seekable_reader()?;
-            let archive = ZipArchive::new(seeker)
+            let archive = ZipArchive::new(BufReader::with_capacity(64 * 1024, seeker))
                 .map_err(|e| AppError::corrupted_document(format!("invalid epub zip: {e}")))?;
             ArchiveKind::Stream(archive)
         };
@@ -98,28 +100,47 @@ impl EpubArchive {
             ArchiveKind::Stream(z) => validate_and_collect_names(z)?,
         };
         let mut index_ci = HashMap::with_capacity(entries.len());
-        let mut sizes_ci = HashMap::with_capacity(entries.len());
-        for (name, size) in entries {
+        for name in entries {
             if let Some(norm) = normalize_archive_path(&name) {
                 let lower = norm.to_ascii_lowercase();
-                index_ci.insert(lower.clone(), name);
-                sizes_ci.insert(lower, size);
+                index_ci.insert(lower, name);
             }
         }
 
         Ok(Self {
             inner: Mutex::new(kind),
             index_ci,
-            sizes_ci,
+            sizes_ci: Mutex::new(HashMap::new()),
+            cumulative_unpacked: AtomicU64::new(0),
             cache: Mutex::new(EntryLruCache::new()),
         })
     }
 
     pub fn entry_size(&self, normalized_path: &str) -> u64 {
+        let key = normalized_path.to_ascii_lowercase();
+        if let Some(&sz) = self
+            .sizes_ci
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+        {
+            return sz;
+        }
+        let Some(actual_name) = self.index_ci.get(&key) else {
+            return 0;
+        };
+        let size = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            match &mut *guard {
+                ArchiveKind::Memory(z) => z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0),
+                ArchiveKind::Stream(z) => z.by_name(actual_name).ok().map(|f| f.size()).unwrap_or(0),
+            }
+        };
         self.sizes_ci
-            .get(&normalized_path.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(0)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, size);
+        size
     }
 
     pub fn has_entry(&self, normalized_path: &str) -> bool {
@@ -163,6 +184,15 @@ impl EpubArchive {
                 ArchiveKind::Stream(z) => read_zip_entry(z, &actual_name, max_bytes)?,
             }
         };
+        let next_total = self
+            .cumulative_unpacked
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed)
+            .saturating_add(bytes.len() as u64);
+        if next_total > MAX_TOTAL_UNCOMPRESSED_BYTES {
+            return Err(AppError::corrupted_document(
+                "epub total uncompressed size exceeds cap",
+            ));
+        }
         let arc: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         cache.insert(cache_key, Arc::clone(&arc));
@@ -171,28 +201,14 @@ impl EpubArchive {
 }
 
 fn validate_and_collect_names<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-) -> Result<Vec<(String, u64)>, AppError> {
+    archive: &ZipArchive<R>,
+) -> Result<Vec<String>, AppError> {
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(AppError::corrupted_document(
             "epub entry count exceeds safety limit",
         ));
     }
-    let mut total_uncompressed: u64 = 0;
-    let mut names = Vec::with_capacity(archive.len());
-    for i in 0..archive.len() {
-        if let Ok(f) = archive.by_index(i) {
-            let sz = f.size();
-            total_uncompressed = total_uncompressed.saturating_add(sz);
-            if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES {
-                return Err(AppError::corrupted_document(
-                    "epub total uncompressed size exceeds cap",
-                ));
-            }
-            names.push((f.name().to_string(), sz));
-        }
-    }
-    Ok(names)
+    Ok(archive.file_names().map(ToString::to_string).collect())
 }
 
 fn read_zip_entry<R: Read + Seek>(
