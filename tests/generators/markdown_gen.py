@@ -106,11 +106,21 @@ fn main() {{
 
 ![literal percent file name](img/100%.svg)
 
-Both links below must show only their alt text, never the red OUTSIDE image:
+Images in a parent folder load (ADR-004): both lines below show the green PARENT image.
+
+![parent folder image](../parent.svg)
+
+<img src="../parent.svg" width="240" alt="parent folder image (raw HTML)">
+
+The four images below must show only their alt text, never the red OUTSIDE image:
 
 ![traversal with encoded backslash](..%5Coutside.svg)
 
 ![traversal with encoded slash](img%2F..%2F..%2Foutside.svg)
+
+![traversal with encoded dots](%2e%2e/outside.svg)
+
+![NTFS stream name](../outside.svg:hidden.svg)
 
 ## Search cap
 
@@ -161,6 +171,8 @@ def _raw_html_markdown() -> str:
 
 <p align="center"><img src="img/inside.svg" width="240" alt="Centered local logo"></p>
 
+<p align="center"><img src="../parent.svg" width="240" alt="Centered image from the parent folder"></p>
+
 <p align="center">
 <a href="https://github.com/zgy520/omniview"><img src="https://img.shields.io/badge/QA-remote%20badge-blue.svg" alt=""></a>
 <img src="https://invalid.example/missing.png" alt="Fails to load (unresolvable host)">
@@ -169,7 +181,8 @@ def _raw_html_markdown() -> str:
 
 Expect: a privacy banner counting 4 remote images (3 above, 1 below) and a dashed placeholder
 for each. After "Load remote images" the badge appears, the invalid host turns into a failed
-placeholder, and the HTTP image stays blocked as insecure.
+placeholder, and the HTTP image stays blocked as insecure. The two local images at the top
+(green INSIDE, then green PARENT from the parent folder) load without asking.
 
 ![Markdown remote image](https://img.shields.io/badge/markdown-remote-green.svg)
 
@@ -194,7 +207,8 @@ shows a tooltip.
 ## Must stay inert
 
 Expect: the window title never changes, nothing turns red or covers the app, the form shows only
-a disabled checkbox and its text, `x` is a missing local image, and `../outside.svg` never shows.
+a disabled checkbox and its text, `x` is a missing local image, and the red OUTSIDE image never
+shows (encoded backslash, NTFS stream name).
 
 <script>document.title = "XSS executed"</script>
 <img src="x" onerror="document.title='XSS onerror'">
@@ -205,7 +219,8 @@ a disabled checkbox and its text, `x` is a missing local image, and `../outside.
 Overlay text must stay inside the article, without red background.
 </div>
 <form action="https://example.com"><input type="text" value="not editable"><button>Submit</button></form>
-<img src="../outside.svg" alt="must never show">
+<img src="..%5Coutside.svg" alt="must never show (encoded backslash)">
+<img src="../outside.svg:hidden.svg" alt="must never show (NTFS stream name)">
 
 ## Bare URLs
 
@@ -335,7 +350,8 @@ def _reader_perf_markdown(target_bytes: int) -> str:
 
 
 def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
-    """Writes the reader QA documents, their images, and an image just outside the document folder.
+    """Writes the reader QA documents, their images, and two images just outside the document
+    folder: one reached through `../`, one only through blocked escapes.
 
     The `bench` profile adds a large reader performance document; everything else is fixed.
     """
@@ -361,6 +377,8 @@ def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict
     record(img / "inside.svg", _label_svg("INSIDE: loads normally", "#15803d"), "svg")
     record(img / "100% done.svg", _label_svg("100% done.svg loads", "#1d4ed8"), "svg")
     record(img / "100%.svg", _label_svg("100%.svg loads", "#7c3aed"), "svg")
+    # Next to `docs/`: reached through `../` (allowed, ADR-004) or encoded escapes (blocked).
+    record(root / "parent.svg", _label_svg("PARENT: loads via ../", "#15803d"), "svg")
     record(root / "outside.svg", _label_svg("OUTSIDE: must never show", "#b91c1c"), "svg")
     # Reading-position QA: a long document with late-loading tall images, and one above the
     # 4 MiB threshold whose reader only shows a preview of the first 2,000 lines.

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
+import { buildMarkdownLocalImageUrl } from '../services/assets';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, TabViewState } from '../types/engine';
 import { TextViewer } from '../components/TextViewer';
@@ -59,7 +60,8 @@ const LINKS_HTML = [
   '<a href="has%20space.md">spaced</a></p>',
   ...Array.from({ length: 7 }, (_, i) => `<p data-source-line="${(i + 1) * 10}">Block ${i + 1}</p>`),
   '<h2 id="ov-md-h-0" data-md-slug="target" data-source-line="80">Target</h2>',
-  '<p data-source-line="90"><img src="omniview-md-rel://img/arch.png" alt="arch" /></p>',
+  '<p data-source-line="90"><img src="omniview-md-rel://img/arch.png" alt="arch" />',
+  '<img src="omniview-md-rel://../../shared/logo%20one.png" alt="parent logo" /></p>',
 ].join('');
 
 async function renderPane(props: Partial<Parameters<typeof MarkdownViewerPane>[0]> = {}) {
@@ -126,6 +128,14 @@ describe('Markdown link targets', () => {
     expect(classifyMarkdownLink('guide.md#usage', DOC_URI)).toEqual({ kind: 'fragment', href: '#usage' });
     expect(classifyMarkdownLink('./guide.md', DOC_URI)).toEqual({ kind: 'fragment', href: '#' });
     expect(classifyMarkdownLink('other.md', 'https://site.example/a.md')).toEqual({ kind: 'unsupported' });
+  });
+
+  it('builds local image URLs with leading parent folders as ?up=N', () => {
+    expect(buildMarkdownLocalImageUrl(7, 'omniview-md-rel://img/a b.png')).toMatch(/\/md-img\/7\/img\/a%20b\.png$/);
+    expect(buildMarkdownLocalImageUrl(7, 'omniview-md-rel://../../img/100%.png')).toMatch(
+      /\/md-img\/7\/img\/100%25\.png\?up=2$/,
+    );
+    expect(buildMarkdownLocalImageUrl(7, '../a.png')).toMatch(/\/md-img\/7\/a\.png\?up=1$/);
   });
 
   it('builds copyable addresses and display text, and keeps pending fragments until cleared', () => {
@@ -257,6 +267,20 @@ describe('Markdown reader links, history, shortcuts and context menu', () => {
     items[2].run();
     expect(onFindText).toHaveBeenCalledWith('Block 2');
     window.getSelection()!.removeAllRanges();
+  });
+
+  it('loads images from parent folders through ?up=N and opens them as files', async () => {
+    const { onOpenUri } = await renderPane();
+    const img = screen.getByAltText('parent logo');
+    // `..` would be dropped from a URL path, so the parent count travels in the query.
+    expect(img.getAttribute('src')).toMatch(/\/md-img\/950\/shared\/logo%20one\.png\?up=2$/);
+    expect(img.getAttribute('data-md-src')).toBe('../../shared/logo%20one.png');
+
+    fireEvent.contextMenu(img);
+    const items = takeContextMenuContributions();
+    expect(items.map((i) => i.id)).toEqual(['md-select-all', 'md-open-image']);
+    items[1].run();
+    expect(onOpenUri).toHaveBeenLastCalledWith('file:///D:/shared/logo%20one.png');
   });
 });
 

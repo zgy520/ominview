@@ -95,10 +95,14 @@ class TestGenerators(unittest.TestCase):
             )
             files = {r["file"] for r in rec1}
             self.assertIn("markdown/reader_qa/docs/reader_defects.md", files)
-            # The traversal target sits outside the document folder on purpose.
+            # Both images sit next to the document folder on purpose: one is reached through
+            # `../`, the other only through blocked escapes.
+            self.assertIn("markdown/reader_qa/parent.svg", files)
             self.assertIn("markdown/reader_qa/outside.svg", files)
             doc = (Path(d1) / "markdown/reader_qa/docs/reader_defects.md").read_text("utf-8")
+            self.assertIn("](../parent.svg)", doc)
             self.assertIn("..%5Coutside.svg", doc)
+            self.assertNotIn("](../outside.svg)", doc)
             self.assertGreaterEqual(doc.count("needle "), 2001)
             # The large reading-position sample must exceed the 4 MiB small-file threshold.
             large = next(

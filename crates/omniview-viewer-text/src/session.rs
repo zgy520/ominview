@@ -3,7 +3,7 @@ use crate::encoding::{
 };
 use crate::index::{LargeTextStorage, SmallTextStorage, TextLineSlice, SMALL_FILE_THRESHOLD};
 use crate::insights_port::{TextInsightsPort, TextSessionBridge};
-use crate::markdown::render_markdown_cancellable;
+use crate::markdown::{render_markdown_cancellable, MAX_IMAGE_PARENT_LEVELS};
 use crate::matcher::{FilterCombineMode, SearchMatcher};
 use crate::search::{
     find_next_large_indexed, find_next_small, search_large_handle, search_small_buffer,
@@ -1119,7 +1119,7 @@ impl AssetProvider for TextViewerSession {
     fn read_asset(
         &self,
         sub_path: &str,
-        _query: Option<&str>,
+        query: Option<&str>,
         ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let trimmed = sub_path.trim_start_matches('/');
@@ -1156,7 +1156,11 @@ impl AssetProvider for TextViewerSession {
             .vfs
             .as_ref()
             .ok_or_else(|| AppError::file_not_found(clean_rel))?;
-        let img_uri = ctx.doc_uri.resolve_relative(clean_rel)?;
+        // Parent folders travel as `?up=N`: URL parsers drop `..` segments from the path.
+        let levels = markdown_image_parent_levels(query)?;
+        let img_uri = ctx
+            .doc_uri
+            .resolve_relative_in_ancestor(levels, clean_rel)?;
         let handle = vfs.open_read(&img_uri)?;
         let mut reader = handle.open_reader()?;
         const MAX_MD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -1168,6 +1172,23 @@ impl AssetProvider for TextViewerSession {
             return Err(AppError::internal("markdown image exceeds 16 MiB cap"));
         }
         Ok(AssetPayload::from_vec(buf, mime))
+    }
+}
+
+/// Parent folders above the document folder for a Markdown image (`up=N`, decimal, at most
+/// [`MAX_IMAGE_PARENT_LEVELS`]); 0 without the parameter.
+fn markdown_image_parent_levels(query: Option<&str>) -> Result<usize, AppError> {
+    let Some(query) = query else {
+        return Ok(0);
+    };
+    let Some(value) = query.split('&').find_map(|pair| pair.strip_prefix("up=")) else {
+        return Ok(0);
+    };
+    let digits_only =
+        !value.is_empty() && value.len() <= 3 && value.bytes().all(|b| b.is_ascii_digit());
+    match value.parse::<usize>() {
+        Ok(levels) if digits_only && levels <= MAX_IMAGE_PARENT_LEVELS => Ok(levels),
+        _ => Err(AppError::invalid_uri(query)),
     }
 }
 
@@ -2116,5 +2137,24 @@ mod tests {
         let vp = session.read_viewport(0, 5_000, 0, 120).unwrap();
         assert_eq!(vp.lines.len(), MAX_VIEWPORT_LINES);
         assert!(vp.total_lines > MAX_VIEWPORT_LINES as u64);
+    }
+
+    #[test]
+    fn markdown_image_parent_levels_come_from_a_bounded_up_parameter() {
+        assert_eq!(markdown_image_parent_levels(None).unwrap(), 0);
+        assert_eq!(markdown_image_parent_levels(Some("req=7")).unwrap(), 0);
+        assert_eq!(markdown_image_parent_levels(Some("up=2")).unwrap(), 2);
+        assert_eq!(
+            markdown_image_parent_levels(Some("req=7&up=64")).unwrap(),
+            64
+        );
+        for bad in [
+            "up=", "up=65", "up=-1", "up=+1", "up=1e2", "up=abc", "up=0001",
+        ] {
+            assert!(
+                markdown_image_parent_levels(Some(bad)).is_err(),
+                "input: {bad}"
+            );
+        }
     }
 }

@@ -55,32 +55,85 @@ impl ResourceUri {
 
     /// Resolves a safe relative path (no leading `/`, no scheme, no `..` traversal) against this URI's parent directory.
     pub fn resolve_relative(&self, rel_path: &str) -> Result<Self, AppError> {
-        let trimmed = rel_path.trim().split(['?', '#']).next().unwrap_or("");
-        if trimmed.is_empty()
-            || trimmed.starts_with('/')
-            || trimmed.starts_with('\\')
-            || trimmed.contains('\\')
-            || trimmed.contains('\0')
-        {
-            return Err(AppError::invalid_uri(rel_path));
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        // Encoded separators survive URL joining as part of a single segment, but local adapters
-        // decode them into real separators (`..%5C..%5Cx` becomes `..\..\x` on Windows).
-        if contains_traversal_segment(&lower) || contains_encoded_separator(&lower) {
-            return Err(AppError::invalid_uri(rel_path));
-        }
-        if let Some((prefix, _)) = lower.split_once(':') {
-            if !prefix.contains('/') {
-                return Err(AppError::invalid_uri(rel_path));
-            }
+        let base = Url::parse(&self.0).map_err(|_| AppError::invalid_uri(&self.0))?;
+        join_relative(&base, rel_path)
+    }
+
+    /// Like [`Self::resolve_relative`], but against the folder `levels` directories above this
+    /// URI's parent directory (`levels = 0` is `resolve_relative`). Only `file:` URIs may climb,
+    /// and never past the drive (`file:///D:/`), the network share (`file://server/share/`) or
+    /// the root (`file:///`): a climb past it is an error, not clamped to it.
+    pub fn resolve_relative_in_ancestor(
+        &self,
+        levels: usize,
+        rel_path: &str,
+    ) -> Result<Self, AppError> {
+        if levels == 0 {
+            return self.resolve_relative(rel_path);
         }
         let base = Url::parse(&self.0).map_err(|_| AppError::invalid_uri(&self.0))?;
-        let joined = base
-            .join(trimmed)
-            .map_err(|_| AppError::invalid_uri(rel_path))?;
-        Self::parse(joined.as_str())
+        if base.scheme() != "file" {
+            return Err(AppError::invalid_uri(rel_path));
+        }
+        let segments: Vec<&str> = base
+            .path_segments()
+            .ok_or_else(|| AppError::invalid_uri(&self.0))?
+            .collect();
+        // The last segment is the file name; the drive letter or the share is kept.
+        let dir_segments = segments.len().saturating_sub(1);
+        let is_drive = segments.first().is_some_and(|seg| is_drive_letter(seg));
+        let is_share = base.host_str().is_some_and(|host| !host.is_empty());
+        let fixed = usize::from(is_drive || is_share);
+        let climbable = dir_segments.saturating_sub(fixed);
+        if levels > climbable {
+            return Err(AppError::invalid_uri(rel_path));
+        }
+        let kept = &segments[..dir_segments - levels];
+        let mut ancestor = base.clone();
+        ancestor.set_query(None);
+        ancestor.set_fragment(None);
+        if kept.is_empty() {
+            ancestor.set_path("/");
+        } else {
+            ancestor.set_path(&format!("/{}/", kept.join("/")));
+        }
+        join_relative(&ancestor, rel_path)
     }
+}
+
+/// Joins a safe relative path (see [`ResourceUri::resolve_relative`]) onto `base`.
+fn join_relative(base: &Url, rel_path: &str) -> Result<ResourceUri, AppError> {
+    let trimmed = rel_path.trim().split(['?', '#']).next().unwrap_or("");
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        // Either a scheme (`file:`, `C:`) or, on NTFS, a named stream (`a.png:x` reads `x` of `a.png`).
+        || trimmed.contains(':')
+    {
+        return Err(AppError::invalid_uri(rel_path));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // Encoded separators survive URL joining as part of a single segment, but local adapters
+    // decode them into real separators (`..%5C..%5Cx` becomes `..\..\x` on Windows); an encoded
+    // `:` likewise becomes a stream separator.
+    if contains_traversal_segment(&lower)
+        || contains_encoded_separator(&lower)
+        || lower.contains("%3a")
+    {
+        return Err(AppError::invalid_uri(rel_path));
+    }
+    let joined = base
+        .join(trimmed)
+        .map_err(|_| AppError::invalid_uri(rel_path))?;
+    ResourceUri::parse(joined.as_str())
+}
+
+/// `C:` as the first path segment of a `file:` URL.
+fn is_drive_letter(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 fn contains_traversal_segment(lower: &str) -> bool {
@@ -189,5 +242,88 @@ mod tests {
             .resolve_relative("100%25%20done.png")
             .expect("ordinary percent escapes stay allowed");
         assert_eq!(percent.as_str(), "file:///D:/docs/guide/100%25%20done.png");
+    }
+
+    #[test]
+    fn rejects_colons_that_would_address_ntfs_streams() {
+        let base = ResourceUri::parse("file:///D:/docs/README.md").expect("valid base file uri");
+        for bad in [
+            "img/a.png:hidden.png",
+            "img/a:b.png",
+            "a.png%3Ab.png",
+            "img/a%3ab.png",
+        ] {
+            let err = base
+                .resolve_relative(bad)
+                .expect_err("a colon must not reach the local adapter");
+            assert_eq!(err.code, ErrorCode::InvalidResourceUri, "input: {bad}");
+        }
+    }
+
+    #[test]
+    fn resolves_in_ancestor_folders_within_the_drive() {
+        let base =
+            ResourceUri::parse("file:///D:/docs/guide/README.md").expect("valid base file uri");
+        let same = base
+            .resolve_relative_in_ancestor(0, "img/a.png")
+            .expect("level 0 is the document folder");
+        assert_eq!(same.as_str(), "file:///D:/docs/guide/img/a.png");
+        let parent = base
+            .resolve_relative_in_ancestor(1, "assets/my chart.png?v=1#x")
+            .expect("one level up");
+        assert_eq!(parent.as_str(), "file:///D:/docs/assets/my%20chart.png");
+        let drive_root = base
+            .resolve_relative_in_ancestor(2, "logo.png")
+            .expect("up to the drive root");
+        assert_eq!(drive_root.as_str(), "file:///D:/logo.png");
+
+        let err = base
+            .resolve_relative_in_ancestor(3, "logo.png")
+            .expect_err("past the drive root is not clamped to it");
+        assert_eq!(err.code, ErrorCode::InvalidResourceUri);
+
+        // The joined part follows the same rules as `resolve_relative`.
+        for bad in [
+            "../x.png",
+            "a%2F..%2Fx.png",
+            "/x.png",
+            "a:b.png",
+            "..%5Cx.png",
+        ] {
+            let err = base
+                .resolve_relative_in_ancestor(1, bad)
+                .expect_err("relative part stays traversal-free");
+            assert_eq!(err.code, ErrorCode::InvalidResourceUri, "input: {bad}");
+        }
+    }
+
+    #[test]
+    fn ancestor_climb_stops_at_share_root_and_other_schemes() {
+        let unc = ResourceUri::parse("file://server/share/team/notes.md").expect("valid unc uri");
+        let parent = unc
+            .resolve_relative_in_ancestor(1, "a.png")
+            .expect("up to the share root");
+        assert_eq!(parent.as_str(), "file://server/share/a.png");
+        let err = unc
+            .resolve_relative_in_ancestor(2, "a.png")
+            .expect_err("never above the share");
+        assert_eq!(err.code, ErrorCode::InvalidResourceUri);
+
+        let root_doc = ResourceUri::parse("file:///D:/README.md").expect("valid uri");
+        assert!(root_doc.resolve_relative_in_ancestor(1, "a.png").is_err());
+
+        let posix = ResourceUri::parse("file:///home/u/notes.md").expect("valid posix uri");
+        let top = posix
+            .resolve_relative_in_ancestor(2, "a.png")
+            .expect("up to the file system root");
+        assert_eq!(top.as_str(), "file:///a.png");
+        assert!(posix.resolve_relative_in_ancestor(3, "a.png").is_err());
+
+        let web = ResourceUri::parse("https://example.com/docs/a.md").expect("valid https uri");
+        assert!(web.resolve_relative_in_ancestor(0, "a.png").is_ok());
+        let err = web
+            .resolve_relative_in_ancestor(1, "a.png")
+            .expect_err("only file: documents may climb");
+        assert_eq!(err.code, ErrorCode::InvalidResourceUri);
     }
 }

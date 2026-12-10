@@ -50,4 +50,4 @@
 - README 类文档的常见写法可以正常显示；恶意文档中的脚本、事件、样式覆盖、嵌入与表单全部失效。
 - 含原始 HTML 的文档渲染变慢：2,400 行约 8 ms、16,800 行约 60 ms（Release，本机），不含原始 HTML 的文档不受影响。大文件预览本就限制在 2,000 行。
 - 原始 HTML 块没有 `data-source-line`，阅读位置按相邻 Markdown 块记录。
-- `../` 上级目录的图片仍被拒绝（`ResourceUri::resolve_relative` 的契约），是否放开需单独评估。
+- `../` 上级目录的图片当时仍被拒绝（`ResourceUri::resolve_relative` 的契约）；已由 [ADR-004](004-markdown-parent-directory-images.md) 放开。

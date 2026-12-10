@@ -73,19 +73,28 @@ export function buildMarkdownHtmlUrl(docId: number, requestId = 0): string {
   return `omniview-asset://localhost/text/${docId}/md-html${query}`;
 }
 
+/**
+ * Asset URL of a local Markdown image, given as the renderer wrote it (`omniview-md-rel://…`).
+ * The renderer puts parent folders first (`../../img/a.png`); URL parsers would drop `..` from
+ * the path, so the count travels as `?up=N` and the engine climbs (bounded by the drive root).
+ */
 export function buildMarkdownLocalImageUrl(docId: number, relPath: string): string {
-  const clean = relPath
+  const segments = relPath
     .replace(/^omniview-md-rel:\/\//i, '')
-    .replace(/^\/+/, '');
+    .replace(/^\/+/, '')
+    .split('/');
+  let up = 0;
+  while (up < segments.length && segments[up] === '..') up += 1;
   // Re-encode each segment; malformed escapes such as `100%.png` are kept literally (as `%25`).
-  const encodedPath = clean
-    .split('/')
+  const encodedPath = segments
+    .slice(up)
     .map((seg) => encodeURIComponent(safeDecodeURIComponent(seg)))
     .join('/');
+  const query = up > 0 ? `?up=${up}` : '';
   if (isWindowsWebViewOrigin()) {
-    return `http://omniview-asset.localhost/md-img/${docId}/${encodedPath}`;
+    return `http://omniview-asset.localhost/md-img/${docId}/${encodedPath}${query}`;
   }
-  return `omniview-asset://localhost/md-img/${docId}/${encodedPath}`;
+  return `omniview-asset://localhost/md-img/${docId}/${encodedPath}${query}`;
 }
 
 export function rewriteEpubResourceUrls(html: string, docId: number): string {

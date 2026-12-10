@@ -1782,7 +1782,7 @@ fn persists_full_view_state_across_restart_and_late_close_save() {
 }
 
 #[test]
-fn reads_markdown_local_images_safely_and_blocks_non_image_or_traversal() {
+fn reads_markdown_images_from_document_and_parent_folders_safely() {
     let root = std::env::temp_dir().join(format!(
         "omniview_engine_md_img_{}",
         std::time::SystemTime::now()
@@ -1843,7 +1843,8 @@ fn reads_markdown_local_images_safely_and_blocks_non_image_or_traversal() {
     assert_eq!(mime, "image/png");
     assert_eq!(data, png_bytes);
 
-    // Reject directory traversal and non-image extensions
+    // A `..` segment in the path is refused (parent folders only come through `up=N`), and so
+    // are non-image extensions.
     assert!(engine
         .text_read_markdown_image(opened.doc_id, "../secret.txt")
         .is_err());
@@ -1853,6 +1854,56 @@ fn reads_markdown_local_images_safely_and_blocks_non_image_or_traversal() {
     assert!(engine
         .text_read_markdown_image(opened.doc_id, "guide.md")
         .is_err());
+
+    // Parent folders: `?up=N` climbs from the document folder.
+    let md_img = |path: &str, query: &str| {
+        engine
+            .read_asset_uri(&format!("/md-img/{}/{path}", opened.doc_id), Some(query))
+            .expect("md-img route is recognised")
+    };
+    let parent = md_img("secret.png", "up=1").expect("image one folder up");
+    assert_eq!(parent.mime, "image/png");
+    assert_eq!(&*parent.bytes, png_bytes);
+    assert!(md_img("secret.txt", "up=1").is_err(), "still images only");
+    for bad in ["up=65", "up=abc", "up=-1", "up="] {
+        assert!(md_img("secret.png", bad).is_err(), "query: {bad}");
+    }
+    // Up to the drive (or file system) root works; one more level is refused instead of being
+    // clamped to the root, which would reach the same file again.
+    let below_root = |uri: &str| -> Vec<String> {
+        let mut segments: Vec<String> = uri
+            .strip_prefix("file:///")
+            .expect("local file uri")
+            .split('/')
+            .map(str::to_string)
+            .collect();
+        if segments
+            .first()
+            .is_some_and(|s| s.len() == 2 && s.ends_with(':'))
+        {
+            segments.remove(0);
+        }
+        segments
+    };
+    let doc_depth = below_root(uri.as_str()).len() - 1;
+    let secret_from_root = below_root(
+        uri_from_local_path(&secret_png_path)
+            .expect("secret uri")
+            .as_str(),
+    )
+    .join("/");
+    let from_root =
+        md_img(&secret_from_root, &format!("up={doc_depth}")).expect("climbs exactly to the root");
+    assert_eq!(&*from_root.bytes, png_bytes);
+    assert!(
+        md_img(&secret_from_root, &format!("up={}", doc_depth + 1)).is_err(),
+        "past the root"
+    );
+
+    // Streams: `a.png:x` would read stream `x` of `a.png` on NTFS.
+    for colon in ["img/arch.png:x.png", "img/arch.png%3Ax.png"] {
+        assert!(md_img(colon, "up=0").is_err(), "{colon}");
+    }
 
     // Percent-encoded separators must not reach the file outside the document folder,
     // neither through the session API nor through the raw asset protocol path.

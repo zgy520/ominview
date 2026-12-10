@@ -19,6 +19,10 @@ const BLOCKED_HREF: &str = "#blocked-unsafe-url";
 /// Scheme of safe local relative image paths, hydrated by the reader via `omniview-asset://`.
 const LOCAL_IMAGE_SCHEME: &str = "omniview-md-rel";
 
+/// Most parent folders (`../`) a local image path may climb; the drive or share root still
+/// bounds it when the image is read (see ADR-004).
+pub(crate) const MAX_IMAGE_PARENT_LEVELS: usize = 64;
+
 /// Renders Markdown to XSS-safe HTML:
 /// - Keeps raw HTML only through a strict whitelist (`<details>`, `<kbd>`, `<sup>`, aligned
 ///   images …): scripts, event handlers, styles, embeds and unsafe URL schemes are removed, and
@@ -36,7 +40,8 @@ const LOCAL_IMAGE_SCHEME: &str = "omniview-md-rel";
 /// - Moves footnotes into a GitHub-style end section with namespaced ids and back-links.
 /// - Tags block elements outside footnotes with their 0-based source line (`data-source-line`),
 ///   in document order, for reading-position memory and source/reader sync.
-/// - Rewrites safe local relative image paths to `omniview-md-rel://` for `omniview-asset://` hydration.
+/// - Rewrites safe local relative image paths (parent folders included) to `omniview-md-rel://`
+///   for `omniview-asset://` hydration.
 pub fn render_markdown_safe(source: &str) -> String {
     render(source, None, false).unwrap_or_default()
 }
@@ -722,40 +727,59 @@ fn is_remote_image_url(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-/// `omniview-md-rel://` source for a safe local relative image path; `None` for schemes,
-/// absolute paths and directory traversal.
+/// `omniview-md-rel://` source for a safe local relative image path, lexically normalized so
+/// that any `..` segments lead (`a/../../img/x.png` becomes `../img/x.png`); `None` for schemes,
+/// absolute paths, encoded traversal or separators, `:` (an NTFS stream) and more than
+/// [`MAX_IMAGE_PARENT_LEVELS`] parent folders. Whether the parents exist is checked on load.
 fn local_image_src(url: &str) -> Option<String> {
     let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    // `:` also covers every scheme (`javascript:`, `data:`, `file:`, `C:`); remote images are
+    // handled before this is called.
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains(':') {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    // Block javascript:, data:, file:, http(s): (remote images are handled separately), etc.
-    if let Some((scheme, _)) = lower.split_once(':') {
-        if !scheme.contains('/') && !scheme.contains('\\') {
-            return None;
-        }
-    }
-    // Reject absolute paths and directory traversal (`..`), including percent-encoded separators
-    // that a local adapter would later decode into real ones (`..%5C..%5Csecret.png`).
+    // Reject absolute paths, and percent-encoded separators or colons that a local adapter
+    // would later decode into real ones (`..%5C..%5Csecret.png`).
     if trimmed.starts_with('/') || trimmed.starts_with('\\') {
         return None;
     }
-    if lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00") {
+    if ["%2f", "%5c", "%00", "%3a"]
+        .iter()
+        .any(|encoded| lower.contains(encoded))
+    {
         return None;
     }
     let normalized = trimmed.replace('\\', "/");
-    let cleaned = normalized.trim_start_matches("./");
-    if cleaned.is_empty() {
-        return None;
-    }
-    for seg in cleaned.split('/') {
-        let seg = seg.to_ascii_lowercase();
-        if seg == ".." || seg == "%2e%2e" || seg == "%2e." || seg == ".%2e" {
-            return None;
+    let mut parents = 0usize;
+    let mut kept: Vec<&str> = Vec::new();
+    for seg in normalized.split('/') {
+        match seg {
+            // `%2e` is decoded to `.` by every URL parser on the way.
+            "." | "%2e" | "%2E" => {}
+            ".." => {
+                if kept.pop().is_none() {
+                    parents += 1;
+                }
+            }
+            _ => {
+                // Encoded dots would turn into `..` only after this check.
+                let seg_lower = seg.to_ascii_lowercase();
+                if seg_lower == "%2e%2e" || seg_lower == "%2e." || seg_lower == ".%2e" {
+                    return None;
+                }
+                kept.push(seg);
+            }
         }
     }
-    Some(format!("{LOCAL_IMAGE_SCHEME}://{cleaned}"))
+    if parents > MAX_IMAGE_PARENT_LEVELS || kept.iter().all(|seg| seg.is_empty()) {
+        return None;
+    }
+    Some(format!(
+        "{LOCAL_IMAGE_SCHEME}://{}{}",
+        "../".repeat(parents),
+        kept.join("/")
+    ))
 }
 
 #[cfg(test)]
@@ -942,12 +966,49 @@ mod tests {
         let md = concat!(
             "![a](..%5C..%5Csecret.png) ![b](a%2F..%2F..%2Fsecret.png) ",
             "![c](img%5csecret.png) ![d](%2e%2e/secret.png) ![e](x%00.png) ",
+            "![f](img/a.png:secret.png) ![g](a%3Asecret.png) ![h](.%2E/secret.png) ",
             "![ok](100%25%20done.png)\n"
         );
         let html = render_markdown_safe(md);
         assert!(!html.contains("secret.png"), "{html}");
         assert!(!html.contains("x%00.png"));
         assert!(html.contains("omniview-md-rel://100%25%20done.png"));
+    }
+
+    #[test]
+    fn normalizes_parent_folder_images_so_that_parents_lead() {
+        let md = concat!(
+            "![p](../assets/a.png) ![q](img/../../b.png) ![r](./x/./../c.png) ",
+            "![s](%2E/../enc.png)\n\n",
+            "<details>\n<summary>more</summary>\n\n",
+            "![t](../../t.png)\n\n",
+            "<img src=\"../raw.png\" alt=\"raw\"> <img src=\"..\\..\\win.png\" alt=\"win\">\n\n",
+            "</details>\n\n",
+            "![u](img/..) ![v](..) ![w](../)\n",
+        );
+        let html = render_markdown_safe(md);
+        for expected in [
+            r#"src="omniview-md-rel://../assets/a.png""#,
+            r#"src="omniview-md-rel://../b.png""#,
+            r#"src="omniview-md-rel://c.png""#,
+            r#"src="omniview-md-rel://../enc.png""#,
+            r#"src="omniview-md-rel://../../t.png""#,
+            r#"src="omniview-md-rel://../raw.png""#,
+            r#"src="omniview-md-rel://../../win.png""#,
+        ] {
+            assert!(html.contains(expected), "missing {expected}\n{html}");
+        }
+        // Folders are no images.
+        assert_eq!(html.matches("omniview-md-rel://").count(), 7, "{html}");
+    }
+
+    #[test]
+    fn caps_how_many_parent_folders_an_image_may_climb() {
+        let deepest = format!("{}x.png", "../".repeat(MAX_IMAGE_PARENT_LEVELS));
+        let src = local_image_src(&deepest).expect("within the cap");
+        assert_eq!(src, format!("{LOCAL_IMAGE_SCHEME}://{deepest}"));
+        let too_deep = format!("../{deepest}");
+        assert_eq!(local_image_src(&too_deep), None);
     }
 
     #[test]
@@ -963,7 +1024,7 @@ mod tests {
             "# Overview\n\n",
             "> [!WARNING]\n",
             "> Do not bypass security checks.\n\n",
-            "![Local](./images/arch.png) ![Traversal](../secret.png) ![Web](https://example.com/a.png)\n\n",
+            "![Local](./images/arch.png) ![Parent](../shared/logo.png) ![Web](https://example.com/a.png)\n\n",
             "Ref[^1]\n\n",
             "[^1]: Footnote detail.\n"
         );
@@ -974,7 +1035,7 @@ mod tests {
         assert!(html.contains(r#"data-testid="md-alert-warning""#));
         assert!(html.contains("Do not bypass security checks."));
         assert!(html.contains("omniview-md-rel://images/arch.png"));
-        assert!(!html.contains("secret.png"));
+        assert!(html.contains("omniview-md-rel://../shared/logo.png"));
         assert!(
             html.contains(r#"<img data-md-remote-src="https://example.com/a.png" alt="Web" />"#)
         );
@@ -1015,7 +1076,7 @@ mod tests {
         let md = concat!(
             "<script>alert(1)</script>\n\n",
             "<img src=x onerror=alert(1)> <img src=\"//cdn.example/pixel.gif\"> ",
-            "<img src=\"data:image/png;base64,AAAA\"> <img src=\"../secret.png\">\n\n",
+            "<img src=\"data:image/png;base64,AAAA\"> <img src=\"img/a.png:secret.png\">\n\n",
             "<a href=\"javascript:alert(1)\">js</a> <a href=\"vbscript:x\">vb</a> ",
             "<a href=\"data:text/html,x\">data</a> <a href=\"omniview-md-rel://x\">rel</a>\n\n",
             "<iframe src=\"https://evil.example\"></iframe>\n\n",
