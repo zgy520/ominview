@@ -428,7 +428,8 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             w.start_file("Text/ch1.xhtml", opts).unwrap();
             w.write_all(b"<p>hello</p>").unwrap();
             w.start_file("Images/fig6_2.png", opts).unwrap();
@@ -440,7 +441,10 @@ mod tests {
         }
 
         let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
-        assert_eq!(archive.read_entry("Text/ch1.xhtml").unwrap(), b"<p>hello</p>");
+        assert_eq!(
+            archive.read_entry("Text/ch1.xhtml").unwrap(),
+            b"<p>hello</p>"
+        );
         let large = archive.read_resource_arc("Images/fig6_2.png").unwrap();
         assert_eq!(large.len(), LARGE_PNG_BYTES);
 
@@ -477,9 +481,11 @@ mod tests {
         let mut buf = Vec::new();
         {
             let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
-            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
             for idx in 0..10_005usize {
-                w.start_file(format!("images/eq-{idx:05}.png"), opts).unwrap();
+                w.start_file(format!("images/eq-{idx:05}.png"), opts)
+                    .unwrap();
                 w.write_all(b"png").unwrap();
             }
             w.finish().unwrap();

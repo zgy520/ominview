@@ -940,12 +940,10 @@ fn strip_attr_prefix(attrs: &str, prefix_colon: &str) -> String {
             cursor += 1;
             continue;
         }
-        let at_attr_start =
-            cursor == 0 || bytes[cursor - 1].is_ascii_whitespace();
+        let at_attr_start = cursor == 0 || bytes[cursor - 1].is_ascii_whitespace();
         if at_attr_start && lower[cursor..].starts_with(prefix_colon) {
             // Preserve `xmlns:m=...` so ammonia drops unknown xmlns:m cleanly; strip `m:attr=...`.
-            let is_xmlns = cursor >= 6
-                && lower[cursor - 6..cursor].eq_ignore_ascii_case("xmlns:");
+            let is_xmlns = cursor >= 6 && lower[cursor - 6..cursor].eq_ignore_ascii_case("xmlns:");
             if !is_xmlns {
                 cursor += prefix_colon.len();
                 continue;
@@ -1151,7 +1149,10 @@ fn append_mfenced_mrow(
     }
     for (idx, child) in children.iter().enumerate() {
         if idx > 0 && !separators.is_empty() {
-            let sep = separators.get(idx - 1).copied().unwrap_or(*separators.last().unwrap());
+            let sep = separators
+                .get(idx - 1)
+                .copied()
+                .unwrap_or(*separators.last().unwrap());
             out.push_str("<mo separator=\"true\">");
             let mut buf = [0u8; 4];
             push_xml_escaped_text(out, sep.encode_utf8(&mut buf));
@@ -1313,12 +1314,16 @@ fn classify_equation_img(tag: &str, preceding_html: &str) -> Option<&'static str
         || lower_ctx.contains("equationnumber")
         || lower_ctx.contains("class=\"equation");
 
-    if !(has_em_height || (has_vertical_middle && (eq_filename || eq_alt)) || eq_filename || eq_alt || inside_eq_container) {
+    if !(has_em_height
+        || (has_vertical_middle && (eq_filename || eq_alt))
+        || eq_filename
+        || eq_alt
+        || inside_eq_container)
+    {
         return None;
     }
 
-    let height_px = extract_attr(tag, "height")
-        .and_then(|v| v.trim().parse::<u32>().ok());
+    let height_px = extract_attr(tag, "height").and_then(|v| v.trim().parse::<u32>().ok());
     let is_block = inside_eq_container
         || filename.contains("-disp-")
         || matches!(height_px, Some(h) if h > 44 && !has_em_height);
@@ -1327,7 +1332,10 @@ fn classify_equation_img(tag: &str, preceding_html: &str) -> Option<&'static str
 }
 
 fn is_publisher_eq_token(filename: &str) -> bool {
-    let stem = filename.rsplit_once('.').map(|(s, _)| s).unwrap_or(filename);
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(filename);
     let bytes = stem.as_bytes();
     if let Some(pos) = stem.find("-i") {
         let rest = &bytes[pos + 2..];
@@ -1421,6 +1429,69 @@ fn annotate_blocks_for_cfi(html: &str) -> String {
         }
     }
     out.push_str(&html[cursor..]);
+    out
+}
+
+/// Wraps each top-level `<table>...</table>` in `<div class="ov-epub-table-wrap">...</div>`
+/// (leaving nested inner tables unwrapped) so wide matrix or data tables scroll horizontally
+/// instead of overflowing or getting clipped in single/two-column paginated views.
+fn wrap_tables_for_horizontal_scroll(html: &str) -> String {
+    if !html.to_ascii_lowercase().contains("<table") {
+        return html.to_string();
+    }
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+    let mut table_depth = 0usize;
+
+    while let Some(rel_lt) = lower[cursor..].find('<') {
+        let lt = cursor + rel_lt;
+        out.push_str(&html[cursor..lt]);
+        let Some(tag_end) = find_tag_end(html, lt) else {
+            out.push_str(&html[lt..]);
+            cursor = html.len();
+            break;
+        };
+        let slice_lower = &lower[lt..tag_end];
+        let is_open_table = slice_lower.starts_with("<table")
+            && matches!(
+                bytes.get(lt + 6).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            );
+        let is_close_table = slice_lower.starts_with("</table")
+            && matches!(
+                bytes.get(lt + 7).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')
+            );
+
+        if is_open_table {
+            if table_depth == 0 {
+                out.push_str("<div class=\"ov-epub-table-wrap\">");
+            }
+            if !slice_lower.trim_end_matches('>').trim_end().ends_with('/') {
+                table_depth += 1;
+            }
+            out.push_str(&html[lt..tag_end]);
+            if slice_lower.trim_end_matches('>').trim_end().ends_with('/') && table_depth == 0 {
+                out.push_str("</div>");
+            }
+        } else if is_close_table && table_depth > 0 {
+            table_depth -= 1;
+            out.push_str(&html[lt..tag_end]);
+            if table_depth == 0 {
+                out.push_str("</div>");
+            }
+        } else {
+            out.push_str(&html[lt..tag_end]);
+        }
+        cursor = tag_end;
+    }
+
+    out.push_str(&html[cursor..]);
+    if table_depth > 0 {
+        out.push_str("</div>");
+    }
     out
 }
 
@@ -1627,67 +1698,4 @@ mod tests {
         assert!(clean.starts_with("<div class=\"ov-epub-table-wrap\"><table data-ov-block=\"0\""));
         assert!(clean.ends_with("</table></div>"));
     }
-}
-
-/// Wraps each top-level `<table>...</table>` in `<div class="ov-epub-table-wrap">...</div>`
-/// (leaving nested inner tables unwrapped) so wide matrix or data tables scroll horizontally
-/// instead of overflowing or getting clipped in single/two-column paginated views.
-fn wrap_tables_for_horizontal_scroll(html: &str) -> String {
-    if !html.to_ascii_lowercase().contains("<table") {
-        return html.to_string();
-    }
-    let lower = html.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut out = String::with_capacity(html.len() + 64);
-    let mut cursor = 0usize;
-    let mut table_depth = 0usize;
-
-    while let Some(rel_lt) = lower[cursor..].find('<') {
-        let lt = cursor + rel_lt;
-        out.push_str(&html[cursor..lt]);
-        let Some(tag_end) = find_tag_end(html, lt) else {
-            out.push_str(&html[lt..]);
-            cursor = html.len();
-            break;
-        };
-        let slice_lower = &lower[lt..tag_end];
-        let is_open_table = slice_lower.starts_with("<table")
-            && matches!(
-                bytes.get(lt + 6).copied(),
-                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
-            );
-        let is_close_table = slice_lower.starts_with("</table")
-            && matches!(
-                bytes.get(lt + 7).copied(),
-                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')
-            );
-
-        if is_open_table {
-            if table_depth == 0 {
-                out.push_str("<div class=\"ov-epub-table-wrap\">");
-            }
-            if !slice_lower.trim_end_matches('>').trim_end().ends_with('/') {
-                table_depth += 1;
-            }
-            out.push_str(&html[lt..tag_end]);
-            if slice_lower.trim_end_matches('>').trim_end().ends_with('/') && table_depth == 0 {
-                out.push_str("</div>");
-            }
-        } else if is_close_table && table_depth > 0 {
-            table_depth -= 1;
-            out.push_str(&html[lt..tag_end]);
-            if table_depth == 0 {
-                out.push_str("</div>");
-            }
-        } else {
-            out.push_str(&html[lt..tag_end]);
-        }
-        cursor = tag_end;
-    }
-
-    out.push_str(&html[cursor..]);
-    if table_depth > 0 {
-        out.push_str("</div>");
-    }
-    out
 }

@@ -305,11 +305,7 @@ impl EpubViewerSession {
             .font_obfuscation
             .get(&normalized.to_ascii_lowercase())
         {
-            let plain = deobfuscate_font(
-                obf_kind,
-                &self.package.unique_identifier,
-                bytes.to_vec(),
-            );
+            let plain = deobfuscate_font(obf_kind, &self.package.unique_identifier, bytes.to_vec());
             bytes = Arc::from(plain.into_boxed_slice());
         }
         let mime = mime_for_path(&normalized);

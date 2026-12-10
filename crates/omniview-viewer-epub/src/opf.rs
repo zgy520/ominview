@@ -19,7 +19,10 @@ pub(crate) fn strip_harmless_xml_doctype(xml: &str) -> Cow<'_, str> {
         return Cow::Borrowed(xml);
     };
     let after = start + "<!doctype".len();
-    if !matches!(bytes.get(after).copied(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+    if !matches!(
+        bytes.get(after).copied(),
+        Some(b' ' | b'\t' | b'\r' | b'\n')
+    ) {
         return Cow::Borrowed(xml);
     }
 
@@ -781,7 +784,8 @@ mod tests {
         let cleaned_ncx = strip_harmless_xml_doctype(ncx_dtd);
         assert!(Document::parse(&cleaned_ncx).is_ok());
 
-        let entity_dtd = "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><package>&xxe;</package>";
+        let entity_dtd =
+            "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><package>&xxe;</package>";
         let kept = strip_harmless_xml_doctype(entity_dtd);
         assert!(Document::parse(&kept).is_err());
     }
