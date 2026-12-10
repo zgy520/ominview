@@ -608,7 +608,20 @@
     "style_publisher": "出版社スタイル",
     "style_clean": "シンプル表示",
     "typography_toggle": "表示設定",
-    "loading": "電子書籍を読み込み中..."
+    "loading": "電子書籍を読み込み中...",
+    "code_wrap": "折り返し",
+    "code_scroll": "横スクロール",
+    "xref_title": "相互参照",
+    "xref_jump": "参照先へ移動",
+    "non_linear_badge": "付録",
+    "search_regex": "正規表現",
+    "search_regex_invalid": "無効な正規表現",
+    "search_load_more": "さらに読み込む",
+    "figures_heading": "図表一覧",
+    "fxl_zoom_out": "縮小",
+    "fxl_zoom_in": "拡大",
+    "fxl_zoom_fit": "ページに合わせる",
+    "fxl_spread_toggle": "見開き表示"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",

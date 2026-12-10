@@ -12,5 +12,6 @@ ammonia.workspace = true
 encoding_rs.workspace = true
 chardetng.workspace = true
 memchr.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

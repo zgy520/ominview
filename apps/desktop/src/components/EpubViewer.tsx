@@ -23,6 +23,7 @@ import {
   IconTypography,
 } from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
+import { applyEpubThemeContrastGuard } from './epub/epubContrast';
 import { EpubFootnotePopover, type EpubFootnoteData } from './epub/EpubFootnotePopover';
 import { EpubImageLightbox, type EpubLightboxMedia } from './epub/EpubImageLightbox';
 import { EpubPropertiesModal } from './epub/EpubPropertiesModal';
@@ -62,6 +63,7 @@ import type {
   DocBookmarkItem,
   DocOpenResponse,
   EpubBookInfo,
+  EpubChapterAnchorItem,
   EpubChapterContent,
   EpubFontFamily,
   EpubLayoutMode,
@@ -108,11 +110,84 @@ function extractFootnoteHtml(root: ParentNode, fragment: string): string | null 
     if (html) return html;
   }
   const blockFallback =
-    target.closest('p, div.footnote, div.note, section') ?? target.parentElement ?? target;
+    target.closest('p, div.footnote, div.note, section, figure') ?? target.parentElement ?? target;
   if (blockFallback.innerHTML?.trim()) {
     return blockFallback.innerHTML;
   }
   return blockFallback.textContent?.trim() ? blockFallback.textContent : null;
+}
+
+function isXrefAnchor(anchorEl: HTMLAnchorElement, href: string): boolean {
+  if (isFootnoteAnchor(anchorEl, href)) return false;
+  if (anchorEl.getAttribute('data-type') === 'xref' || anchorEl.classList.contains('xref')) {
+    return true;
+  }
+  const frag = href.includes('#') ? href.slice(href.lastIndexOf('#') + 1) : '';
+  if (!frag) return false;
+  return /^(fig|figure|tbl|table|tab|ex|exercise|sol|solution|ch|chap|chapter|sec|app|appendix|lst|listing|eq|equation)[-_:\d]/i.test(
+    frag,
+  );
+}
+
+function extractXrefPeekHtml(root: ParentNode, fragment: string): string | null {
+  const target = root.querySelector(`[id="${CSS.escape(fragment)}"]`);
+  if (!target) return null;
+  const richTarget = target.closest('figure, .ov-epub-table-wrap, table, aside, pre');
+  if (richTarget) {
+    return richTarget.outerHTML;
+  }
+  const section = target.closest('section, div.figure, div.table, p, li, dd');
+  if (section) {
+    const html = section.outerHTML;
+    if (html.length <= 4000) return html;
+    return section.innerHTML.slice(0, 3500);
+  }
+  const fragBlock = target.nextElementSibling;
+  if (fragBlock && (target.textContent?.trim().length ?? 0) < 40) {
+    return `${target.outerHTML}${fragBlock.outerHTML}`;
+  }
+  return target.outerHTML;
+}
+
+function extractCodeLanguage(pre: HTMLElement): string | null {
+  const code = pre.querySelector('code');
+  const candidates = [
+    pre.getAttribute('data-code-language'),
+    pre.getAttribute('data-lang'),
+    code?.getAttribute('data-code-language'),
+    code?.getAttribute('data-lang'),
+  ];
+  for (const cand of candidates) {
+    const trimmed = cand?.trim();
+    if (trimmed) return trimmed;
+  }
+  const classList = `${pre.className} ${code?.className ?? ''}`;
+  const m = classList.match(/\b(?:language|lang)-([a-z0-9_+#.-]+)/i);
+  return m ? m[1] : null;
+}
+
+function extractChapterAnchors(article: HTMLElement): EpubChapterAnchorItem[] {
+  const out: EpubChapterAnchorItem[] = [];
+  let idx = 0;
+  for (const el of Array.from(article.querySelectorAll<HTMLElement>('figure, table'))) {
+    if (el.tagName.toUpperCase() === 'TABLE' && el.closest('table') !== el) continue;
+    const isFig = el.tagName.toUpperCase() === 'FIGURE';
+    const caption = el.querySelector(isFig ? 'figcaption' : 'caption')?.textContent?.trim();
+    const alt = isFig ? el.querySelector('img')?.getAttribute('alt')?.trim() : undefined;
+    const rawLabel = caption || alt || el.textContent?.trim().slice(0, 48) || '';
+    if (!rawLabel) continue;
+    const blockEl = el.hasAttribute('data-ov-block') ? el : el.closest('[data-ov-block]');
+    const blockIdx = Number(blockEl?.getAttribute('data-ov-block') ?? '0');
+    out.push({
+      id: el.id || `anc-${idx}`,
+      label: rawLabel.replace(/\s+/g, ' ').slice(0, 72),
+      kind: isFig ? 'figure' : 'table',
+      blockIndex: Number.isNaN(blockIdx) ? 0 : blockIdx,
+    });
+    idx += 1;
+    if (out.length >= 120) break;
+  }
+  return out;
 }
 
 function resolveSelectionBlockAndOffset(
@@ -140,6 +215,7 @@ function resolveSelectionBlockAndOffset(
 export function EpubViewer({ tab }: EpubViewerProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
+  const theme = useAppStore((s) => s.theme);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLElement | null>(null);
   const tocToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -264,11 +340,25 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState<boolean>(false);
   const [searchWholeWord, setSearchWholeWord] = useState<boolean>(false);
+  const [searchUseRegex, setSearchUseRegex] = useState<boolean>(false);
+  const [searchRegexInvalid, setSearchRegexInvalid] = useState<boolean>(false);
+  const [searchMaxHits, setSearchMaxHits] = useState<number>(200);
   const [searchScope, setSearchScope] = useState<'book' | 'chapter'>('book');
   const [searching, setSearching] = useState<boolean>(false);
   const [searchHits, setSearchHits] = useState<EpubSearchHit[]>([]);
   const [searchTruncated, setSearchTruncated] = useState<boolean>(false);
   const [activeSearchHitIndex, setActiveSearchHitIndex] = useState<number>(0);
+  const [chapterAnchors, setChapterAnchors] = useState<EpubChapterAnchorItem[]>([]);
+  const [fxlZoom, setFxlZoom] = useState<'fit' | number>('fit');
+  const [fxlSpreadEnabled, setFxlSpreadEnabled] = useState<boolean>(false);
+  const [fxlPartnerChapter, setFxlPartnerChapter] = useState<EpubChapterContent | null>(null);
+  const xrefHoverTimerRef = useRef<number | null>(null);
+  const scrollAtBottomSinceRef = useRef<number | null>(null);
+  const resizeLockUntilRef = useRef<number>(0);
+  const stableAnchorRef = useRef<{ spineIndex: number; blockIndex: number }>({
+    spineIndex: initialAnchorSpine,
+    blockIndex: savedView?.blockIndex ?? 0,
+  });
 
   const history = useEpubNavigationHistory();
   const typographyWrapRef = useRef<HTMLDivElement | null>(null);
@@ -425,6 +515,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         window.clearTimeout(scrollSnapTimerRef.current);
         scrollSnapTimerRef.current = null;
       }
+      if (xrefHoverTimerRef.current !== null) {
+        window.clearTimeout(xrefHoverTimerRef.current);
+        xrefHoverTimerRef.current = null;
+      }
       if (searchReqIdRef.current > 0) {
         void engineClient.requestCancel(searchReqIdRef.current);
       }
@@ -476,7 +570,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       const rect = el.getBoundingClientRect();
       const w = el.clientWidth || (rect.width > 0 ? Math.round(rect.width) : 820);
       const h = el.clientHeight || (rect.height > 0 ? Math.round(rect.height) : 620);
-      setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      setStageSize((prev) => {
+        if (prev.w === w && prev.h === h) return prev;
+        resizeLockUntilRef.current = Date.now() + 600;
+        return { w, h };
+      });
     };
     measure();
     if (typeof ResizeObserver !== 'undefined') {
@@ -545,8 +643,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       pendingPageEdgeRef.current = targetPageEdge;
       preservedVerticalAnchorRef.current = null;
       pendingVerticalRestoreRef.current = null;
+      scrollAtBottomSinceRef.current = null;
+      stableAnchorRef.current = { spineIndex: targetSpine, blockIndex: targetBlock };
       setLoadError(null);
       setFootnote(null);
+      setFxlPartnerChapter(null);
       setActiveFragment(targetFragment);
       if (targetSpine === spineIndex && chapter && (targetFragment || targetBlock >= 0)) {
         // Same-chapter target jump
@@ -593,7 +694,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   // Background prefetch adjacent chapters (`next_index` & `prev_index`) into bounded LRU cache
   useEffect(() => {
     if (!chapter || !book) return;
-    const targets = [chapter.next_index, chapter.prev_index].filter(
+    const rawTargets = [chapter.next_index, chapter.prev_index];
+    if (isFixedLayout && chapter.next_index !== null && chapter.next_index + 1 < book.spine.length) {
+      rawTargets.push(chapter.next_index + 1);
+    }
+    const targets = rawTargets.filter(
       (idx): idx is number =>
         idx !== null && idx !== undefined && !chapterCacheRef.current.map.has(idx),
     );
@@ -614,7 +719,40 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [tab.doc_id, book, chapter, cacheChapter]);
+  }, [tab.doc_id, book, chapter, isFixedLayout, cacheChapter]);
+
+  // Load FXL partner page when two-page fixed-layout spread is active
+  useEffect(() => {
+    if (!isFixedLayout || !fxlSpreadEnabled || !chapter || !book) {
+      setFxlPartnerChapter(null);
+      return;
+    }
+    // Keep page 0 (cover) standalone; pair subsequent pages (1+2, 3+4, ...)
+    if (chapter.spine_index === 0 || chapter.spine_index % 2 === 0 || chapter.next_index === null) {
+      setFxlPartnerChapter(null);
+      return;
+    }
+    const partnerIdx = chapter.next_index;
+    const cached = chapterCacheRef.current.map.get(partnerIdx);
+    if (cached) {
+      setFxlPartnerChapter(cached);
+      return;
+    }
+    let cancelled = false;
+    void engineClient
+      .epubReadChapter(tab.doc_id, partnerIdx)
+      .then((ch) => {
+        if (cancelled) return;
+        cacheChapter(ch);
+        setFxlPartnerChapter(ch);
+      })
+      .catch(() => {
+        if (!cancelled) setFxlPartnerChapter(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab.doc_id, isFixedLayout, fxlSpreadEnabled, chapter, book, cacheChapter]);
 
   // Initial load: book metadata + CFI resolution
   useEffect(() => {
@@ -625,6 +763,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         const info = await engineClient.epubGetBookInfo(tab.doc_id);
         if (cancelled) return;
         setBook(info);
+        if (info.rendition_spread === 'both' || info.rendition_spread === 'landscape') {
+          setFxlSpreadEnabled(true);
+        }
 
         const curSaved =
           getViewerState<EpubTabViewState>(tab.doc_id) ??
@@ -698,7 +839,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   );
 
   const syncVisibleBlock = useCallback(
-    (stage: HTMLElement, article: HTMLElement) => {
+    (stage: HTMLElement, article: HTMLElement, updateStableAnchor = true) => {
       const parsed = captureVisibleBlockIndex(
         stage,
         article,
@@ -710,12 +851,15 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         blockIndexRef.current = parsed;
         setBlockIndex(parsed);
       }
+      if (updateStableAnchor && chapter) {
+        stableAnchorRef.current = { spineIndex: chapter.spine_index, blockIndex: parsed };
+      }
     },
-    [isPaginated, writingMode],
+    [isPaginated, writingMode, chapter],
   );
 
   const scrollToPage = useCallback(
-    (targetPage: number, strideOverride?: number) => {
+    (targetPage: number, strideOverride?: number, preserveStableAnchor = false) => {
       const stage = stageRef.current;
       pageIndexRef.current = targetPage;
       setPageIndex(targetPage);
@@ -730,7 +874,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         stage.scrollTop = 0;
         stage.scrollLeft = nextLeft;
         if (contentRef.current) {
-          syncVisibleBlock(stage, contentRef.current);
+          syncVisibleBlock(stage, contentRef.current, !preserveStableAnchor);
         }
       } else {
         armIgnoreScrollSync(140, null);
@@ -740,7 +884,12 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   );
 
   const scrollToVerticalPixel = useCallback(
-    (targetAbsOffset: number, pageStride: number, totalPageCount: number) => {
+    (
+      targetAbsOffset: number,
+      pageStride: number,
+      totalPageCount: number,
+      preserveStableAnchor = false,
+    ) => {
       const stage = stageRef.current;
       const maxScroll = stage
         ? Math.max(
@@ -756,7 +905,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         stage.scrollTop = 0;
         stage.scrollLeft = nextLeft;
         if (contentRef.current) {
-          syncVisibleBlock(stage, contentRef.current);
+          syncVisibleBlock(stage, contentRef.current, !preserveStableAnchor);
         }
       }
       const snapped = resolvePageFromScrollLeft(-clampedAbs, pageStride, totalPageCount);
@@ -768,7 +917,12 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
   // Scroll/snap an arbitrary element inside the stage (used by CFI/fragment restore & search hits)
   const focusElementInStage = useCallback(
-    (el: HTMLElement, totalPageCount: number, pageStride: number) => {
+    (
+      el: HTMLElement,
+      totalPageCount: number,
+      pageStride: number,
+      preserveStableAnchor = false,
+    ) => {
       const stage = stageRef.current;
       if (!stage) return;
       if (isPaginated && writingMode === 'horizontal') {
@@ -776,9 +930,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           el.getBoundingClientRect().left - stage.getBoundingClientRect().left + stage.scrollLeft;
         const targetPage = Math.max(
           0,
-          Math.min(totalPageCount - 1, Math.floor(Math.max(0, leftOffset) / pageStride)),
+          Math.min(totalPageCount - 1, Math.floor(Math.max(0, leftOffset + 4) / pageStride)),
         );
-        scrollToPage(targetPage, pageStride);
+        scrollToPage(targetPage, pageStride, preserveStableAnchor);
       } else if (isPaginated) {
         const stageRect = stage.getBoundingClientRect();
         const targetRect = el.getBoundingClientRect();
@@ -790,7 +944,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           0,
           Math.min(totalPageCount - 1, Math.floor(Math.max(0, rightOffset) / pageStride)),
         );
-        scrollToPage(targetPage, pageStride);
+        scrollToPage(targetPage, pageStride, preserveStableAnchor);
       } else {
         el.scrollIntoView?.({ block: 'center' });
       }
@@ -891,19 +1045,24 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
       const pageEdge = takePageEdge();
       const pendingTarget = findPendingTarget();
+      const stableBlk =
+        stableAnchorRef.current.spineIndex === chapter.spine_index &&
+        stableAnchorRef.current.blockIndex > 0
+          ? stableAnchorRef.current.blockIndex
+          : blockIndexRef.current;
       const reflowAnchor =
-        !pendingTarget && !pageEdge && reflowChanged && blockIndexRef.current > 0
-          ? article.querySelector<HTMLElement>(`[data-ov-block="${blockIndexRef.current}"]`)
+        !pendingTarget && !pageEdge && reflowChanged && stableBlk > 0
+          ? article.querySelector<HTMLElement>(`[data-ov-block="${stableBlk}"]`)
           : null;
       if (pendingTarget) {
-        focusElementInStage(pendingTarget, count, pageStride);
+        focusElementInStage(pendingTarget, count, pageStride, false);
       } else if (pageEdge === 'end') {
-        scrollToPage(count - 1, pageStride);
+        scrollToPage(count - 1, pageStride, false);
       } else if (hasMeasuredElement(reflowAnchor)) {
-        focusElementInStage(reflowAnchor, count, pageStride);
+        focusElementInStage(reflowAnchor, count, pageStride, true);
       } else {
         const clampedPage = Math.max(0, Math.min(pageIndexRef.current, count - 1));
-        scrollToPage(clampedPage, pageStride);
+        scrollToPage(clampedPage, pageStride, reflowChanged);
       }
     } else if (isPaginated) {
       stage.scrollTop = 0;
@@ -1061,12 +1220,31 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     stageSize.h,
   ]);
 
-  // Enhance <pre> code blocks with one-click copy button (non-destructive)
+  // Theme-adaptive publisher color/callout contrast guard
+  useEffect(() => {
+    const article = contentRef.current;
+    if (!article || !processedHtml) return;
+    applyEpubThemeContrastGuard(article, theme, styleMode);
+  }, [processedHtml, theme, styleMode]);
+
+  // Extract figures & tables quick anchors for the TOC sidebar
+  useEffect(() => {
+    const article = contentRef.current;
+    if (!article || !processedHtml) {
+      setChapterAnchors([]);
+      return;
+    }
+    setChapterAnchors(extractChapterAnchors(article));
+  }, [processedHtml, chapter?.spine_index]);
+
+  // Enhance <pre> code blocks with language badge, wrap/scroll toggle & one-click copy
   useEffect(() => {
     const article = contentRef.current;
     if (!article || !processedHtml) return;
     const copyLabel = t('epub_viewer.copy_code');
     const copiedLabel = t('epub_viewer.copied_code');
+    const wrapLabel = t('epub_viewer.code_wrap');
+    const scrollLabel = t('epub_viewer.code_scroll');
     const cleanups: Array<() => void> = [];
 
     for (const pre of Array.from(article.querySelectorAll('pre'))) {
@@ -1076,6 +1254,43 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
       const wrap = document.createElement('div');
       wrap.className = 'ov-epub-code-wrap';
+
+      const toolbar = document.createElement('div');
+      toolbar.className = 'ov-epub-code-toolbar';
+
+      const lang = extractCodeLanguage(pre);
+      if (lang) {
+        const badge = document.createElement('span');
+        badge.className = 'ov-epub-code-lang';
+        badge.setAttribute('data-testid', 'epub-code-lang-badge');
+        badge.textContent = lang;
+        toolbar.appendChild(badge);
+      }
+
+      const isWideCode = rawCode.split('\n').some((l) => l.length > 84);
+      if (!isPaginated && isWideCode) {
+        pre.classList.add('ov-epub-code-nowrap');
+      }
+
+      const wrapBtn = document.createElement('button');
+      wrapBtn.type = 'button';
+      wrapBtn.setAttribute('data-testid', 'epub-code-wrap-btn');
+      wrapBtn.className =
+        'ov-btn-ghost h-5 border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1.5 text-[10px] text-[var(--ov-muted)]';
+      const syncWrapBtn = () => {
+        const isNowrap = pre.classList.contains('ov-epub-code-nowrap');
+        wrapBtn.textContent = isNowrap ? wrapLabel : scrollLabel;
+        wrapBtn.setAttribute('aria-pressed', isNowrap ? 'true' : 'false');
+      };
+      syncWrapBtn();
+      const onToggleWrap = (ev: globalThis.MouseEvent) => {
+        ev.stopPropagation();
+        pre.classList.toggle('ov-epub-code-nowrap');
+        syncWrapBtn();
+      };
+      wrapBtn.addEventListener('click', onToggleWrap);
+      toolbar.appendChild(wrapBtn);
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.setAttribute('data-testid', 'epub-code-copy-btn');
@@ -1095,21 +1310,23 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         }, 1200);
       };
       btn.addEventListener('click', onCopy);
+      toolbar.appendChild(btn);
 
       pre.parentNode.insertBefore(wrap, pre);
       wrap.appendChild(pre);
-      wrap.appendChild(btn);
+      wrap.appendChild(toolbar);
 
       cleanups.push(() => {
         if (timer !== null) window.clearTimeout(timer);
         btn.removeEventListener('click', onCopy);
+        wrapBtn.removeEventListener('click', onToggleWrap);
       });
     }
 
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [processedHtml, t]);
+  }, [processedHtml, isPaginated, t]);
 
   const effectiveSearchSpine = searchScope === 'chapter' ? spineIndex : null;
 
@@ -1120,6 +1337,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     if (!trimmed) {
       setSearchHits([]);
       setSearchTruncated(false);
+      setSearchRegexInvalid(false);
       setActiveSearchHitIndex(0);
       setSearching(false);
       return;
@@ -1133,18 +1351,30 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       }
       const reqId = nextEngineRequestId();
       searchReqIdRef.current = reqId;
-      void engineClient
-        .epubSearch(
-          tab.doc_id,
-          trimmed,
-          searchCaseSensitive,
-          200,
-          reqId,
-          searchWholeWord,
-          effectiveSearchSpine,
-        )
+      const callPromise = searchUseRegex
+        ? engineClient.epubSearch(
+            tab.doc_id,
+            trimmed,
+            searchCaseSensitive,
+            searchMaxHits,
+            reqId,
+            searchWholeWord,
+            effectiveSearchSpine,
+            true,
+          )
+        : engineClient.epubSearch(
+            tab.doc_id,
+            trimmed,
+            searchCaseSensitive,
+            searchMaxHits,
+            reqId,
+            searchWholeWord,
+            effectiveSearchSpine,
+          );
+      void callPromise
         .then((res) => {
           if (cancelled || res.cancelled) return;
+          setSearchRegexInvalid(Boolean(res.regex_invalid));
           setSearchHits(res.hits);
           setSearchTruncated(res.truncated);
           setActiveSearchHitIndex(0);
@@ -1171,7 +1401,16 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.doc_id, searchOpen, searchQuery, searchCaseSensitive, searchWholeWord, effectiveSearchSpine]);
+  }, [
+    tab.doc_id,
+    searchOpen,
+    searchQuery,
+    searchCaseSensitive,
+    searchWholeWord,
+    searchUseRegex,
+    searchMaxHits,
+    effectiveSearchSpine,
+  ]);
 
   // Apply live search highlights inside active chapter & jump to active hit mark
   useEffect(() => {
@@ -1180,13 +1419,14 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     if (!article || !chapter) return;
 
     unwrapEpubSearchMarks(article);
-    if (!searchOpen || !searchQuery.trim()) return;
+    if (!searchOpen || !searchQuery.trim() || searchRegexInvalid) return;
 
     const marks = applyEpubSearchMarks(
       article,
       searchQuery,
       searchCaseSensitive,
       searchWholeWord,
+      searchUseRegex,
     );
     if (marks.length === 0) return;
 
@@ -1230,6 +1470,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     searchQuery,
     searchCaseSensitive,
     searchWholeWord,
+    searchUseRegex,
+    searchRegexInvalid,
     searchHits,
     activeSearchHitIndex,
     totalPages,
@@ -1394,6 +1636,17 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         }
         return;
       }
+      if (delta > 0 && isFixedLayout && fxlSpreadEnabled && fxlPartnerChapter) {
+        if (fxlPartnerChapter.next_index !== null) {
+          void loadChapter(fxlPartnerChapter.next_index, 0, null, 'start');
+        }
+        return;
+      }
+      if (delta < 0 && isFixedLayout && fxlSpreadEnabled && chapter.prev_index !== null && chapter.prev_index > 1) {
+        const pairLeft = chapter.prev_index % 2 === 0 ? chapter.prev_index - 1 : chapter.prev_index;
+        void loadChapter(pairLeft, 0, null, 'end');
+        return;
+      }
       if (delta > 0 && chapter.next_index !== null) {
         void loadChapter(chapter.next_index, 0, null, 'start');
       } else if (delta < 0 && chapter.prev_index !== null) {
@@ -1403,6 +1656,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     [
       chapter,
       isPaginated,
+      isFixedLayout,
+      fxlSpreadEnabled,
+      fxlPartnerChapter,
       totalPages,
       writingMode,
       verticalStepMode,
@@ -1722,10 +1978,34 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       setScrollRatio(maxScroll > 0 ? Math.min(1, Math.abs(stage.scrollLeft) / maxScroll) : 0);
     } else {
       const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
-      setScrollRatio(maxScroll > 0 ? Math.min(1, stage.scrollTop / maxScroll) : 0);
+      const nextRatio = maxScroll > 0 ? Math.min(1, stage.scrollTop / maxScroll) : 0;
+      setScrollRatio(nextRatio);
+      if (maxScroll > 0 && stage.scrollTop < maxScroll - 4) {
+        scrollAtBottomSinceRef.current = null;
+      }
     }
 
-    syncVisibleBlock(stage, article);
+    const stageResizing =
+      (stage.clientWidth > 0 && Math.abs(stage.clientWidth - stageSize.w) > 1) ||
+      (stage.clientHeight > 0 && Math.abs(stage.clientHeight - stageSize.h) > 1);
+    syncVisibleBlock(stage, article, !stageResizing && Date.now() > resizeLockUntilRef.current);
+  }
+
+  function stepFxlZoom(deltaDir: number) {
+    setFxlZoom((prev) => {
+      const steps = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5];
+      if (prev === 'fit') {
+        return deltaDir > 0 ? 1.25 : 0.75;
+      }
+      const curIdx = steps.findIndex((s) => s >= prev);
+      const nextIdx =
+        curIdx === -1
+          ? deltaDir > 0
+            ? steps.length - 1
+            : 0
+          : Math.max(0, Math.min(steps.length - 1, curIdx + deltaDir));
+      return steps[nextIdx];
+    });
   }
 
   function handleWheelPageTurn(e: WheelEvent<HTMLDivElement>) {
@@ -1733,7 +2013,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       e.preventDefault();
       const delta = e.deltaY < 0 ? 1 : e.deltaY > 0 ? -1 : 0;
       if (delta !== 0) {
-        setFontSize((prev) => Math.min(30, Math.max(12, prev + delta)));
+        if (isFixedLayout) {
+          stepFxlZoom(delta);
+        } else {
+          setFontSize((prev) => Math.min(30, Math.max(12, prev + delta)));
+        }
       }
       return;
     }
@@ -1745,7 +2029,24 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       }
       return;
     }
-    if (!isPaginated && writingMode !== 'vertical') return;
+    if (!isPaginated && writingMode !== 'vertical') {
+      const stage = stageRef.current;
+      if (!isFixedLayout && stage && chapter?.next_index !== null && chapter && e.deltaY > 18) {
+        const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2;
+        if (atBottom) {
+          const now = Date.now();
+          if (scrollAtBottomSinceRef.current === null) {
+            scrollAtBottomSinceRef.current = now;
+          } else if (now - scrollAtBottomSinceRef.current >= 220) {
+            scrollAtBottomSinceRef.current = null;
+            void loadChapter(chapter.next_index, 0, null, 'start');
+          }
+        } else {
+          scrollAtBottomSinceRef.current = null;
+        }
+      }
+      return;
+    }
     const now = Date.now();
     if (now - lastWheelFlipRef.current < 160) return;
     if (e.deltaY > 12) {
@@ -1782,30 +2083,80 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     anchorEl: HTMLAnchorElement,
     targetSpine: number,
     fragPart: string | null,
+    mode: 'footnote' | 'xref' = 'footnote',
   ): Promise<boolean> {
     if (!fragPart) return false;
     const label = (anchorEl.textContent ?? '').trim();
+    const extractor = mode === 'xref' ? extractXrefPeekHtml : extractFootnoteHtml;
     if (targetSpine === spineIndex && contentRef.current) {
-      const noteHtml = extractFootnoteHtml(contentRef.current, fragPart);
+      const noteHtml = extractor(contentRef.current, fragPart);
       if (noteHtml) {
-        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart });
+        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart, mode });
+        return true;
+      }
+      return false;
+    }
+    const cached = chapterCacheRef.current.map.get(targetSpine);
+    if (cached) {
+      const rewritten = rewriteEpubResourceUrls(cached.html, tab.doc_id);
+      const doc = new DOMParser().parseFromString(rewritten, 'text/html');
+      const noteHtml = extractor(doc, fragPart);
+      if (noteHtml) {
+        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart, mode });
         return true;
       }
       return false;
     }
     try {
       const targetChapter = await engineClient.epubReadChapter(tab.doc_id, targetSpine);
+      cacheChapter(targetChapter);
       const rewritten = rewriteEpubResourceUrls(targetChapter.html, tab.doc_id);
       const doc = new DOMParser().parseFromString(rewritten, 'text/html');
-      const noteHtml = extractFootnoteHtml(doc, fragPart);
+      const noteHtml = extractor(doc, fragPart);
       if (noteHtml) {
-        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart });
+        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart, mode });
         return true;
       }
     } catch {
       // Fallback to chapter navigation
     }
     return false;
+  }
+
+  function handleContentMouseOver(e: MouseEvent<HTMLElement>) {
+    if (!book) return;
+    const anchorEl = (e.target as HTMLElement | null)?.closest('a');
+    if (!anchorEl) return;
+    const href = anchorEl.getAttribute('href') ?? '';
+    if (!isXrefAnchor(anchorEl, href)) return;
+    if (xrefHoverTimerRef.current !== null) {
+      window.clearTimeout(xrefHoverTimerRef.current);
+    }
+    xrefHoverTimerRef.current = window.setTimeout(() => {
+      xrefHoverTimerRef.current = null;
+      if (href.startsWith('#ov-epub-link:')) {
+        const targetRaw = href.slice('#ov-epub-link:'.length);
+        const [pathPart, fragPart] = targetRaw.split('#');
+        const targetSpine = book.spine.findIndex(
+          (s) => s.href.toLowerCase() === pathPart.toLowerCase(),
+        );
+        if (targetSpine >= 0 && fragPart) {
+          void tryOpenFootnote(anchorEl, targetSpine, fragPart, 'xref');
+        }
+      } else if (href.startsWith('#') && href.length > 1) {
+        void tryOpenFootnote(anchorEl, spineIndex, href.slice(1), 'xref');
+      }
+    }, 320);
+  }
+
+  function handleContentMouseOut(e: MouseEvent<HTMLElement>) {
+    const anchorEl = (e.target as HTMLElement | null)?.closest('a');
+    const related = e.relatedTarget as Node | null;
+    if (anchorEl && related && anchorEl.contains(related)) return;
+    if (xrefHoverTimerRef.current !== null) {
+      window.clearTimeout(xrefHoverTimerRef.current);
+      xrefHoverTimerRef.current = null;
+    }
   }
 
   function handleContentClick(e: MouseEvent<HTMLElement>) {
@@ -1824,7 +2175,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         );
         if (targetSpine >= 0) {
           if (isFootnoteAnchor(anchorEl, href) && fragPart) {
-            void tryOpenFootnote(anchorEl, targetSpine, fragPart).then((opened) => {
+            void tryOpenFootnote(anchorEl, targetSpine, fragPart, 'footnote').then((opened) => {
+              if (!opened) navigateWithHistory(targetSpine, 0, fragPart);
+            });
+          } else if (e.altKey && fragPart) {
+            void tryOpenFootnote(anchorEl, targetSpine, fragPart, 'xref').then((opened) => {
               if (!opened) navigateWithHistory(targetSpine, 0, fragPart);
             });
           } else {
@@ -1837,7 +2192,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         e.preventDefault();
         const frag = href.slice(1);
         if (isFootnoteAnchor(anchorEl, href)) {
-          void tryOpenFootnote(anchorEl, spineIndex, frag).then((opened) => {
+          void tryOpenFootnote(anchorEl, spineIndex, frag, 'footnote').then((opened) => {
+            if (!opened) navigateWithHistory(spineIndex, 0, frag);
+          });
+        } else if (e.altKey) {
+          void tryOpenFootnote(anchorEl, spineIndex, frag, 'xref').then((opened) => {
             if (!opened) navigateWithHistory(spineIndex, 0, frag);
           });
         } else {
@@ -1920,12 +2279,22 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   ];
 
   const publisherClass = styleMode === 'publisher' ? 'ov-epub-publisher' : '';
+  const isLargeChapterScroll = !isPaginated && (chapter?.html.length ?? 0) >= 350_000;
   const intraChapterProgress = isPaginated
     ? (pageIndex + 1) / Math.max(1, totalPages)
     : scrollRatio;
   const bookProgressPct = book
     ? computeBookProgressPercent(book.spine, spineIndex, intraChapterProgress)
     : 0;
+
+  const handleLoadMoreSearch = () => {
+    setSearchMaxHits((prev) => (prev < 1000 ? 1000 : 5000));
+  };
+
+  const resetSearchCapAndQuery = (nextQ: string) => {
+    setSearchMaxHits(200);
+    setSearchQuery(nextQ);
+  };
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1949,15 +2318,31 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           query={searchQuery}
           caseSensitive={searchCaseSensitive}
           wholeWord={searchWholeWord}
+          useRegex={searchUseRegex}
+          regexInvalid={searchRegexInvalid}
           scope={searchScope}
           searching={searching}
           hitCount={searchHits.length}
           truncated={searchTruncated}
           activeIndex={activeSearchHitIndex}
-          onQueryChange={setSearchQuery}
-          onToggleCaseSensitive={() => setSearchCaseSensitive((c) => !c)}
-          onToggleWholeWord={() => setSearchWholeWord((w) => !w)}
-          onToggleScope={() => setSearchScope((s) => (s === 'book' ? 'chapter' : 'book'))}
+          onQueryChange={resetSearchCapAndQuery}
+          onToggleCaseSensitive={() => {
+            setSearchMaxHits(200);
+            setSearchCaseSensitive((c) => !c);
+          }}
+          onToggleWholeWord={() => {
+            setSearchMaxHits(200);
+            setSearchWholeWord((w) => !w);
+          }}
+          onToggleRegex={() => {
+            setSearchMaxHits(200);
+            setSearchUseRegex((r) => !r);
+          }}
+          onLoadMore={handleLoadMoreSearch}
+          onToggleScope={() => {
+            setSearchMaxHits(200);
+            setSearchScope((s) => (s === 'book' ? 'chapter' : 'book'));
+          }}
           onStepHit={(delta) => jumpToSearchHit(activeSearchHitIndex + delta)}
           onOpenResultsSidebar={() => {
             setSidebarTab('search');
@@ -1965,6 +2350,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           }}
           onClose={() => {
             setSearchOpen(false);
+            setSearchMaxHits(200);
+            setSearchRegexInvalid(false);
             setSearchQuery('');
             setSearchHits([]);
           }}
@@ -2045,24 +2432,62 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             onSelectBookmark={(bm) => void handleSelectBookmark(bm)}
             onDeleteBookmark={(id) => void handleDeleteBookmark(id)}
             searchHits={searchHits}
+            searchTruncated={searchTruncated}
+            onLoadMoreSearch={handleLoadMoreSearch}
             activeSearchHitIndex={activeSearchHitIndex}
             onSelectSearchHit={(idx) => jumpToSearchHit(idx)}
+            chapterAnchors={chapterAnchors}
+            onSelectChapterAnchor={(blk) => {
+              navigateWithHistory(spineIndex, blk, null);
+              if (tocPanelRef.current && getComputedStyle(tocPanelRef.current).position === 'absolute') {
+                closeToc();
+              }
+            }}
             panelRef={tocPanelRef}
             onSelectToc={handleTocClick}
           />
         )}
 
-        <div
-          className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
-          style={
-            isPaginated
-              ? {
-                  paddingBlock: `${Math.min(padPx, 28)}px`,
-                  paddingInline: `${padPx}px`,
-                }
-              : undefined
-          }
-        >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {chapter && book && (
+            <div
+              data-testid="epub-running-header"
+              className="flex h-6 shrink-0 items-center justify-between gap-3 border-b border-[var(--ov-border-subtle)]/50 px-4 text-[11px] text-[var(--ov-muted)]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-medium text-[var(--ov-fg)]/80">
+                  {book.title && book.title !== chapter.title
+                    ? `${book.title} · ${chapter.title}`
+                    : chapter.title}
+                </span>
+                {chapter.linear === false && (
+                  <span
+                    data-testid="epub-non-linear-badge"
+                    className="shrink-0 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] px-1.5 text-[10px]"
+                  >
+                    {t('epub_viewer.non_linear_badge')}
+                  </span>
+                )}
+              </div>
+              <span className="ov-num shrink-0 font-mono text-[10px]">
+                {isPaginated
+                  ? `${pageIndex + 1} / ${totalPages} · ${bookProgressPct}%`
+                  : `${bookProgressPct}%`}
+              </span>
+            </div>
+          )}
+
+          <div
+            className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+            style={
+              isPaginated
+                ? {
+                    paddingBlock: `${Math.min(padPx, 28)}px`,
+                    paddingInline: `${padPx}px`,
+                  }
+                : undefined
+            }
+          >
           <div
             ref={stageRef}
             data-testid="epub-reading-stage"
@@ -2110,13 +2535,25 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               chapter.fixed_viewport ? (
                 (() => {
                   const [vpW, vpH] = chapter.fixed_viewport;
-                  const scale = Math.min(
-                    Math.max(0.2, (stageSize.w - 32) / Math.max(1, vpW)),
-                    Math.max(0.2, (stageSize.h - 32) / Math.max(1, vpH)),
+                  const partnerHtml = fxlSpreadEnabled && fxlPartnerChapter
+                    ? rewriteEpubResourceUrls(fxlPartnerChapter.html, tab.doc_id)
+                    : null;
+                  const hasPair = Boolean(partnerHtml && fxlPartnerChapter);
+                  const pairVpW = fxlPartnerChapter?.fixed_viewport?.[0] ?? vpW;
+                  const pairVpH = fxlPartnerChapter?.fixed_viewport?.[1] ?? vpH;
+                  const totalLogicalW = hasPair ? vpW + pairVpW + 8 : vpW;
+                  const totalLogicalH = hasPair ? Math.max(vpH, pairVpH) : vpH;
+                  const fitScale = Math.min(
+                    Math.max(0.2, (stageSize.w - 32) / Math.max(1, totalLogicalW)),
+                    Math.max(0.2, (stageSize.h - 32) / Math.max(1, totalLogicalH)),
                     2.5,
                   );
+                  const scale = fxlZoom === 'fit' ? fitScale : fxlZoom;
                   return (
-                    <div className="flex min-h-full min-w-full items-center-safe justify-center-safe p-4">
+                    <div
+                      data-testid={hasPair ? 'epub-fxl-spread' : undefined}
+                      className="flex min-h-full min-w-full items-center-safe justify-center-safe gap-2 p-4"
+                    >
                       <div
                         data-testid="epub-fxl-canvas"
                         className="relative shrink-0 overflow-hidden rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] shadow-sm"
@@ -2142,6 +2579,29 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                           dangerouslySetInnerHTML={{ __html: processedHtml }}
                         />
                       </div>
+                      {hasPair && partnerHtml && (
+                        <div
+                          data-testid="epub-fxl-canvas-partner"
+                          className="relative shrink-0 overflow-hidden rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] shadow-sm"
+                          style={{
+                            width: `${Math.round(pairVpW * scale)}px`,
+                            height: `${Math.round(pairVpH * scale)}px`,
+                          }}
+                        >
+                          <article
+                            lang={book?.language || undefined}
+                            onClick={handleContentClick}
+                            className={`ov-epub-content ov-epub-fixed-layout ${publisherClass}`}
+                            style={{
+                              width: `${pairVpW}px`,
+                              height: `${pairVpH}px`,
+                              transform: `scale(${scale})`,
+                              transformOrigin: 'top left',
+                            }}
+                            dangerouslySetInnerHTML={{ __html: partnerHtml }}
+                          />
+                        </div>
+                      )}
                     </div>
                   );
                 })()
@@ -2180,6 +2640,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
                   onClick={handleContentClick}
+                  onMouseOver={handleContentMouseOver}
+                  onMouseOut={handleContentMouseOut}
                   onContextMenu={handleContentContextMenu}
                   className={`ov-epub-content ov-epub-paginated ${
                     layout === 'single' ? 'ov-epub-paginated-single' : ''
@@ -2221,6 +2683,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
                   onClick={handleContentClick}
+                  onMouseOver={handleContentMouseOver}
+                  onMouseOut={handleContentMouseOut}
                   onContextMenu={handleContentContextMenu}
                   className={`ov-epub-content ov-epub-vertical ov-epub-paginated ${publisherClass}`}
                   style={
@@ -2250,10 +2714,14 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
                   onClick={handleContentClick}
+                  onMouseOver={handleContentMouseOver}
+                  onMouseOut={handleContentMouseOut}
                   onContextMenu={handleContentContextMenu}
                   className={`ov-epub-content ${publisherClass} ${
                     writingMode === 'vertical' ? 'ov-epub-vertical' : ''
                   } ${isPaginated ? 'ov-epub-paginated' : ''} ${
+                    isLargeChapterScroll ? 'ov-epub-large-scroll' : ''
+                  } ${
                     !isPaginated && writingMode === 'horizontal' ? 'mx-auto px-9 pb-6 pt-5' : ''
                   }`}
                   style={
@@ -2316,6 +2784,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                 )}
               </>
             )}
+            </div>
           </div>
         </div>
       </div>
@@ -2507,6 +2976,53 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         )}
 
         <div className="ov-divider" />
+
+        {isFixedLayout && (
+          <>
+            <div className="ov-segmented">
+              <button
+                type="button"
+                data-testid="epub-fxl-zoom-out"
+                aria-label={t('epub_viewer.fxl_zoom_out')}
+                title={t('epub_viewer.fxl_zoom_out')}
+                onClick={() => stepFxlZoom(-1)}
+                className="ov-seg-item"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                data-testid="epub-fxl-zoom-fit"
+                aria-label={t('epub_viewer.fxl_zoom_fit')}
+                title={t('epub_viewer.fxl_zoom_fit')}
+                onClick={() => setFxlZoom('fit')}
+                className={`ov-seg-item font-mono text-[10px] ${
+                  fxlZoom === 'fit' ? 'ov-seg-item-active' : ''
+                }`}
+              >
+                {fxlZoom === 'fit' ? 'Fit' : `${Math.round(fxlZoom * 100)}%`}
+              </button>
+              <button
+                type="button"
+                data-testid="epub-fxl-zoom-in"
+                aria-label={t('epub_viewer.fxl_zoom_in')}
+                title={t('epub_viewer.fxl_zoom_in')}
+                onClick={() => stepFxlZoom(1)}
+                className="ov-seg-item"
+              >
+                +
+              </button>
+            </div>
+            <button
+              type="button"
+              data-testid="epub-fxl-spread-btn"
+              onClick={() => setFxlSpreadEnabled((s) => !s)}
+              className={`ov-btn-ghost ${fxlSpreadEnabled ? 'ov-btn-ghost-active' : ''}`}
+            >
+              {t('epub_viewer.fxl_spread_toggle')}
+            </button>
+          </>
+        )}
 
         {!isFixedLayout && (
           <div className="ov-segmented">

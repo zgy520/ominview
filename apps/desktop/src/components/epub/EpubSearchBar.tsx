@@ -6,6 +6,8 @@ interface EpubSearchBarProps {
   query: string;
   caseSensitive: boolean;
   wholeWord: boolean;
+  useRegex?: boolean;
+  regexInvalid?: boolean;
   scope: 'book' | 'chapter';
   searching: boolean;
   hitCount: number;
@@ -14,6 +16,8 @@ interface EpubSearchBarProps {
   onQueryChange: (q: string) => void;
   onToggleCaseSensitive: () => void;
   onToggleWholeWord: () => void;
+  onToggleRegex?: () => void;
+  onLoadMore?: () => void;
   onToggleScope: () => void;
   onStepHit: (delta: number) => void;
   onOpenResultsSidebar: () => void;
@@ -25,6 +29,8 @@ export function EpubSearchBar({
   query,
   caseSensitive,
   wholeWord,
+  useRegex = false,
+  regexInvalid = false,
   scope,
   searching,
   hitCount,
@@ -33,6 +39,8 @@ export function EpubSearchBar({
   onQueryChange,
   onToggleCaseSensitive,
   onToggleWholeWord,
+  onToggleRegex,
+  onLoadMore,
   onToggleScope,
   onStepHit,
   onOpenResultsSidebar,
@@ -84,6 +92,19 @@ export function EpubSearchBar({
       >
         \b
       </button>
+      {onToggleRegex && (
+        <button
+          type="button"
+          data-testid="epub-search-regex"
+          title={t('epub_viewer.search_regex')}
+          onClick={onToggleRegex}
+          className={`ov-btn-ghost font-mono text-[11px] ${
+            useRegex ? 'ov-btn-ghost-active' : ''
+          }`}
+        >
+          .*
+        </button>
+      )}
       <button
         type="button"
         data-testid="epub-search-scope"
@@ -94,15 +115,29 @@ export function EpubSearchBar({
       </button>
       <span
         data-testid="epub-search-status"
-        className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
+        className={`ov-num font-mono text-[11px] ${
+          regexInvalid ? 'text-[var(--ov-danger)]' : 'text-[var(--ov-muted)]'
+        }`}
       >
         {searching
           ? t('epub_viewer.search_searching')
-          : t('epub_viewer.search_matches', {
-              current: hitCount > 0 ? activeIndex + 1 : 0,
-              total: countLabel,
-            })}
+          : regexInvalid
+            ? t('epub_viewer.search_regex_invalid')
+            : t('epub_viewer.search_matches', {
+                current: hitCount > 0 ? activeIndex + 1 : 0,
+                total: countLabel,
+              })}
       </span>
+      {truncated && onLoadMore && !searching && (
+        <button
+          type="button"
+          data-testid="epub-search-bar-load-more"
+          onClick={onLoadMore}
+          className="ov-btn-ghost text-[10px]"
+        >
+          +
+        </button>
+      )}
       <button
         type="button"
         disabled={hitCount === 0}

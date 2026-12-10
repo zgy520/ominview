@@ -4,6 +4,7 @@ import { rewriteEpubResourceUrls } from '../../services/engineClient';
 import type { DocBookmarkItem } from '../../types/core';
 import type {
   EpubBookInfo,
+  EpubChapterAnchorItem,
   EpubSearchHit,
   EpubSidebarTab,
   EpubTocItem,
@@ -23,8 +24,12 @@ interface EpubTocSidebarProps {
   onSelectBookmark: (item: DocBookmarkItem) => void;
   onDeleteBookmark: (bookmarkId: string) => void;
   searchHits: EpubSearchHit[];
+  searchTruncated?: boolean;
+  onLoadMoreSearch?: () => void;
   activeSearchHitIndex: number;
   onSelectSearchHit: (hitIndex: number) => void;
+  chapterAnchors?: EpubChapterAnchorItem[];
+  onSelectChapterAnchor?: (blockIndex: number) => void;
   panelRef: RefObject<HTMLElement | null>;
   onSelectToc: (item: EpubTocItem) => void;
 }
@@ -42,8 +47,12 @@ export function EpubTocSidebar({
   onSelectBookmark,
   onDeleteBookmark,
   searchHits,
+  searchTruncated = false,
+  onLoadMoreSearch,
   activeSearchHitIndex,
   onSelectSearchHit,
+  chapterAnchors = [],
+  onSelectChapterAnchor,
   panelRef,
   onSelectToc,
 }: EpubTocSidebarProps) {
@@ -51,6 +60,7 @@ export function EpubTocSidebar({
   const [filterText, setFilterText] = useState('');
   const [collapsedNodes, setCollapsedNodes] = useState<Record<number, boolean>>({});
   const [landmarksOpen, setLandmarksOpen] = useState(false);
+  const [figuresOpen, setFiguresOpen] = useState(false);
   const [pageJumpQuery, setPageJumpQuery] = useState('');
   const navRef = useRef<HTMLElement | null>(null);
   const coverUrl = book.cover_href
@@ -60,6 +70,32 @@ export function EpubTocSidebar({
   const tocTree = useMemo(() => buildEpubTocTree(book.toc), [book.toc]);
   const landmarks = book.landmarks ?? [];
   const pageList = book.page_list ?? [];
+  const filteredPageList = useMemo(() => {
+    const q = pageJumpQuery.trim().toLowerCase();
+    if (!q) return pageList;
+    return pageList.filter((p) => p.title.toLowerCase().includes(q));
+  }, [pageList, pageJumpQuery]);
+
+  const searchChapterSummary = useMemo(() => {
+    const groups: Array<{ spineIndex: number; title: string; count: number; firstIndex: number }> =
+      [];
+    const bySpine = new Map<number, number>();
+    searchHits.forEach((hit, idx) => {
+      const existingIdx = bySpine.get(hit.spine_index);
+      if (existingIdx !== undefined) {
+        groups[existingIdx].count += 1;
+      } else {
+        bySpine.set(hit.spine_index, groups.length);
+        groups.push({
+          spineIndex: hit.spine_index,
+          title: hit.chapter_title,
+          count: 1,
+          firstIndex: idx,
+        });
+      }
+    });
+    return groups;
+  }, [searchHits]);
 
   const filteredToc = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -286,10 +322,45 @@ export function EpubTocSidebar({
                   className="ov-input h-5 min-w-0 flex-1 text-[11px]"
                 />
                 <datalist id={`epub-pagelist-opts-${docId}`}>
-                  {pageList.slice(0, 200).map((p, idx) => (
+                  {filteredPageList.map((p, idx) => (
                     <option key={`${p.title}-${idx}`} value={p.title} />
                   ))}
                 </datalist>
+              </div>
+            )}
+
+            {chapterAnchors.length > 0 && onSelectChapterAnchor && !filterText.trim() && (
+              <div
+                data-testid="epub-figures-section"
+                className="mb-2 rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)]"
+              >
+                <button
+                  type="button"
+                  data-testid="epub-figures-toggle"
+                  aria-expanded={figuresOpen}
+                  onClick={() => setFiguresOpen((o) => !o)}
+                  className="flex w-full items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--ov-muted)] hover:text-[var(--ov-fg)]"
+                >
+                  <span className="min-w-0 truncate">
+                    {t('epub_viewer.figures_heading')} ({chapterAnchors.length})
+                  </span>
+                  <span className="shrink-0">{figuresOpen ? '▾' : '▸'}</span>
+                </button>
+                {figuresOpen && (
+                  <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto border-t border-[var(--ov-border-subtle)] p-1.5">
+                    {chapterAnchors.map((anc) => (
+                      <li key={anc.id}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectChapterAnchor(anc.blockIndex)}
+                          className="w-full rounded px-1.5 py-0.5 text-start text-[11px] wrap-anywhere text-[var(--ov-fg)] hover:bg-[var(--ov-surface-hover)]"
+                        >
+                          {anc.label}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
 
@@ -382,29 +453,58 @@ export function EpubTocSidebar({
               {t('epub_viewer.search_empty')}
             </div>
           ) : (
-            <ul className="flex flex-col gap-1">
-              {searchHits.map((hit, idx) => {
-                const active = idx === activeSearchHitIndex;
-                return (
-                  <li key={`${hit.spine_index}-${hit.block_index}-${hit.occurrence_in_block}-${idx}`}>
+            <div className="flex flex-col gap-2">
+              {searchChapterSummary.length > 1 && (
+                <div
+                  data-testid="epub-search-chapter-summary"
+                  className="flex flex-wrap gap-1 border-b border-[var(--ov-border-subtle)] pb-1.5"
+                >
+                  {searchChapterSummary.map((grp) => (
                     <button
+                      key={grp.spineIndex}
                       type="button"
-                      onClick={() => onSelectSearchHit(idx)}
-                      className={`w-full rounded border p-1.5 text-start wrap-anywhere transition-colors ${
-                        active
-                          ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)]'
-                          : 'border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] hover:bg-[var(--ov-surface)]'
-                      }`}
+                      onClick={() => onSelectSearchHit(grp.firstIndex)}
+                      className="max-w-full truncate rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] px-1.5 py-0.5 text-[10px] text-[var(--ov-muted)] hover:border-[var(--ov-fg)] hover:text-[var(--ov-fg)]"
                     >
-                      <div className="text-[10px] font-medium text-[var(--ov-muted)]">
-                        {hit.chapter_title}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-[var(--ov-fg)]">{hit.snippet}</div>
+                      {grp.title} ({grp.count})
                     </button>
-                  </li>
-                );
-              })}
-            </ul>
+                  ))}
+                </div>
+              )}
+              <ul className="flex flex-col gap-1">
+                {searchHits.map((hit, idx) => {
+                  const active = idx === activeSearchHitIndex;
+                  return (
+                    <li key={`${hit.spine_index}-${hit.block_index}-${hit.occurrence_in_block}-${idx}`}>
+                      <button
+                        type="button"
+                        onClick={() => onSelectSearchHit(idx)}
+                        className={`w-full rounded border p-1.5 text-start wrap-anywhere transition-colors ${
+                          active
+                            ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)]'
+                            : 'border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] hover:bg-[var(--ov-surface)]'
+                        }`}
+                      >
+                        <div className="text-[10px] font-medium text-[var(--ov-muted)]">
+                          {hit.chapter_title}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-[var(--ov-fg)]">{hit.snippet}</div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {searchTruncated && onLoadMoreSearch && (
+                <button
+                  type="button"
+                  data-testid="epub-search-load-more-btn"
+                  onClick={onLoadMoreSearch}
+                  className="ov-btn-ghost w-full justify-center border border-[var(--ov-border)] bg-[var(--ov-bg)] py-1 text-[11px]"
+                >
+                  {t('epub_viewer.search_load_more')}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

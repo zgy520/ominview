@@ -68,6 +68,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_spread() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpubSpineItem {
     pub index: usize,
@@ -102,6 +106,8 @@ pub struct EpubPackage {
     pub cover_href: Option<String>,
     pub page_progression: String,
     pub rendition_layout: String,
+    #[serde(default = "default_spread")]
+    pub rendition_spread: String,
     pub spine: Vec<EpubSpineItem>,
     pub toc: Vec<EpubTocItem>,
     pub landmarks: Vec<EpubTocItem>,
@@ -175,6 +181,7 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     let mut first_identifier = String::new();
     let mut meta_cover_id: Option<String> = None;
     let mut rendition_layout = "reflowable".to_string();
+    let mut rendition_spread = "auto".to_string();
 
     if let Some(meta_node) = opf_doc
         .descendants()
@@ -248,6 +255,16 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                     if let Some(txt) = child.text() {
                         if txt.trim().eq_ignore_ascii_case("pre-paginated") {
                             rendition_layout = "pre-paginated".to_string();
+                        }
+                    }
+                } else if child.attribute("property") == Some("rendition:spread") {
+                    if let Some(txt) = child.text() {
+                        let norm = txt.trim().to_ascii_lowercase();
+                        if matches!(
+                            norm.as_str(),
+                            "none" | "landscape" | "portrait" | "both" | "auto"
+                        ) {
+                            rendition_spread = norm;
                         }
                     }
                 }
@@ -426,6 +443,7 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         cover_href,
         page_progression,
         rendition_layout,
+        rendition_spread,
         spine,
         toc,
         landmarks,

@@ -54,6 +54,7 @@ export interface EpubBookInfo {
   cover_href?: string | null;
   page_progression: string;
   rendition_layout?: string;
+  rendition_spread?: string;
   total_spine_bytes?: number;
   spine_count: number;
   spine: EpubSpineItem[];
@@ -73,6 +74,7 @@ export interface EpubChapterContent {
   html: string;
   css?: string;
   is_fixed_layout?: boolean;
+  linear?: boolean;
   fixed_viewport?: [number, number] | null;
   prev_index: number | null;
   next_index: number | null;
@@ -101,4 +103,12 @@ export interface EpubSearchResponse {
   truncated: boolean;
   scanned_chapters: number;
   cancelled: boolean;
+  regex_invalid?: boolean;
+}
+
+export interface EpubChapterAnchorItem {
+  id: string;
+  label: string;
+  kind: 'figure' | 'table';
+  blockIndex: number;
 }

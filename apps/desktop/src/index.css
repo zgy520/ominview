@@ -1399,13 +1399,49 @@ body,
   mix-blend-mode: screen;
 }
 .ov-epub-content svg { cursor: zoom-in; }
-.ov-epub-code-wrap { position: relative; margin-block: 0.65em; }
-.ov-epub-code-wrap pre { margin-block: 0; }
-.ov-epub-code-copy {
+.ov-epub-code-wrap {
+  position: relative;
+  margin-block: 0.65em;
+  min-width: 0;
+  max-width: 100%;
+}
+.ov-epub-code-wrap > pre {
+  margin-block: 0;
+  padding-top: 2.1rem;
+}
+.ov-epub-content .ov-epub-code-wrap > pre.ov-epub-code-nowrap {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+.ov-epub-code-toolbar {
   position: absolute;
   inset-block-start: 0.35rem;
   inset-inline-end: 0.4rem;
-  opacity: 0.85;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  z-index: 2;
+}
+.ov-epub-code-lang {
+  font-size: 10px;
+  line-height: 1.25rem;
+  font-family: ui-monospace, monospace;
+  color: var(--ov-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding-inline: 0.35rem;
+  border-radius: 0.25rem;
+  background: var(--ov-bg);
+  border: 1px solid var(--ov-border-subtle);
+  user-select: none;
+}
+.ov-epub-code-copy {
+  opacity: 0.9;
+}
+.ov-epub-content.ov-epub-large-scroll > [data-ov-block] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
 }
 .ov-epub-target-flash {
   background: var(--ov-hit-bg);

@@ -608,7 +608,20 @@
     "style_publisher": "Publisher",
     "style_clean": "Clean",
     "typography_toggle": "Appearance",
-    "loading": "Loading e-book..."
+    "loading": "Loading e-book...",
+    "code_wrap": "Wrap",
+    "code_scroll": "Scroll",
+    "xref_title": "Cross-reference",
+    "xref_jump": "Go to target",
+    "non_linear_badge": "Appendix",
+    "search_regex": "Regular expression",
+    "search_regex_invalid": "Invalid regex",
+    "search_load_more": "Load more matches",
+    "figures_heading": "Figures & Tables",
+    "fxl_zoom_out": "Zoom out",
+    "fxl_zoom_in": "Zoom in",
+    "fxl_zoom_fit": "Fit page",
+    "fxl_spread_toggle": "Two-page spread"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",

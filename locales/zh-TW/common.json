@@ -608,7 +608,20 @@
     "style_publisher": "出版商原貌",
     "style_clean": "純淨排版",
     "typography_toggle": "排版",
-    "loading": "電子書載入中..."
+    "loading": "電子書載入中...",
+    "code_wrap": "折行",
+    "code_scroll": "橫捲",
+    "xref_title": "交叉引用",
+    "xref_jump": "跳轉定位",
+    "non_linear_badge": "附錄",
+    "search_regex": "正則表達式",
+    "search_regex_invalid": "正則無效",
+    "search_load_more": "載入更多結果",
+    "figures_heading": "圖表索引",
+    "fxl_zoom_out": "縮小頁面",
+    "fxl_zoom_in": "放大頁面",
+    "fxl_zoom_fit": "適應視窗",
+    "fxl_spread_toggle": "雙頁對開"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",

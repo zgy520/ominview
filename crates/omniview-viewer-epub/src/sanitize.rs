@@ -387,6 +387,7 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         "title",
         "role",
         "epub:type",
+        "data-type",
         "data-ov-block",
     ]);
 
@@ -673,6 +674,8 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
     );
 
     builder.add_tag_attributes("img", ["decoding"]);
+    builder.add_tag_attributes("pre", ["data-code-language", "data-lang"]);
+    builder.add_tag_attributes("code", ["data-code-language", "data-lang"]);
     builder.add_tag_attributes("audio", ["controls", "preload", "loop", "muted", "src"]);
     builder.add_tag_attributes(
         "video",
@@ -1315,7 +1318,12 @@ fn classify_equation_img(tag: &str, preceding_html: &str) -> Option<&'static str
         || filename.contains("_dequ")
         || filename.contains("eqn")
         || is_publisher_eq_token(filename);
-    let eq_alt = matches!(alt.as_str(), "equation" | "images" | "math");
+    let eq_alt = matches!(alt.as_str(), "equation" | "images" | "math")
+        || alt.contains("subscript")
+        || alt.contains("superscript")
+        || alt.contains("left-parenthesis")
+        || alt.contains("double-struck")
+        || alt.contains("right-parenthesis");
     let mut ctx_start = preceding_html.len().saturating_sub(140);
     while ctx_start < preceding_html.len() && !preceding_html.is_char_boundary(ctx_start) {
         ctx_start += 1;
@@ -1326,16 +1334,28 @@ fn classify_equation_img(tag: &str, preceding_html: &str) -> Option<&'static str
         || lower_ctx.contains("equationnumber")
         || lower_ctx.contains("class=\"equation");
 
+    let height_px = extract_attr(tag, "height").and_then(|v| v.trim().parse::<u32>().ok());
+    let is_compact_inline_alt = eq_alt && matches!(height_px, Some(h) if h <= 48);
+
     if !(has_em_height
         || (has_vertical_middle && (eq_filename || eq_alt))
         || eq_filename
-        || eq_alt
+        || matches!(alt.as_str(), "equation" | "images" | "math")
+        || is_compact_inline_alt
         || inside_eq_container)
     {
         return None;
     }
 
-    let height_px = extract_attr(tag, "height").and_then(|v| v.trim().parse::<u32>().ok());
+    // Avoid misclassifying tall photo/diagram plates named like `c01_01.png` unless inside equation wrapper.
+    if filename.starts_with('c')
+        && !filename.contains("-i")
+        && !inside_eq_container
+        && matches!(height_px, Some(h) if h > 140)
+    {
+        return None;
+    }
+
     let is_block = inside_eq_container
         || filename.contains("-disp-")
         || matches!(height_px, Some(h) if h > 44 && !has_em_height);
@@ -1355,8 +1375,35 @@ fn is_publisher_eq_token(filename: &str) -> bool {
             return true;
         }
     }
+    if let Some(pos) = stem.find("-eq").or_else(|| stem.find("_eq")) {
+        let rest = &bytes[pos + 3..];
+        if !rest.is_empty() && rest.iter().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
     if let Some(rest) = stem.strip_prefix("eq") {
-        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        let digits = rest.strip_prefix('n').unwrap_or(rest);
+        if digits.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    if let Some(rest) = stem.strip_prefix("math") {
+        let digits = rest
+            .strip_prefix('-')
+            .or_else(|| rest.strip_prefix('_'))
+            .unwrap_or(rest);
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    // Wiley / Springer compact chapter-indexed equation tokens such as `c12_1.png`, `c08_19.png`
+    if let Some((prefix, suffix)) = stem.split_once('_') {
+        if !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && prefix.len() >= 2
+            && prefix.as_bytes()[0] == b'c'
+            && prefix[1..].bytes().all(|b| b.is_ascii_digit())
+        {
             return true;
         }
     }
@@ -1789,5 +1836,27 @@ mod tests {
         assert!(clean.contains("<div data-ov-block=\"1\" class=\"line\">Beta</div>"));
         assert!(!clean.contains("data-ov-block=\"2\""));
         assert!(!clean.contains("<div data-ov-block=\"0\" class=\"wrapper\""));
+    }
+
+    #[test]
+    fn classifies_chapter_equation_pngs_and_preserves_code_language_and_xref_attrs() {
+        let html = r#"<body>
+            <p>Modulo <img src="images/c12_1.png" alt="double-struck Z" width="25" height="26" /> and figure <img src="images/c12f001.png" alt="Figure 12-1" width="512" height="240" /></p>
+            <p><a data-type="xref" href="ch03.xhtml#sec_1">Chapter 3</a></p>
+            <pre data-type="programlisting" data-code-language="rust">fn main() {}</pre>
+        </body>"#;
+        let clean = sanitize_chapter_html(html, "OEBPS/c12.xhtml");
+        let eq_pos = clean.find("c12_1.png").unwrap();
+        let eq_tag_start = clean[..eq_pos].rfind("<img").unwrap();
+        let eq_tag_end = eq_pos + clean[eq_pos..].find('>').unwrap();
+        assert!(clean[eq_tag_start..eq_tag_end].contains("data-ov-eq-img=\"inline\""));
+
+        let fig_pos = clean.find("c12f001.png").unwrap();
+        let fig_tag_start = clean[..fig_pos].rfind("<img").unwrap();
+        let fig_tag_end = fig_pos + clean[fig_pos..].find('>').unwrap();
+        assert!(!clean[fig_tag_start..fig_tag_end].contains("data-ov-eq-img"));
+
+        assert!(clean.contains("data-type=\"xref\""));
+        assert!(clean.contains("data-code-language=\"rust\""));
     }
 }

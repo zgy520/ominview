@@ -4,11 +4,13 @@ use crate::opf::EpubPackage;
 use crate::sanitize::sanitize_chapter_html;
 use memchr::memmem;
 use omniview_core::CancelToken;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-const DEFAULT_MAX_HITS: usize = 200;
+const DEFAULT_MAX_HITS: usize = 1000;
+const HARD_MAX_HITS: usize = 5000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpubSearchHit {
@@ -28,6 +30,8 @@ pub struct EpubSearchResponse {
     pub truncated: bool,
     pub scanned_chapters: usize,
     pub cancelled: bool,
+    #[serde(default)]
+    pub regex_invalid: bool,
 }
 
 /// Extracts `(block_index, normalized_plain_text)` pairs from sanitized chapter HTML
@@ -88,6 +92,7 @@ pub type ChapterBlockCache = Mutex<HashMap<usize, Arc<Vec<(usize, String)>>>>;
 pub struct EpubSearchOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,
+    pub use_regex: bool,
     pub max_hits: Option<usize>,
     pub spine_index: Option<usize>,
 }
@@ -128,6 +133,7 @@ pub fn search_epub_book_cached(
         EpubSearchOptions {
             case_sensitive,
             whole_word: false,
+            use_regex: false,
             max_hits,
             spine_index: None,
         },
@@ -150,10 +156,35 @@ pub fn search_epub_book_with_options(
             truncated: false,
             scanned_chapters: 0,
             cancelled: false,
+            regex_invalid: false,
         };
     }
 
-    let cap = opts.max_hits.unwrap_or(DEFAULT_MAX_HITS).clamp(1, 1000);
+    let compiled_regex: Option<Regex> = if opts.use_regex {
+        match RegexBuilder::new(trimmed)
+            .case_insensitive(!opts.case_sensitive)
+            .size_limit(2 * 1024 * 1024)
+            .build()
+        {
+            Ok(re) => Some(re),
+            Err(_) => {
+                return EpubSearchResponse {
+                    hits: Vec::new(),
+                    truncated: false,
+                    scanned_chapters: 0,
+                    cancelled: false,
+                    regex_invalid: true,
+                };
+            }
+        }
+    } else {
+        None
+    };
+
+    let cap = opts
+        .max_hits
+        .unwrap_or(DEFAULT_MAX_HITS)
+        .clamp(1, HARD_MAX_HITS);
     let mut hits = Vec::new();
     let mut truncated = false;
     let mut scanned_chapters = 0usize;
@@ -214,12 +245,11 @@ pub fn search_epub_book_with_options(
                 cancelled = true;
                 break;
             }
-            let matches = find_matches_in_text_opts(
-                block_text,
-                trimmed,
-                opts.case_sensitive,
-                opts.whole_word,
-            );
+            let matches = if let Some(re) = compiled_regex.as_ref() {
+                find_regex_matches_in_text(block_text, re, opts.whole_word)
+            } else {
+                find_matches_in_text_opts(block_text, trimmed, opts.case_sensitive, opts.whole_word)
+            };
             for (occ_idx, (byte_start, byte_end)) in matches.into_iter().enumerate() {
                 if hits.len() >= cap {
                     truncated = true;
@@ -258,7 +288,27 @@ pub fn search_epub_book_with_options(
         truncated,
         scanned_chapters,
         cancelled,
+        regex_invalid: false,
     }
+}
+
+fn find_regex_matches_in_text(text: &str, re: &Regex, whole_word: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for m in re.find_iter(text) {
+        let start = m.start();
+        let end = m.end();
+        if start == end {
+            continue;
+        }
+        if whole_word {
+            let matched = &text[start..end];
+            if !passes_word_boundary(text, matched, start, end) {
+                continue;
+            }
+        }
+        out.push((start, end));
+    }
+    out
 }
 
 #[inline]
@@ -570,6 +620,7 @@ mod tests {
             cover_href: None,
             page_progression: "ltr".into(),
             rendition_layout: "reflowable".into(),
+            rendition_spread: "auto".into(),
             spine: vec![EpubSpineItem {
                 index: 0,
                 id: "ch1".into(),
@@ -617,6 +668,7 @@ mod tests {
             EpubSearchOptions {
                 case_sensitive: false,
                 whole_word: true,
+                use_regex: false,
                 max_hits: None,
                 spine_index: Some(0),
             },
@@ -632,12 +684,48 @@ mod tests {
             EpubSearchOptions {
                 case_sensitive: false,
                 whole_word: true,
+                use_regex: false,
                 max_hits: None,
                 spine_index: Some(0),
             },
             &cancel,
         );
         assert_eq!(whole_hit.hits.len(), 1);
+
+        let regex_hit = search_epub_book_with_options(
+            &archive,
+            &pkg,
+            Some(&cache),
+            r"rust\s+\w{4,}",
+            EpubSearchOptions {
+                case_sensitive: false,
+                whole_word: false,
+                use_regex: true,
+                max_hits: None,
+                spine_index: Some(0),
+            },
+            &cancel,
+        );
+        assert!(!regex_hit.regex_invalid);
+        assert_eq!(regex_hit.hits.len(), 1);
+        assert_eq!(regex_hit.hits[0].match_text, "Rust programming");
+
+        let bad_regex = search_epub_book_with_options(
+            &archive,
+            &pkg,
+            Some(&cache),
+            r"[unclosed",
+            EpubSearchOptions {
+                case_sensitive: false,
+                whole_word: false,
+                use_regex: true,
+                max_hits: None,
+                spine_index: Some(0),
+            },
+            &cancel,
+        );
+        assert!(bad_regex.regex_invalid);
+        assert_eq!(bad_regex.hits.len(), 0);
     }
 
     #[test]

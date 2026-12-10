@@ -19,6 +19,14 @@ use std::sync::{Arc, Mutex};
 const CHAPTER_CACHE_MAX_ITEMS: usize = 6;
 const CHAPTER_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_spread() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpubBookInfo {
     pub title: String,
@@ -30,6 +38,8 @@ pub struct EpubBookInfo {
     pub cover_href: Option<String>,
     pub page_progression: String,
     pub rendition_layout: String,
+    #[serde(default = "default_spread")]
+    pub rendition_spread: String,
     pub total_spine_bytes: u64,
     pub spine_count: usize,
     pub spine: Vec<EpubSpineItem>,
@@ -55,6 +65,8 @@ pub struct EpubChapterContent {
     pub html: String,
     pub css: String,
     pub is_fixed_layout: bool,
+    #[serde(default = "default_true")]
+    pub linear: bool,
     #[serde(default)]
     pub fixed_viewport: Option<[u32; 2]>,
     pub prev_index: Option<usize>,
@@ -188,6 +200,7 @@ impl EpubViewerSession {
             cover_href: self.package.cover_href.clone(),
             page_progression: self.package.page_progression.clone(),
             rendition_layout: self.package.rendition_layout.clone(),
+            rendition_spread: self.package.rendition_spread.clone(),
             total_spine_bytes,
             spine_count: self.package.spine.len(),
             spine: self.package.spine.clone(),
@@ -242,8 +255,17 @@ impl EpubViewerSession {
             .map(|t| t.title.clone())
             .or_else(|| extract_heading_title(&processed.html))
             .unwrap_or_else(|| item.id.clone());
-        let prev_index = spine_index.checked_sub(1);
-        let next_index = if spine_index + 1 < self.package.spine.len() {
+        let has_linear = self.package.spine.iter().any(|s| s.linear);
+        let prev_index = if has_linear {
+            (0..spine_index)
+                .rev()
+                .find(|&i| self.package.spine[i].linear)
+        } else {
+            spine_index.checked_sub(1)
+        };
+        let next_index = if has_linear {
+            ((spine_index + 1)..self.package.spine.len()).find(|&i| self.package.spine[i].linear)
+        } else if spine_index + 1 < self.package.spine.len() {
             Some(spine_index + 1)
         } else {
             None
@@ -256,6 +278,7 @@ impl EpubViewerSession {
             html: processed.html,
             css: processed.css,
             is_fixed_layout,
+            linear: item.linear,
             fixed_viewport: if is_fixed_layout {
                 processed.viewport
             } else {
@@ -300,6 +323,7 @@ impl EpubViewerSession {
             EpubSearchOptions {
                 case_sensitive,
                 whole_word: false,
+                use_regex: false,
                 max_hits,
                 spine_index: None,
             },
@@ -385,6 +409,8 @@ struct SearchArgs {
     case_sensitive: bool,
     #[serde(default)]
     whole_word: bool,
+    #[serde(default)]
+    use_regex: bool,
     #[serde(default)]
     max_hits: Option<usize>,
     #[serde(default)]
@@ -544,6 +570,7 @@ impl DocumentSession for EpubViewerSession {
                     EpubSearchOptions {
                         case_sensitive: args.case_sensitive,
                         whole_word: args.whole_word,
+                        use_regex: args.use_regex,
                         max_hits: args.max_hits,
                         spine_index: args.spine_index,
                     },
@@ -571,5 +598,72 @@ mod tests {
             Some("9. Regularization")
         );
         assert_eq!(extract_heading_title("<p>No heading</p>"), None);
+    }
+
+    #[test]
+    fn sequential_chapter_links_skip_non_linear_spine_items() {
+        use omniview_core::{ReadSeek, ResourceHandle};
+        use std::io::{Cursor, Read, Write};
+        struct Mem(Vec<u8>);
+        impl ResourceHandle for Mem {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, omniview_core::AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn ReadSeek + Send>, omniview_core::AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        let mut buf = Vec::new();
+        {
+            let cur = Cursor::new(&mut buf);
+            let mut w = zip::ZipWriter::new(cur);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("META-INF/container.xml", opts).unwrap();
+            w.write_all(br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#).unwrap();
+            w.start_file("OEBPS/content.opf", opts).unwrap();
+            w.write_all(br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Linear Test</dc:title><meta property="rendition:spread">both</meta></metadata><manifest><item id="s0" href="ch0.xhtml" media-type="application/xhtml+xml"/><item id="s1" href="popup.xhtml" media-type="application/xhtml+xml"/><item id="s2" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="s0"/><itemref idref="s1" linear="no"/><itemref idref="s2"/></spine></package>"#).unwrap();
+            for (name, body) in [
+                (
+                    "OEBPS/ch0.xhtml",
+                    b"<html><body><p>Ch0</p></body></html>".as_slice(),
+                ),
+                (
+                    "OEBPS/popup.xhtml",
+                    b"<html><body><p>Popup</p></body></html>".as_slice(),
+                ),
+                (
+                    "OEBPS/ch1.xhtml",
+                    b"<html><body><p>Ch1</p></body></html>".as_slice(),
+                ),
+            ] {
+                w.start_file(name, opts).unwrap();
+                w.write_all(body).unwrap();
+            }
+            w.finish().unwrap();
+        }
+
+        let session = super::EpubViewerSession::open(std::sync::Arc::new(Mem(buf))).unwrap();
+        assert_eq!(session.book_info().rendition_spread, "both");
+        let ch0 = session.read_chapter(0).unwrap();
+        assert!(ch0.linear);
+        assert_eq!(ch0.next_index, Some(2));
+        let ch2 = session.read_chapter(2).unwrap();
+        assert_eq!(ch2.prev_index, Some(0));
+        let popup = session.read_chapter(1).unwrap();
+        assert!(!popup.linear);
+        assert_eq!(popup.prev_index, Some(0));
+        assert_eq!(popup.next_index, Some(2));
     }
 }

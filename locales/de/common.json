@@ -608,7 +608,20 @@
     "style_publisher": "Verlag",
     "style_clean": "Bereinigt",
     "typography_toggle": "Darstellung",
-    "loading": "E-Book wird geladen..."
+    "loading": "E-Book wird geladen...",
+    "code_wrap": "Umbruch",
+    "code_scroll": "Scrollen",
+    "xref_title": "Querverweis",
+    "xref_jump": "Zum Ziel",
+    "non_linear_badge": "Anhang",
+    "search_regex": "Regulärer Ausdruck",
+    "search_regex_invalid": "Ungültiger Regex",
+    "search_load_more": "Weitere Treffer laden",
+    "figures_heading": "Abbildungen & Tabellen",
+    "fxl_zoom_out": "Verkleinern",
+    "fxl_zoom_in": "Vergrößern",
+    "fxl_zoom_fit": "Seite einpassen",
+    "fxl_spread_toggle": "Doppelseite"
   },
   "plugin": {
     "pdf_title": "Integrierte PDF-Engine wiederherstellen",

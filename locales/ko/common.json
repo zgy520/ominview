@@ -608,7 +608,20 @@
     "style_publisher": "출판사 스타일",
     "style_clean": "깔끔한 보기",
     "typography_toggle": "보기 설정",
-    "loading": "전자책 불러오는 중..."
+    "loading": "전자책 불러오는 중...",
+    "code_wrap": "줄바꿈",
+    "code_scroll": "가로 스크롤",
+    "xref_title": "상호 참조",
+    "xref_jump": "대상으로 이동",
+    "non_linear_badge": "부록",
+    "search_regex": "정규식",
+    "search_regex_invalid": "잘못된 정규식",
+    "search_load_more": "더 많은 결과 불러오기",
+    "figures_heading": "도표 목록",
+    "fxl_zoom_out": "축소",
+    "fxl_zoom_in": "확대",
+    "fxl_zoom_fit": "창에 맞춤",
+    "fxl_spread_toggle": "양면 보기"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",

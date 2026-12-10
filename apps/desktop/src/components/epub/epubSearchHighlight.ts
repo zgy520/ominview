@@ -124,10 +124,16 @@ export function applyEpubSearchMarks(
   query: string,
   caseSensitive: boolean,
   wholeWord = false,
+  useRegex = false,
 ): HTMLElement[] {
   const trimmed = query.trim();
   if (!trimmed) return [];
-  const re = new RegExp(escapeRegExp(trimmed), caseSensitive ? 'g' : 'gi');
+  let re: RegExp;
+  try {
+    re = new RegExp(useRegex ? trimmed : escapeRegExp(trimmed), caseSensitive ? 'g' : 'gi');
+  } catch {
+    return [];
+  }
 
   const blockEls = Array.from(root.querySelectorAll<HTMLElement>('[data-ov-block]'));
   const targets =
@@ -155,7 +161,7 @@ export function applyEpubSearchMarks(
       }
       const start = m.index;
       const end = start + m[0].length;
-      if (wholeWord && !passesWordBoundary(flat, trimmed, start, end)) {
+      if (wholeWord && !passesWordBoundary(flat, m[0], start, end)) {
         continue;
       }
       let activeNode: Text | null = null;

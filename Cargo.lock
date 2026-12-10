@@ -2928,6 +2928,7 @@ dependencies = [
  "encoding_rs",
  "memchr",
  "omniview-core",
+ "regex",
  "roxmltree",
  "serde",
  "serde_json",

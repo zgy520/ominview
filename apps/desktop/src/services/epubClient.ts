@@ -29,6 +29,7 @@ export const epubClient = {
     requestId = 0,
     wholeWord = false,
     spineIndex: number | null = null,
+    useRegex = false,
   ): Promise<EpubSearchResponse> {
     return docClient.docInvoke<EpubSearchResponse>(
       docId,
@@ -37,6 +38,7 @@ export const epubClient = {
         query,
         case_sensitive: caseSensitive,
         whole_word: wholeWord,
+        use_regex: useRegex,
         max_hits: maxHits,
         spine_index: spineIndex,
       },

@@ -608,7 +608,20 @@
     "style_publisher": "出版商原貌",
     "style_clean": "纯净排版",
     "typography_toggle": "排版",
-    "loading": "电子书加载中..."
+    "loading": "电子书加载中...",
+    "code_wrap": "折行",
+    "code_scroll": "横滚",
+    "xref_title": "交叉引用",
+    "xref_jump": "跳转定位",
+    "non_linear_badge": "辅文",
+    "search_regex": "正则表达式",
+    "search_regex_invalid": "正则无效",
+    "search_load_more": "加载更多结果",
+    "figures_heading": "图表索引",
+    "fxl_zoom_out": "缩小页面",
+    "fxl_zoom_in": "放大页面",
+    "fxl_zoom_fit": "适应窗口",
+    "fxl_spread_toggle": "双页对开"
   },
   "plugin": {
     "pdf_title": "恢复内置 PDF 渲染引擎",

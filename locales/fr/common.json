@@ -608,7 +608,20 @@
     "style_publisher": "Éditeur",
     "style_clean": "Épuré",
     "typography_toggle": "Affichage",
-    "loading": "Chargement du livre..."
+    "loading": "Chargement du livre...",
+    "code_wrap": "Retour",
+    "code_scroll": "Défiler",
+    "xref_title": "Renvoi",
+    "xref_jump": "Aller à la cible",
+    "non_linear_badge": "Annexe",
+    "search_regex": "Expression rationnelle",
+    "search_regex_invalid": "Regex invalide",
+    "search_load_more": "Charger plus de résultats",
+    "figures_heading": "Figures et tableaux",
+    "fxl_zoom_out": "Dézoomer",
+    "fxl_zoom_in": "Zoomer",
+    "fxl_zoom_fit": "Ajuster à la page",
+    "fxl_spread_toggle": "Double page"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",

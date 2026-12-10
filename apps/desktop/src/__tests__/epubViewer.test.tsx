@@ -1861,4 +1861,191 @@ describe('EpubViewer component', () => {
     fireEvent.click(img);
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
+
+  it('supports Slice 5-7 OReilly code toolbar, dark contrast clamp, xref peek, figures, regex/load-more search, and >200 pagelist', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    useAppStore.getState().setTheme('dark');
+
+    const pageList = Array.from({ length: 260 }, (_, idx) => ({
+      title: `p. ${idx + 1}`,
+      level: 1,
+      spine_index: 0,
+      fragment: null,
+      href: 'OEBPS/ch1.xhtml',
+    }));
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'OReilly Tech Guide',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml', linear: true },
+        { index: 1, id: 'app', href: 'OEBPS/app.xhtml', media_type: 'application/xhtml+xml', linear: false },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Appendix A', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/app.xhtml' },
+      ],
+      page_list: pageList,
+    });
+
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
+      idx === 0
+        ? {
+            spine_index: 0,
+            title: 'Chapter 1',
+            href: 'OEBPS/ch1.xhtml',
+            linear: true,
+            html: [
+              '<p data-ov-block="0"><span data-testid="dark-inline-span" style="color:#402885">Q:</span> Question with <a data-type="xref" href="#ov-epub-link:OEBPS/app.xhtml#fig_arch">Figure A-1</a></p>',
+              `<pre data-ov-block="1" data-code-language="rust">${'let very_long_identifier_name = 1234567890; '.repeat(3)}</pre>`,
+              '<figure id="fig_local" data-ov-block="2"><img src="omniview-epub://res/OEBPS/fig.png" alt="Local Diagram"/><figcaption>Figure 1-1: Pipeline</figcaption></figure>',
+            ].join(''),
+            prev_index: null,
+            next_index: null,
+          }
+        : {
+            spine_index: 1,
+            title: 'Appendix A',
+            href: 'OEBPS/app.xhtml',
+            linear: false,
+            html: '<figure id="fig_arch" data-ov-block="0"><figcaption>Architecture Diagram</figcaption><p>Target Figure Body</p></figure>',
+            prev_index: 0,
+            next_index: null,
+          },
+    );
+
+    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+      hits: [
+        {
+          spine_index: 0,
+          chapter_title: 'Chapter 1',
+          block_index: 0,
+          occurrence_in_block: 0,
+          char_offset: 0,
+          snippet: 'Question with Figure A-1',
+          match_text: 'Question',
+          cfi: 'epubcfi(/6/2!/4/0:0)',
+        },
+        {
+          spine_index: 1,
+          chapter_title: 'Appendix A',
+          block_index: 0,
+          occurrence_in_block: 0,
+          char_offset: 0,
+          snippet: 'Target Figure Body',
+          match_text: 'Figure',
+          cfi: 'epubcfi(/6/4!/4/0:0)',
+        },
+      ],
+      truncated: true,
+      scanned_chapters: 2,
+      cancelled: false,
+      regex_invalid: false,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 42, view_state: { tocOpen: true, layout: 'scroll' } }} />
+      </I18nextProvider>,
+    );
+
+    // 1. Running header & dark-mode inline color contrast guard
+    expect(await screen.findByTestId('epub-running-header')).toHaveTextContent('OReilly Tech Guide · Chapter 1');
+    const inlineSpan = screen.getByTestId('dark-inline-span');
+    expect(inlineSpan.getAttribute('data-ov-orig-color')).toBeTruthy();
+
+    // 2. Code block language badge + wide-code nowrap default + wrap/scroll toggle
+    expect(screen.getByTestId('epub-code-lang-badge')).toHaveTextContent('rust');
+    const wrapBtn = screen.getByTestId('epub-code-wrap-btn');
+    const preEl = wrapBtn.closest('.ov-epub-code-wrap')?.querySelector('pre');
+    expect(preEl).toHaveClass('ov-epub-code-nowrap');
+    fireEvent.click(wrapBtn);
+    expect(preEl).not.toHaveClass('ov-epub-code-nowrap');
+
+    // 3. Figures & Tables section + >200 Print PageList accessibility
+    expect(screen.getByTestId('epub-figures-section')).toBeInTheDocument();
+    const pageInput = screen.getByTestId('epub-pagelist-input');
+    fireEvent.change(pageInput, { target: { value: 'p. 255' } });
+    expect(screen.getByText((_c, el) => el?.tagName === 'OPTION' && el.getAttribute('value') === 'p. 255')).toBeInTheDocument();
+
+    // 4. Alt+Click xref opens Peek popover without immediate jump; Jump moves to non-linear appendix & shows badge
+    const xrefLink = screen.getByText('Figure A-1');
+    fireEvent.click(xrefLink, { altKey: true });
+    const peekPop = await screen.findByTestId('epub-xref-popover');
+    expect(peekPop).toHaveTextContent('Architecture Diagram');
+    fireEvent.click(screen.getByTestId('epub-xref-jump-btn'));
+    expect(await screen.findByTestId('epub-non-linear-badge')).toHaveTextContent('Appendix');
+
+    // 5. Regex search toggle, chapter summary chips & Load More matches
+    fireEvent.click(screen.getByTestId('epub-search-btn'));
+    fireEvent.click(screen.getByTestId('epub-search-regex'));
+    fireEvent.change(screen.getByTestId('epub-search-input'), { target: { value: 'Fig.*' } });
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith(42, 'Fig.*', false, 200, expect.any(Number), false, null, true);
+    });
+    fireEvent.click(screen.getByText('Search'));
+    expect(await screen.findByTestId('epub-search-chapter-summary')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('epub-search-load-more-btn'));
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenLastCalledWith(42, 'Fig.*', false, 1000, expect.any(Number), false, null, true);
+    });
+
+    useAppStore.getState().setTheme('paper');
+  });
+
+  it('supports FXL zoom controls and two-page spread pairing via rendition:spread', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Art Album',
+      author: 'Designer',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'pre-paginated',
+      rendition_spread: 'both',
+      spine_count: 3,
+      spine: [
+        { index: 0, id: 'p0', href: 'OEBPS/p0.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 2, id: 'p2', href: 'OEBPS/p2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [{ title: 'Cover', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p0.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+      spine_index: idx,
+      title: `Page ${idx + 1}`,
+      href: `OEBPS/p${idx}.xhtml`,
+      html: `<p data-ov-block="0">FXL Spread Page ${idx + 1}</p>`,
+      is_fixed_layout: true,
+      fixed_viewport: [800, 1000],
+      prev_index: idx > 0 ? idx - 1 : null,
+      next_index: idx < 2 ? idx + 1 : null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 43 }} />
+      </I18nextProvider>,
+    );
+
+    expect(await screen.findByText('FXL Spread Page 1')).toBeInTheDocument();
+    // Zoom in FXL page from Fit -> 125%
+    fireEvent.click(screen.getByTestId('epub-fxl-zoom-in'));
+    expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('125%');
+
+    // Step from standalone Cover (0) to paired spread (1 + 2)
+    await act(async () => {});
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(await screen.findByText('FXL Spread Page 2')).toBeInTheDocument();
+    expect(await screen.findByTestId('epub-fxl-spread')).toBeInTheDocument();
+    expect(screen.getByText('FXL Spread Page 3')).toBeInTheDocument();
+  });
 });

@@ -125,28 +125,72 @@ export function captureVisibleBlockIndex(
   isPaginated: boolean,
   fallbackBlockIndex: number,
 ): number {
-  const blocks = Array.from(article.querySelectorAll<HTMLElement>('[data-ov-block]'));
-  if (blocks.length === 0) return fallbackBlockIndex;
+  const blocks = article.querySelectorAll<HTMLElement>('[data-ov-block]');
+  const len = blocks.length;
+  if (len === 0) return fallbackBlockIndex;
   const stageRect = stage.getBoundingClientRect();
   if (stageRect.width <= 0 && stageRect.height <= 0) return fallbackBlockIndex;
 
-  for (const el of blocks) {
+  const isVisible = (rect: DOMRect): boolean => {
+    if (rect.width <= 0 && rect.height <= 0) return false;
+    if (writingMode === 'vertical') {
+      return rect.right >= stageRect.left + 2 && rect.left <= stageRect.right - 2;
+    }
+    if (isPaginated) {
+      return (
+        rect.right > stageRect.left + 2 &&
+        rect.left < stageRect.right - 2 &&
+        rect.bottom > stageRect.top + 2
+      );
+    }
+    return rect.bottom >= stageRect.top + 4;
+  };
+
+  let scanStart = 0;
+  if (len >= 64) {
+    // Binary search for the first block that has NOT completely scrolled past the leading edge,
+    // reducing 7,000+ block chapters from O(N) layout queries to O(log N).
+    let lo = 0;
+    let hi = len - 1;
+    let candidate = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const rect = blocks[mid].getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) {
+        lo = mid + 1;
+        continue;
+      }
+      const pastOrInView =
+        writingMode === 'vertical'
+          ? rect.left <= stageRect.right - 2
+          : isPaginated
+            ? rect.right > stageRect.left + 2
+            : rect.bottom >= stageRect.top + 4;
+      if (pastOrInView) {
+        candidate = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    scanStart = Math.max(0, candidate - 8);
+  }
+
+  let fallbackSpanningBlock: number | null = null;
+  for (let i = scanStart; i < len; i += 1) {
+    const el = blocks[i];
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 && rect.height <= 0) continue;
-    const visibleInFlow =
-      writingMode === 'vertical'
-        ? rect.right >= stageRect.left + 2 && rect.left <= stageRect.right - 2
-        : isPaginated
-          ? rect.right > stageRect.left + 2 &&
-            rect.left < stageRect.right - 2 &&
-            rect.bottom > stageRect.top + 2
-          : rect.bottom >= stageRect.top + 4;
-    if (visibleInFlow) {
+    if (isVisible(rect)) {
       const parsed = Number(el.getAttribute('data-ov-block'));
-      return Number.isNaN(parsed) ? fallbackBlockIndex : parsed;
+      const blockNum = Number.isNaN(parsed) ? fallbackBlockIndex : parsed;
+      if (isPaginated && writingMode === 'horizontal' && rect.left < stageRect.left - 8) {
+        if (fallbackSpanningBlock === null) fallbackSpanningBlock = blockNum;
+        continue;
+      }
+      return blockNum;
     }
   }
-  return fallbackBlockIndex;
+  return fallbackSpanningBlock ?? fallbackBlockIndex;
 }
 
 /**
