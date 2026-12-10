@@ -1158,7 +1158,9 @@ describe('EpubViewer component', () => {
     const article = screen.getByTestId('epub-chapter-article');
     expect(article.style.transform).toContain('scale(');
 
-    // Space flips to next FXL page
+    // Space flips to next FXL page. The key handler is re-registered in an effect once the page
+    // is rendered; let effects run first, as they would before a real key press.
+    await act(async () => {});
     fireEvent.keyDown(window, { key: ' ' });
     expect(await screen.findByText('FXL Page 2')).toBeInTheDocument();
   });

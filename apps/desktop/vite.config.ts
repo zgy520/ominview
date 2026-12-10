@@ -54,6 +54,10 @@ export default defineConfig({
     // A single async wait may take up to 5 s (`asyncUtilTimeout` in testSetup.ts), so the
     // per-test limit has to sit well above Vitest's 5 s default.
     testTimeout: 20_000,
+    // Every test ends with the global layout audit (testSetup.ts); on documents with thousands
+    // of elements it takes about a second, several on a busy machine. The budget only bounds a
+    // hang, it never changes what is asserted.
+    hookTimeout: 30_000,
     env: {
       // testSetup.ts runs the layout guard before cleaning up the rendered DOM itself.
       RTL_SKIP_AUTO_CLEANUP: 'true',

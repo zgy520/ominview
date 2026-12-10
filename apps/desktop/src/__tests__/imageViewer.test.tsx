@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageViewer } from '../components/ImageViewer';
@@ -1028,6 +1028,9 @@ describe('ImageViewer component', () => {
       );
       expect(await screen.findByText(/400 × 300 · GIF/)).toBeInTheDocument();
       const fetchSpy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+      // The key handler learns about the animation in an effect after this render; let it run
+      // first, as it would before a real key press.
+      await act(async () => {});
       fireEvent.keyDown(window, { key: '.' });
       fireEvent.keyDown(window, { key: '.' });
       await waitFor(() => {

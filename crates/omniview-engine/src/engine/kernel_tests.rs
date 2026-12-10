@@ -244,7 +244,9 @@ fn pure_microkernel_runs_with_mock_provider_and_auto_cleans_tasks() {
     assert_eq!(engine.active_cancellable_task_count(), 0);
 
     let mut saw_cancel = false;
-    for _ in 0..40 {
+    // Bounded by a deadline: the background thread is slower on a busy machine.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         if sink.events.lock().unwrap().iter().any(|e| {
             matches!(
                 e,

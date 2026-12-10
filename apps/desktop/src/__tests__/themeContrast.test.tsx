@@ -1,11 +1,12 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
+import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 function readIndexCssSource(): string {
   const proc = (
@@ -110,6 +111,9 @@ const tabTwo: DocOpenResponse = {
 };
 
 describe('Theme contrast, surface separation, and dropdown menu adaptation', () => {
+  // The app loads viewers lazily; see preloadViewers.
+  beforeAll(() => preloadViewers('text'), PRELOAD_TIMEOUT_MS);
+
   beforeEach(() => {
     vi.restoreAllMocks();
     document.documentElement.removeAttribute('data-theme');

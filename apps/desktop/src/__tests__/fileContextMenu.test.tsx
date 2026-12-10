@@ -1,11 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
+import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 const tabReport: DocOpenResponse = {
   doc_id: 1,
@@ -57,6 +58,9 @@ const recentEpub: RecentFileSummary = {
 };
 
 describe('File tab and recent card right-click context menu', () => {
+  // The app loads viewers lazily; see preloadViewers.
+  beforeAll(() => preloadViewers('text', 'pdf'), PRELOAD_TIMEOUT_MS);
+
   beforeEach(() => {
     vi.restoreAllMocks();
     useAppStore.setState({

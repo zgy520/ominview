@@ -1,12 +1,13 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
+import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 import {
   grantRemoteImageConsent,
   hasRemoteImageConsent,
@@ -90,6 +91,9 @@ describe('formatResourceUriLocation', () => {
 });
 
 describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bottom Status Bar)', () => {
+  // The app loads viewers lazily; see preloadViewers.
+  beforeAll(() => preloadViewers('text', 'image'), PRELOAD_TIMEOUT_MS);
+
   beforeEach(() => {
     vi.restoreAllMocks();
     resetRemoteImageConsent();

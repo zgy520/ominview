@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TextViewer } from '../components/TextViewer';
@@ -637,6 +637,8 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     fireEvent.click(screen.getByTestId('level-facet-error'));
     await screen.findByTestId('log-line-7');
+    // The F2 handler picks up the filtered lines in an effect after they render; let it run first.
+    await act(async () => {});
     fireEvent.keyDown(window, { key: 'F2' });
     expect(within(bmPanel).getByTestId('bookmark-jump-7')).toBeInTheDocument();
 

@@ -10,6 +10,7 @@ import { MarkdownViewerPane, MD_READER_MAX_HITS } from '../components/text/Markd
 import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from '../components/text/utils/markdownAnchors';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
+import { HEAVY_TEST_TIMEOUT_MS } from './support/budgets';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -718,5 +719,6 @@ describe('Markdown reader defect fixes', () => {
       'title',
       'Highlighting the first 2,000 matches — refine the search',
     );
-  });
+    // 2,000 highlights (~4 s normally): give a busy machine room.
+  }, HEAVY_TEST_TIMEOUT_MS);
 });

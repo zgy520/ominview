@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { TextViewer } from '../components/TextViewer';
 import { initI18nWithManifest } from '../i18n';
@@ -8,8 +8,12 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { flushViewerState } from '../utils/viewerFlush';
+import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 describe('Full workspace session & per-file view state restoration', () => {
+  // The app loads viewers lazily; see preloadViewers.
+  beforeAll(() => preloadViewers('text', 'image'), PRELOAD_TIMEOUT_MS);
+
   beforeEach(() => {
     vi.restoreAllMocks();
     useAppStore.setState({

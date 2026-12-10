@@ -13,6 +13,7 @@ import {
   loadFullDocumentText,
 } from '../components/text/utils/fullTextLoader';
 import { MAX_OUTLINE_ITEMS } from '../components/text/utils/codeOutline';
+import { HEAVY_TEST_TIMEOUT_MS } from './support/budgets';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -233,7 +234,8 @@ describe('Full-text views past the 500-line viewport cap (no silent truncation)'
     expect(errBox).toHaveTextContent('XML 格式解析失败');
     expect(detail).not.toMatch(/Unexpected end of stream|error on line|parsererror/i);
     expect(detail).toMatch(/源码视图/);
-  });
+    // Two full XML tree renders (~3 s normally): give a busy machine room.
+  }, HEAVY_TEST_TIMEOUT_MS);
 
   it('pages a 2,809-line Rust file for Code Outline, reaches past line 500, and flags symbol cap honestly', async () => {
     // 700 functions across 2,809 lines (1 function every 4 lines, plus tail lines)
