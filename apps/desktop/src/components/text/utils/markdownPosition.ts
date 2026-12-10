@@ -14,6 +14,30 @@ export interface SourceBlock {
 }
 
 /**
+ * Blocks in document order, read through accessors so a list can measure each block only when
+ * a search actually looks at it (see `measureSourceBlocks`).
+ */
+export interface SourceBlockList {
+  readonly length: number;
+  line(index: number): number;
+  top(index: number): number;
+  height(index: number): number;
+}
+
+type Blocks = readonly SourceBlock[] | SourceBlockList;
+
+function listOf(blocks: Blocks): SourceBlockList {
+  if (!Array.isArray(blocks)) return blocks as SourceBlockList;
+  const array = blocks as readonly SourceBlock[];
+  return {
+    length: array.length,
+    line: (i) => array[i].line,
+    top: (i) => array[i].top,
+    height: (i) => array[i].height,
+  };
+}
+
+/**
  * Reader position: the `nth` block (among blocks starting on the same `line`) that holds the top
  * of the viewport, `ratio` of the way down that block. `topLine` is the source line at the top of
  * the viewport, interpolated inside the block; it is the document position shared with the
@@ -41,20 +65,18 @@ function clamp01(value: number): number {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 }
 
-/** Measures every `[data-source-line]` element of `article` relative to `scroller`'s content. */
-export function readSourceBlocks(article: HTMLElement, scroller: HTMLElement): SourceBlock[] {
-  const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
-  const blocks: SourceBlock[] = [];
-  let lastTop = Number.NEGATIVE_INFINITY;
-  for (const el of Array.from(article.querySelectorAll<HTMLElement>('[data-source-line]'))) {
-    const line = Number(el.dataset.sourceLine);
-    if (!Number.isInteger(line) || line < 0) continue;
-    const rect = el.getBoundingClientRect();
-    // Sub-pixel rounding (e.g. collapsed margins) must not break the ordering searches rely on.
-    lastTop = Math.max(lastTop, rect.top - origin);
-    blocks.push({ line, top: lastTop, height: rect.height });
-  }
-  return blocks;
+/** Whether two anchors describe the same position (scrolling did not move it). */
+export function sameReaderAnchor(
+  a: MarkdownReaderAnchor | null,
+  b: MarkdownReaderAnchor | null,
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.line === b.line &&
+    a.nth === b.nth &&
+    a.topLine === b.topLine &&
+    Math.abs(a.ratio - b.ratio) < 1e-4
+  );
 }
 
 /** Scroll offset that brings `el` to the top of `scroller`. */
@@ -62,23 +84,23 @@ export function scrollTopOfElement(el: Element, scroller: HTMLElement): number {
   return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
 }
 
-/** First line after `blocks[index]` that is greater than its own, if any. */
-function nextGreaterLine(blocks: SourceBlock[], index: number): number | undefined {
-  const line = blocks[index].line;
+/** First line after block `index` that is greater than its own, if any. */
+function nextGreaterLine(blocks: SourceBlockList, index: number): number | undefined {
+  const line = blocks.line(index);
   for (let i = index + 1; i < blocks.length; i++) {
-    if (blocks[i].line > line) return blocks[i].line;
+    if (blocks.line(i) > line) return blocks.line(i);
   }
   return undefined;
 }
 
 /** Index of the last block for which `pred` holds, assuming `pred` is true for a prefix. */
-function lastIndexWhere(blocks: SourceBlock[], pred: (b: SourceBlock) => boolean): number {
+function lastIndexWhere(blocks: SourceBlockList, pred: (index: number) => boolean): number {
   let lo = 0;
   let hi = blocks.length - 1;
   let found = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (pred(blocks[mid])) {
+    if (pred(mid)) {
       found = mid;
       lo = mid + 1;
     } else {
@@ -89,47 +111,47 @@ function lastIndexWhere(blocks: SourceBlock[], pred: (b: SourceBlock) => boolean
 }
 
 /** Reader anchor for a viewport whose top edge sits at `viewTop` (scroll-content coordinates). */
-export function captureReaderAnchor(
-  blocks: SourceBlock[],
-  viewTop: number,
-): MarkdownReaderAnchor | null {
-  if (blocks.length === 0) return null;
-  const found = lastIndexWhere(blocks, (b) => b.top <= viewTop + TOP_TOLERANCE_PX);
+export function captureReaderAnchor(blocks: Blocks, viewTop: number): MarkdownReaderAnchor | null {
+  const list = listOf(blocks);
+  if (list.length === 0) return null;
+  const found = lastIndexWhere(list, (i) => list.top(i) <= viewTop + TOP_TOLERANCE_PX);
   const index = Math.max(0, found);
-  const block = blocks[index];
-  const ratio = found < 0 ? 0 : clamp01((viewTop - block.top) / Math.max(1, block.height));
+  const line = list.line(index);
+  const ratio =
+    found < 0 ? 0 : clamp01((viewTop - list.top(index)) / Math.max(1, list.height(index)));
   let nth = 0;
-  for (let i = index - 1; i >= 0 && blocks[i].line === block.line; i--) nth++;
-  const next = nextGreaterLine(blocks, index);
-  const topLine =
-    next === undefined ? block.line : block.line + Math.floor(ratio * (next - block.line));
-  return { line: block.line, nth, ratio, topLine };
+  for (let i = index - 1; i >= 0 && list.line(i) === line; i--) nth++;
+  const next = nextGreaterLine(list, index);
+  const topLine = next === undefined ? line : line + Math.floor(ratio * (next - line));
+  return { line, nth, ratio, topLine };
 }
 
 /** Scroll offset showing source line `line` at the top, interpolated inside its block. */
-function scrollTopForLine(blocks: SourceBlock[], line: number): number {
-  const index = lastIndexWhere(blocks, (b) => b.line <= line);
+function scrollTopForLine(blocks: SourceBlockList, line: number): number {
+  const index = lastIndexWhere(blocks, (i) => blocks.line(i) <= line);
   if (index < 0) return 0;
-  const block = blocks[index];
+  const blockLine = blocks.line(index);
   const next = nextGreaterLine(blocks, index);
   // Past the last tagged block (e.g. beyond a large document's preview): stay on that block.
-  if (next === undefined) return block.top;
-  return block.top + clamp01((line - block.line) / (next - block.line)) * block.height;
+  if (next === undefined) return blocks.top(index);
+  return blocks.top(index) + clamp01((line - blockLine) / (next - blockLine)) * blocks.height(index);
 }
 
 /** Scroll offset for `target`, or `null` when nothing is tagged yet (or it is a fragment). */
 export function resolveTargetScrollTop(
-  blocks: SourceBlock[],
+  blocks: Blocks,
   target: MarkdownReaderTarget,
 ): number | null {
-  if (blocks.length === 0 || target.kind === 'fragment') return null;
-  if (target.kind === 'line') return scrollTopForLine(blocks, target.line);
+  const list = listOf(blocks);
+  if (list.length === 0 || target.kind === 'fragment') return null;
+  if (target.kind === 'line') return scrollTopForLine(list, target.line);
   const { line, nth, ratio, topLine } = target.anchor;
-  const first = lastIndexWhere(blocks, (b) => b.line < line) + 1;
-  const block = blocks[first + nth];
-  if (block && block.line === line) return block.top + clamp01(ratio) * block.height;
+  const index = lastIndexWhere(list, (i) => list.line(i) < line) + 1 + nth;
+  if (index < list.length && list.line(index) === line) {
+    return list.top(index) + clamp01(ratio) * list.height(index);
+  }
   // The content changed since the anchor was taken: fall back to its source line.
-  return scrollTopForLine(blocks, topLine);
+  return scrollTopForLine(list, topLine);
 }
 
 /**

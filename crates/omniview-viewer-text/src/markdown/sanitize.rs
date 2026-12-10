@@ -246,6 +246,150 @@ pub(super) fn sanitize_fragment(html: &str) -> String {
     builder().clean(html).to_string()
 }
 
+/// Delimiters of raw-HTML regions in the rendered output. Private-use characters only reach the
+/// output when the document itself contains them; any extra or missing marker is detected and
+/// the whole document is sanitized instead.
+const MARKER_OPEN: char = '\u{E000}';
+const MARKER_CLOSE: char = '\u{E001}';
+
+/// Marker written before (`start`) or after a raw-HTML region with index `index`. It ends with a
+/// newline, as block output does, so the HTML writer adds no extra one after it.
+pub(super) fn region_marker(start: bool, index: usize) -> String {
+    let kind = if start { 'S' } else { 'E' };
+    format!("{MARKER_OPEN}{kind}{index}{MARKER_CLOSE}\n")
+}
+
+/// Sanitizes only the `count` marked raw-HTML regions of `html` (each a run of complete
+/// top-level blocks); everything outside them is renderer output, safe by construction. Falls
+/// back to sanitizing the whole document when the markers are not exactly the expected ones.
+pub(super) fn sanitize_regions(html: &str, count: usize) -> String {
+    match split_regions(html, count) {
+        Some(parts) => {
+            let mut out = String::with_capacity(html.len());
+            for (index, part) in parts.into_iter().enumerate() {
+                if index % 2 == 0 {
+                    out.push_str(part);
+                } else {
+                    out.push_str(&sanitize_document(part));
+                }
+            }
+            out
+        }
+        None => sanitize_document(&strip_markers(html)),
+    }
+}
+
+/// `html` cut at the markers: outside, region 0, outside, region 1, …, outside. `None` unless
+/// the markers are exactly `S0 E0 S1 E1 …` for `count` regions.
+fn split_regions(html: &str, count: usize) -> Option<Vec<&str>> {
+    let mut parts = Vec::with_capacity(count * 2 + 1);
+    let mut cursor = 0usize;
+    let mut expected = 0usize;
+    for (pos, _) in html.match_indices(MARKER_OPEN) {
+        let (start, index) = (expected.is_multiple_of(2), expected / 2);
+        let marker = region_marker(start, index);
+        if index >= count || pos < cursor || !html[pos..].starts_with(&marker) {
+            return None;
+        }
+        parts.push(&html[cursor..pos]);
+        cursor = pos + marker.len();
+        expected += 1;
+    }
+    if expected != count * 2 {
+        return None;
+    }
+    parts.push(&html[cursor..]);
+    Some(parts)
+}
+
+/// Removes every well-formed region marker.
+fn strip_markers(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(pos) = rest.find(MARKER_OPEN) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + MARKER_OPEN.len_utf8()..];
+        let body_len = after.find(MARKER_CLOSE).filter(|&end| {
+            let body = &after[..end];
+            body.len() >= 2
+                && matches!(body.as_bytes()[0], b'S' | b'E')
+                && body[1..].bytes().all(|b| b.is_ascii_digit())
+        });
+        match body_len {
+            Some(end) => {
+                let after_marker = &after[end + MARKER_CLOSE.len_utf8()..];
+                rest = after_marker.strip_prefix('\n').unwrap_or(after_marker);
+            }
+            None => {
+                out.push(MARKER_OPEN);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Net number of raw HTML elements `raw` leaves open (void and self-closed tags, comments and
+/// declarations count as nothing), added to `depth`. Errs on the open side, which only makes a
+/// region larger.
+pub(super) fn track_raw_depth(raw: &str, mut depth: usize) -> usize {
+    const VOID: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+        "track", "wbr",
+    ];
+    let mut rest = raw;
+    while let Some(pos) = rest.find('<') {
+        rest = &rest[pos + 1..];
+        if let Some(after) = rest.strip_prefix("!--") {
+            rest = after.find("-->").map_or("", |end| &after[end + 3..]);
+            continue;
+        }
+        if rest.starts_with('!') || rest.starts_with('?') {
+            rest = rest.find('>').map_or("", |end| &rest[end + 1..]);
+            continue;
+        }
+        let (closing, tag) = match rest.strip_prefix('/') {
+            Some(tag) => (true, tag),
+            None => (false, rest),
+        };
+        let name_len = tag
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            .count();
+        if name_len == 0 || !tag.as_bytes()[0].is_ascii_alphabetic() {
+            continue;
+        }
+        let name = tag[..name_len].to_ascii_lowercase();
+        let end = tag_end(tag);
+        let self_closed = end.is_some_and(|end| tag[..end].ends_with('/'));
+        if VOID.contains(&name.as_str()) || self_closed {
+            // No change.
+        } else if closing {
+            depth = depth.saturating_sub(1);
+        } else {
+            depth += 1;
+        }
+        rest = end.map_or("", |end| &tag[end + 1..]);
+    }
+    depth
+}
+
+/// Offset of the `>` closing a tag, skipping quoted attribute values.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (i, b) in tag.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'>') => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn builder() -> &'static Builder<'static> {
     static BUILDER: OnceLock<Builder<'static>> = OnceLock::new();
     BUILDER.get_or_init(|| {
@@ -508,5 +652,56 @@ mod tests {
         }
         assert!(is_text_align("text-align: center"));
         assert!(!is_text_align("text-align: center; position: fixed"));
+    }
+
+    #[test]
+    fn counts_raw_elements_left_open() {
+        assert_eq!(track_raw_depth("<details open>", 0), 1);
+        assert_eq!(
+            track_raw_depth("<summary>More <kbd>K</kbd></summary>", 1),
+            1
+        );
+        assert_eq!(track_raw_depth("</details>", 1), 0);
+        assert_eq!(track_raw_depth("</p></div>", 0), 0);
+        for balanced in [
+            "<br>",
+            "<br/>",
+            "<img src=\"a>b\" alt='x>y'>",
+            "<!-- <div> -->",
+            "<!DOCTYPE html>",
+            "<a href=\"x\">t</a>",
+            "<x-tag/>",
+            "a < b and 3<4",
+        ] {
+            assert_eq!(track_raw_depth(balanced, 0), 0, "{balanced}");
+        }
+        assert_eq!(track_raw_depth("<x-tag data-a=\"1\">", 0), 1);
+        assert_eq!(track_raw_depth("<!-- unterminated <div>", 0), 0);
+    }
+
+    #[test]
+    fn splits_exactly_the_expected_region_markers() {
+        let html = format!(
+            "a{}b{}c{}d{}e",
+            region_marker(true, 0),
+            region_marker(false, 0),
+            region_marker(true, 1),
+            region_marker(false, 1)
+        );
+        assert_eq!(split_regions(&html, 2), Some(vec!["a", "b", "c", "d", "e"]));
+        assert_eq!(split_regions(&html, 1), None);
+        assert_eq!(split_regions(&html, 3), None);
+        let forged = format!(
+            "a{}b{}x{}c",
+            region_marker(true, 0),
+            region_marker(false, 0),
+            region_marker(false, 0)
+        );
+        assert_eq!(split_regions(&forged, 1), None);
+        assert_eq!(strip_markers(&forged), "abxc");
+        assert_eq!(
+            strip_markers("keep \u{E000} lone and \u{E000}Sx\u{E001}"),
+            "keep \u{E000} lone and \u{E000}Sx\u{E001}"
+        );
     }
 }

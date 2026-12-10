@@ -642,6 +642,25 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
         }
       }
 
+      const isIgnoreTab = detectIgnoreFile(tab.metadata.mime_or_ext ?? '', tab.metadata.title);
+      const baseMode: TextViewMode = !hasExplicitSavedViewMode
+        ? docInfo.is_markdown
+          ? 'markdown'
+          : isIgnoreTab
+            ? 'ignore_rules'
+            : restoredMode
+        : restoredMode;
+      // A link to a heading of this file shows it in the rendered view.
+      const effectiveMode: TextViewMode =
+        pendingFragment && docInfo.is_markdown ? 'markdown' : baseMode;
+      const opensReader = effectiveMode === 'markdown' && docInfo.is_markdown;
+      // The rendered page is requested now, alongside the first source page.
+      const markdownHtml = opensReader ? richViews.prefetchMarkdownHtml(tab.doc_id) : undefined;
+      if (!opensReader) {
+        // The open time is only measured up to the first rendered Markdown page.
+        useAppStore.getState().consumeDocStartPerf(tab.doc_id);
+      }
+
       const initMetrics = computeVirtualScrollMetrics({
         activeRowCount: docInfo.total_lines,
         viewportHeight,
@@ -661,17 +680,6 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
         MAX_COLS,
       );
       if (cancelled || seq !== viewportSeqRef.current) return;
-      const isIgnoreTab = detectIgnoreFile(tab.metadata.mime_or_ext ?? '', tab.metadata.title);
-      const baseMode: TextViewMode = !hasExplicitSavedViewMode
-        ? docInfo.is_markdown
-          ? 'markdown'
-          : isIgnoreTab
-            ? 'ignore_rules'
-            : restoredMode
-        : restoredMode;
-      // A link to a heading of this file shows it in the rendered view.
-      const effectiveMode: TextViewMode =
-        pendingFragment && docInfo.is_markdown ? 'markdown' : baseMode;
 
       await richViews.hydrateRichViewsOnInit({
         docId: tab.doc_id,
@@ -685,6 +693,7 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
         respLines: resp.lines,
         respTotalLines: resp.total_lines,
         respIndexingComplete: resp.indexing_complete,
+        markdownHtml,
         isCancelled: () => cancelled,
       });
       if (cancelled) return;

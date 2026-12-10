@@ -371,6 +371,23 @@ describe('Markdown reader opened from a link, and refreshed after edits on disk'
     await waitFor(() => expect(poll).toHaveBeenCalledTimes(1));
     expect(renderMd).toHaveBeenCalledTimes(1);
 
+    // Saved again with the same content: the HTML is identical, so the page is left alone and
+    // no restore re-applies the old position over where the view is now.
+    poll.mockResolvedValueOnce({
+      kind: 'rotated',
+      total_lines: 100,
+      added_lines: 100,
+      file_size: 2048,
+      filtered_total_lines: null,
+    });
+    scroller().scrollTop = 1300;
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(renderMd).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(scroller().scrollTop).toBe(1300);
+
     // Saved by an editor: the new HTML comes in and the reader stays at the same spot.
     poll.mockResolvedValueOnce({
       kind: 'rotated',

@@ -338,6 +338,30 @@ describe('Markdown reading position', () => {
     );
   });
 
+  it('reports the time from opening to the first rendered Markdown page as the open time', async () => {
+    const { renderMd, viewport } = mockMarkdownDocument();
+    presetView(909, { viewMode: 'markdown' });
+    useAppStore.setState({ tabs: [makeTab(909)], docStartPerf: { 909: performance.now() - 250 } });
+    await renderViewer(909);
+    await findReader();
+    await waitFor(() =>
+      expect(useAppStore.getState().tabs[0].open_ms).toBeGreaterThanOrEqual(250),
+    );
+    expect(useAppStore.getState().docStartPerf[909]).toBeUndefined();
+    // The page was requested together with the first source page, not after it.
+    expect(renderMd.mock.invocationCallOrder[0]).toBeLessThan(viewport.mock.invocationCallOrder[0]);
+  });
+
+  it('does not keep an open time for documents opened in the source view', async () => {
+    const { viewport } = mockMarkdownDocument();
+    presetView(910, { viewMode: 'source' });
+    useAppStore.setState({ tabs: [makeTab(910)], docStartPerf: { 910: performance.now() - 250 } });
+    await renderViewer(910);
+    await waitFor(() => expect(viewport).toHaveBeenCalled());
+    await waitFor(() => expect(useAppStore.getState().docStartPerf[910]).toBeUndefined());
+    expect(useAppStore.getState().tabs[0].open_ms).toBe(1);
+  });
+
   it('aborts and cancels a superseded render request', async () => {
     const { renderMd, cancel } = mockMarkdownDocument();
     presetView(905, { viewMode: 'source' });

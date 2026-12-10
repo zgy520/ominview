@@ -710,3 +710,11 @@ export function syntaxTokenStyle(kind: SyntaxTokenKind): { color?: string; fontS
       return undefined;
   }
 }
+
+/**
+ * CSS class of a token kind (`index.css`), or `null` for plain text. Used where many tokens are
+ * created as DOM nodes: a shared class is cheaper than an inline style per token.
+ */
+export function syntaxTokenClass(kind: SyntaxTokenKind): string | null {
+  return kind === 'plain' ? null : `ov-syn-${kind}`;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
@@ -54,6 +54,8 @@ describe('Markdown reader formulas', () => {
 
     const article = screen.getByTestId('md-article');
     // Two prose hits ("Area x", "x again"); the source of the failed formula is plain text too.
+    // Highlighting waits for typing to pause.
+    await waitFor(() => expect(article.querySelectorAll('mark.ov-md-hit')).toHaveLength(3));
     const hits = Array.from(article.querySelectorAll('mark.ov-md-hit'));
     expect(hits.map((h) => h.closest('math'))).toEqual([null, null, null]);
     expect(onReaderSearchCountChange).toHaveBeenLastCalledWith(3);

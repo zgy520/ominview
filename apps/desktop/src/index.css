@@ -736,6 +736,13 @@ body,
   overflow: hidden;
   background: var(--ov-surface);
 }
+/* Syntax token colors (shared classes instead of an inline style per token). */
+.ov-syn-keyword { color: var(--ov-syn-keyword); }
+.ov-syn-string { color: var(--ov-syn-string); }
+.ov-syn-comment { color: var(--ov-syn-comment); font-style: italic; }
+.ov-syn-number { color: var(--ov-syn-number); }
+.ov-syn-type { color: var(--ov-syn-type); }
+.ov-syn-attr { color: var(--ov-syn-attr); }
 .ov-markdown .ov-md-code-header {
   display: flex;
   align-items: center;

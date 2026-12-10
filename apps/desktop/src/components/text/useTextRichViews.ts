@@ -22,6 +22,7 @@ import { FullTextStaleError, loadFullDocumentText } from './utils/fullTextLoader
 import { isIgnoreFile as detectIgnoreFile } from './utils/ignoreRules';
 import {
   readerTargetForLine,
+  sameReaderAnchor,
   type MarkdownReaderAnchor,
   type MarkdownReaderTarget,
 } from './utils/markdownPosition';
@@ -95,6 +96,8 @@ export function useTextRichViews({
   needsScrollSyncRef,
 }: UseTextRichViewsParams) {
   const [markdownHtml, setMarkdownHtml] = useState<string>('');
+  const markdownHtmlRef = useRef(markdownHtml);
+  markdownHtmlRef.current = markdownHtml;
   const [mdTocOpen, setMdTocOpen] = useState<boolean>(initialMdTocOpen ?? false);
   const [mdWidthMode, setMdWidthMode] = useState<MarkdownWidthMode>(() => {
     if (initialMdWidthMode) {
@@ -130,6 +133,8 @@ export function useTextRichViews({
   /** The reader's position is the document position: it also moves the shared start line. */
   const handleReaderAnchorChange = useCallback(
     (anchor: MarkdownReaderAnchor) => {
+      // Re-rendering the whole viewer for a position that did not move would be wasted work.
+      if (sameReaderAnchor(anchor, mdReaderAnchorRef.current)) return;
       const synced = clampSourceLineRef.current(anchor.topLine);
       mdReaderAnchorRef.current = anchor;
       anchorSyncedLineRef.current = synced;
@@ -392,6 +397,16 @@ export function useTextRichViews({
     [cancelMarkdownRequest],
   );
 
+  /**
+   * Requests the rendered HTML while the viewer is still reading its first source page, so
+   * both travel at the same time. A failed request resolves to an empty page.
+   */
+  const prefetchMarkdownHtml = useCallback(
+    (targetDocId: number): Promise<string | null> =>
+      fetchMarkdownHtml(targetDocId).catch(() => ''),
+    [fetchMarkdownHtml],
+  );
+
   const hydrateRichViewsOnInit = useCallback(
     async (opts: {
       docId: number;
@@ -407,6 +422,8 @@ export function useTextRichViews({
       respLines: TextLineSlice[];
       respTotalLines: number;
       respIndexingComplete: boolean;
+      /** Rendered HTML requested ahead of time (see `prefetchMarkdownHtml`). */
+      markdownHtml?: Promise<string | null>;
       isCancelled: () => boolean;
     }) => {
       const {
@@ -421,6 +438,7 @@ export function useTextRichViews({
         respLines,
         respTotalLines,
         respIndexingComplete,
+        markdownHtml: prefetchedHtml,
         isCancelled,
       } = opts;
       if (effectiveMode === 'markdown' && docInfo.is_markdown) {
@@ -429,7 +447,7 @@ export function useTextRichViews({
           : readerTargetForLine(restoredStartLine, mdReaderAnchorRef.current);
         // The source view starts at the clamped line; it mirrors the restored anchor.
         if (target.kind === 'anchor') anchorSyncedLineRef.current = targetStart;
-        const html = await fetchMarkdownHtml(initDocId).catch(() => '');
+        const html = await (prefetchedHtml ?? fetchMarkdownHtml(initDocId)).catch(() => '');
         if (html === null || isCancelled()) return;
         enterReaderAt(target);
         setMarkdownHtml(html);
@@ -588,6 +606,8 @@ export function useTextRichViews({
         const anchor = readerProbeRef.current?.() ?? mdReaderAnchorRef.current;
         const html = await fetchMarkdownHtml(docId);
         if (!active || html === null) return;
+        // Saved again without a visible change: keep the rendered page as it is.
+        if (html === markdownHtmlRef.current) return;
         // Edited content may shift blocks: an anchor that no longer matches falls back to its line.
         requestMdRestore(
           anchor ? { kind: 'anchor', anchor } : { kind: 'line', line: startLineRef.current },
@@ -685,6 +705,7 @@ export function useTextRichViews({
     configFormat,
     isXmlDoc,
     resetRichViewsForDocSwitch,
+    prefetchMarkdownHtml,
     hydrateRichViewsOnInit,
     reloadRichViewsOnEncodingChange,
     handleToggleMarkdown,

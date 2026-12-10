@@ -395,7 +395,11 @@ impl TextViewerSession {
 
         let html = match &*storage {
             TextStorage::Small(small) => {
-                render_markdown_cancellable(&small.full_decoded_text(), cancel)
+                // Render without the lock: tail polls and re-decodes must not wait for it. The
+                // revision check below keeps a render of replaced content out of the cache.
+                let text = small.full_decoded_text();
+                drop(storage);
+                render_markdown_cancellable(&text, cancel)
             }
             TextStorage::Large(_) => {
                 drop(storage);

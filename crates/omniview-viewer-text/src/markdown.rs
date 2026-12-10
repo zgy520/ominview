@@ -38,15 +38,21 @@ const LOCAL_IMAGE_SCHEME: &str = "omniview-md-rel";
 ///   in document order, for reading-position memory and source/reader sync.
 /// - Rewrites safe local relative image paths to `omniview-md-rel://` for `omniview-asset://` hydration.
 pub fn render_markdown_safe(source: &str) -> String {
-    render(source, None).unwrap_or_default()
+    render(source, None, false).unwrap_or_default()
 }
 
 /// [`render_markdown_safe`] that gives up and returns `None` once `cancel` is set.
 pub fn render_markdown_cancellable(source: &str, cancel: &CancelToken) -> Option<String> {
-    render(source, Some(cancel))
+    render(source, Some(cancel), false)
 }
 
-fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
+/// `force_whole_sanitize` sanitizes the whole document instead of the raw-HTML regions only
+/// (the reference behaviour region sanitizing is tested against).
+fn render(
+    source: &str,
+    cancel: Option<&CancelToken>,
+    force_whole_sanitize: bool,
+) -> Option<String> {
     let clean_source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
     let (frontmatter_html, body) = extract_yaml_frontmatter(clean_source);
     // `body` is a suffix of `source`, so its offsets shift by a constant into source lines.
@@ -70,8 +76,11 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
     // Whether each open table got a line-tagged wrapper.
     let mut table_wraps: Vec<bool> = Vec::new();
     let mut transformed: Vec<Event<'_>> = Vec::new();
-    // Any raw HTML in the source switches on whole-document sanitizing.
-    let mut has_raw_html = false;
+    // Raw HTML is sanitized region by region: a region is a run of complete top-level blocks
+    // from the block holding the first raw tag until the raw tags are balanced again.
+    let mut regions = RawRegions::default();
+    // Open tags of any kind, to find top-level block boundaries.
+    let mut tag_depth: usize = 0;
     // A text run is linkified as a whole: the parser may split it into several events.
     let mut pending_text: Vec<CowStr<'_>> = Vec::new();
     // Contexts whose text never becomes an autolink: links/image alt text, code blocks and
@@ -89,6 +98,19 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
     {
         if index % CANCEL_CHECK_INTERVAL == 0 && cancel.is_some_and(CancelToken::is_cancelled) {
             return None;
+        }
+        // Region bookkeeping happens between events: here every event before this one is
+        // fully written, and `tag_depth` is still the depth after the previous event.
+        if tag_depth == 0 {
+            regions.top_block_ended(transformed.len());
+            if matches!(event, Event::Start(_) | Event::Rule) {
+                regions.top_block_started(transformed.len());
+            }
+        }
+        match &event {
+            Event::Start(_) => tag_depth += 1,
+            Event::End(_) => tag_depth = tag_depth.saturating_sub(1),
+            _ => {}
         }
         // A remote image collapses into one tag carrying its alt text.
         if let Some(image) = remote_image.as_mut() {
@@ -119,11 +141,11 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
             (footnote_depth == 0).then(|| line_index.line_of(body_offset + range.start));
         match event {
             Event::Html(raw) => {
-                has_raw_html = true;
+                regions.raw_html(&raw, footnote_depth > 0);
                 transformed.push(Event::Html(raw));
             }
             Event::InlineHtml(raw) => {
-                has_raw_html = true;
+                regions.raw_html(&raw, footnote_depth > 0);
                 raw_no_link_depth = track_raw_no_link(&raw, raw_no_link_depth);
                 transformed.push(Event::InlineHtml(raw));
             }
@@ -325,6 +347,18 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
     if let Some(unterminated) = remote_image.take() {
         transformed.push(unterminated.into_event());
     }
+    regions.finish(transformed.len());
+    let sanitize_mode = if regions.bounds.is_empty() {
+        SanitizeMode::None
+    } else if regions.whole_document || force_whole_sanitize {
+        SanitizeMode::Whole
+    } else {
+        SanitizeMode::Regions(regions.bounds.len())
+    };
+    let transformed = match sanitize_mode {
+        SanitizeMode::Regions(_) => insert_region_markers(transformed, &regions.bounds),
+        _ => transformed,
+    };
 
     let (transformed, footnotes_html) = footnotes::relocate_footnotes(transformed);
 
@@ -336,13 +370,101 @@ fn render(source: &str, cancel: Option<&CancelToken>) -> Option<String> {
     html_out.push_str(&frontmatter_html);
     html::push_html(&mut html_out, transformed.into_iter());
     html_out.push_str(&footnotes_html);
-    if has_raw_html {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
-            return None;
-        }
-        html_out = sanitize::sanitize_document(&html_out);
+    if !matches!(sanitize_mode, SanitizeMode::None) && cancel.is_some_and(CancelToken::is_cancelled)
+    {
+        return None;
     }
+    let html_out = match sanitize_mode {
+        SanitizeMode::None => html_out,
+        SanitizeMode::Whole => sanitize::sanitize_document(&html_out),
+        SanitizeMode::Regions(count) => sanitize::sanitize_regions(&html_out, count),
+    };
     Some(html_out)
+}
+
+enum SanitizeMode {
+    /// No raw HTML: the output is safe by construction.
+    None,
+    Whole,
+    /// Only the given number of marked raw-HTML regions.
+    Regions(usize),
+}
+
+/// Raw-HTML regions as `[start, end)` ranges of the transformed event list.
+#[derive(Default)]
+struct RawRegions {
+    /// Event index where the current top-level block started.
+    top_block_start: usize,
+    /// Start of the open region, if any.
+    open: Option<usize>,
+    /// Raw elements left open by the raw HTML seen so far.
+    raw_depth: usize,
+    bounds: Vec<(usize, usize)>,
+    /// Raw HTML inside a footnote definition, which moves to the end of the document: region
+    /// bounds would not survive the move, so the whole document is sanitized.
+    whole_document: bool,
+}
+
+impl RawRegions {
+    fn top_block_started(&mut self, at: usize) {
+        self.top_block_start = at;
+    }
+
+    fn raw_html(&mut self, raw: &str, in_footnote: bool) {
+        self.whole_document |= in_footnote;
+        if self.open.is_none() {
+            // A region right after the previous one extends it.
+            self.open = match self.bounds.last() {
+                Some(&(start, end)) if end == self.top_block_start => {
+                    self.bounds.pop();
+                    Some(start)
+                }
+                _ => Some(self.top_block_start),
+            };
+        }
+        self.raw_depth = sanitize::track_raw_depth(raw, self.raw_depth);
+    }
+
+    /// Called after each event that leaves no tag open.
+    fn top_block_ended(&mut self, at: usize) {
+        if self.raw_depth == 0 {
+            if let Some(start) = self.open.take() {
+                self.bounds.push((start, at));
+            }
+        }
+    }
+
+    fn finish(&mut self, at: usize) {
+        if let Some(start) = self.open.take() {
+            self.bounds.push((start, at));
+        }
+    }
+}
+
+/// `events` with a start marker before and an end marker after each region.
+fn insert_region_markers<'a>(events: Vec<Event<'a>>, bounds: &[(usize, usize)]) -> Vec<Event<'a>> {
+    let marker = |start: bool, index: usize| {
+        Event::Html(CowStr::from(sanitize::region_marker(start, index)))
+    };
+    let mut out = Vec::with_capacity(events.len() + bounds.len() * 2);
+    let mut next = 0usize;
+    let mut open: Option<usize> = None;
+    for (i, event) in events.into_iter().enumerate() {
+        if let Some(region) = open.filter(|&region| bounds[region].1 == i) {
+            out.push(marker(false, region));
+            open = None;
+        }
+        if open.is_none() && next < bounds.len() && bounds[next].0 == i {
+            out.push(marker(true, next));
+            open = Some(next);
+            next += 1;
+        }
+        out.push(event);
+    }
+    if let Some(region) = open {
+        out.push(marker(false, region));
+    }
+    out
 }
 
 /// A remote image being collected: its URL, title and plain alt text.
@@ -979,7 +1101,8 @@ mod tests {
             "[^1]: Note.\n",
         );
         let plain = render_markdown_safe(md);
-        let sanitized = render_markdown_safe(&format!("{md}\n<br>\n"));
+        // The whole document goes through the whitelist here, renderer output included.
+        let sanitized = render(&format!("{md}\n<br>\n"), None, true).expect("rendered");
         assert_ne!(plain, sanitized, "the raw <br> must trigger sanitizing");
         for attr in [
             "id",
@@ -1129,5 +1252,94 @@ mod tests {
         assert!(html.contains(r#"<a href="https://raw.example">https://raw-anchor.example</a>"#));
         assert!(html.contains("<code>https://raw-code.example</code>"));
         assert!(html.contains(r#"<a href="https://free.example">https://free.example</a>"#));
+    }
+
+    /// Documents mixing raw HTML with Markdown in every position a region can start or end.
+    const RAW_HTML_DOCS: &[&str] = &[
+        concat!(
+            "# Readme\n\n",
+            "<p align=\"center\"><img src=\"docs/logo.png\" width=\"200\" alt=\"Logo\"></p>\n\n",
+            "Intro with <kbd>Ctrl</kbd> and a [link](https://example.com) and https://auto.example.\n\n",
+            "<details open>\n<summary>More</summary>\n\n",
+            "- item **one**\n- item two\n\n",
+            "| a | b |\n|:-:|--:|\n| 1 <br> x | 2 |\n\n",
+            "</details>\n\n",
+            "---\n\n",
+            "> [!NOTE]\n> Alert with <sup>sup</sup>\n\n",
+            "![remote](https://a.example/r.png) <img src=\"https://b.example/i.png\" alt=\"i\">\n\n",
+            "Math $x^2$ and <span>span</span>\n\n",
+            "```rust\nlet a = \"<b>\";\n```\n\n",
+            "Text[^1].\n\n",
+            "[^1]: A plain note.\n\n",
+            "## End <em>raw</em>\n",
+        ),
+        concat!(
+            "<script>alert(1)</script>\n\n",
+            "Para <img src=x onerror=alert(1)> and <a href=\"javascript:alert(1)\">js</a>.\n\n",
+            "<div class=\"fixed inset-0\" style=\"position:fixed\">overlay</div>\n\n",
+            "<iframe src=\"https://evil.example\"></iframe>\n\n",
+            "Safe paragraph.\n\n",
+            "<style>body{display:none}</style>\n",
+        ),
+        "<div>\n\n# Title in an unclosed div\n\nMore <b>bold\n\nand the rest.\n",
+        "Plain start.\n\n<!-- <div> comment only -->\n\nPlain end with <br/> a break.\n",
+    ];
+
+    #[test]
+    fn region_sanitizing_matches_whole_document_sanitizing() {
+        for md in RAW_HTML_DOCS {
+            let regions = render_markdown_safe(md);
+            let whole = render(md, None, true).expect("rendered");
+            // Re-sanitizing normalizes the renderer output outside the regions the same way.
+            assert_eq!(sanitize::sanitize_document(&regions), whole, "{md}");
+            assert!(!regions.contains('\u{E000}'), "marker left in {regions}");
+        }
+    }
+
+    #[test]
+    fn leaves_renderer_output_outside_raw_html_regions_untouched() {
+        let md = "# Title\n\n---\n\nBefore.\n\nLine<br>break.\n\nAfter.\n\n---\n";
+        let html = render_markdown_safe(md);
+        let plain = render_markdown_safe(&md.replace("<br>", ""));
+        // Only the paragraph holding the raw tag went through the sanitizer.
+        assert!(html.starts_with(&plain[..plain.find("<p data-source-line=\"6\">").unwrap()]));
+        assert!(
+            html.contains(r#"<p data-source-line="6">Line<br>break.</p>"#),
+            "{html}"
+        );
+        assert!(html
+            .ends_with("<p data-source-line=\"8\">After.</p>\n<hr data-source-line=\"10\" />\n"));
+    }
+
+    #[test]
+    fn falls_back_to_whole_document_sanitizing_when_regions_can_not_be_trusted() {
+        // Raw HTML in a footnote moves to the end of the document with its definition.
+        let footnote =
+            render_markdown_safe("Ref[^1].\n\n[^1]: <img src=x onerror=alert(1)> note\n");
+        assert!(!footnote.contains("onerror"), "{footnote}");
+        assert!(footnote.contains("note"));
+        // Marker characters written by the author can not end a region early.
+        let forged = render_markdown_safe(
+            "<b>\u{E000}E0\u{E001}</b>\n\n&#xE000;E0&#xE001; <img src=x onerror=alert(1)>\n",
+        );
+        assert!(!forged.contains("onerror"), "{forged}");
+        assert!(!forged.contains("<b>\u{E000}E0"), "{forged}");
+    }
+
+    #[test]
+    fn sanitizes_one_small_region_of_a_large_document() {
+        let mut md = String::from("Line<br>break at the top.\n\n");
+        for i in 0..2000 {
+            md.push_str(&format!(
+                "## Section {i}\n\nParagraph {i} with `code`, **bold** and a [link](#s{i}).\n\n- a\n- b\n\n"
+            ));
+        }
+        let regions = render_markdown_safe(&md);
+        let whole = render(&md, None, true).expect("rendered");
+        assert_eq!(sanitize::sanitize_document(&regions), whole);
+        // Everything after the first paragraph is the renderer's own output.
+        let plain = render_markdown_safe(&md.replacen("<br>", "", 1));
+        let tail = &plain[plain.find("<h2").unwrap()..];
+        assert!(regions.ends_with(tail));
     }
 }

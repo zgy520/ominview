@@ -286,9 +286,60 @@ Unbalanced braces are not a formula at all and stay as text: $$\frac{{a}}{{$$
 """
 
 
+def _reader_perf_markdown(target_bytes: int) -> str:
+    """A large README-like document just below the 4 MiB full-render threshold (slice F).
+
+    One raw `<br>` near the top makes the renderer sanitize a raw-HTML region; the rest is plain
+    Markdown with headings, lists, tables, math and highlighted code blocks (`rs` / `ts`), so
+    scrolling, the outline, search and lazy highlighting all work on a realistic page.
+    """
+    parts = [
+        "# Reader performance QA\n\n",
+        "Open this file, note the open time in the status bar, then hold the arrow keys or drag "
+        "the scroll bar: scrolling must stay smooth and the outline must follow.<br>Search for "
+        "`Section 0999` and step through hits.\n\n",
+    ]
+    size = sum(len(p.encode("utf-8")) for p in parts)
+    i = 0
+    while size < target_bytes:
+        section = (
+            f"## Section {i:04d}\n\n"
+            f"Paragraph {i} explains the topic with **bold**, `inline code`, a "
+            f"[link](#section-{i:04d}) and the formula $a_{{{i}}} + b^2$. "
+            + "Lorem ipsum dolor sit amet, consectetur adipiscing elit. " * 3
+            + "\n\n"
+            f"- first item of section {i}\n- second item\n  - nested item\n\n"
+            f"| key | value |\n|---|---:|\n| section | {i} |\n| square | {i * i} |\n\n"
+        )
+        if i % 3 == 0:
+            section += (
+                "```rs\n"
+                f"fn section_{i}(input: &str) -> Result<u32, String> {{\n"
+                f"    // comment for section {i}\n"
+                f'    let value = input.parse::<u32>().map_err(|e| format!("{{e}}"))?;\n'
+                f"    Ok(value + {i})\n"
+                "}\n```\n\n"
+            )
+        elif i % 3 == 1:
+            section += (
+                "```ts\n"
+                f"export function section{i}(items: string[]): number {{\n"
+                f"  const total = items.filter((x) => x.length > {i % 7}).length;\n"
+                "  return total * 2;\n"
+                "}\n```\n\n"
+            )
+        parts.append(section)
+        size += len(section.encode("utf-8"))
+        i += 1
+    return "".join(parts)
+
+
 def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
-    """Writes the reader QA documents, their images, and an image just outside the document folder."""
-    del profile, seed  # Fixed content: nothing scales or randomizes.
+    """Writes the reader QA documents, their images, and an image just outside the document folder.
+
+    The `bench` profile adds a large reader performance document; everything else is fixed.
+    """
+    del seed  # Fixed content: nothing randomizes.
     root = out_dir / "markdown" / "reader_qa"
     docs = root / "docs"
     img = docs / "img"
@@ -326,4 +377,11 @@ def generate_markdown_suite(out_dir: Path, profile: str, seed: int) -> list[dict
     )
     record(docs / "raw_html_remote.md", _raw_html_markdown().encode("utf-8"), "markdown")
     record(docs / "math.md", _math_markdown().encode("utf-8"), "markdown")
+    if profile == "bench":
+        # Just below the 4 MiB threshold above which the reader shows a 2,000-line preview.
+        record(
+            docs / "reader_perf_3_8mb.md",
+            _reader_perf_markdown(3_800_000).encode("utf-8"),
+            "markdown",
+        )
     return records
