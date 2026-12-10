@@ -11,6 +11,7 @@ import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from '../components/text
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
 import { HEAVY_TEST_TIMEOUT_MS } from './support/budgets';
+import { activeReaderHitIndex, readerHitTexts } from './support/highlightApi';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -378,7 +379,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
-    vi.spyOn(engineClient, 'textSearch').mockResolvedValue();
+    const searchSpy = vi.spyOn(engineClient, 'textSearch').mockResolvedValue();
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'UTF-8',
       detected_encoding: 'UTF-8',
@@ -493,21 +494,34 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     const searchInput = await screen.findByPlaceholderText('Find in document...');
     fireEvent.change(searchInput, { target: { value: 'OmniView' } });
     await waitFor(() => {
-      const marks = screen.getAllByTestId('md-search-hit');
-      expect(marks.length).toBe(2);
-      expect(marks[0].className).toContain('ov-md-hit-active');
+      expect(readerHitTexts()).toEqual(['OmniView', 'OmniView']);
+      expect(activeReaderHitIndex()).toBe(0);
     });
     fireEvent.keyDown(searchInput, { key: 'Enter' });
-    await waitFor(() => {
-      const marks = screen.getAllByTestId('md-search-hit');
-      expect(marks[1].className).toContain('ov-md-hit-active');
-    });
+    await waitFor(() => expect(activeReaderHitIndex()).toBe(1));
     // Still in Reader View!
     expect(screen.getByTestId('md-article')).toBeInTheDocument();
+
+    // The engine's line hits are only fetched for what shows them: the results drawer and the
+    // source view; typing in the reader never starts a full-file search.
+    const pause = () => act(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    await pause();
+    expect(searchSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('search-results-drawer-toggle'));
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledTimes(1));
+    expect(searchSpy.mock.calls[0][1]).toBe('OmniView');
+    fireEvent.click(screen.getByTestId('search-results-drawer-toggle'));
+    fireEvent.change(searchInput, { target: { value: 'reader' } });
+    await waitFor(() => expect(readerHitTexts()).toEqual(['reader', 'reader']));
+    await pause();
+    expect(searchSpy).toHaveBeenCalledTimes(1);
 
     // Clicking "Source" inside the large-file truncation banner switches cleanly to Source view
     fireEvent.click(screen.getByTestId('md-truncated-switch-source-btn'));
     expect(await screen.findByText('---')).toBeInTheDocument();
+    // …where the deferred search runs for the current query.
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledTimes(2));
+    expect(searchSpy.mock.calls[1][1]).toBe('reader');
   });
 });
 
@@ -711,7 +725,7 @@ describe('Markdown reader defect fixes', () => {
       target: { value: 'hit' },
     });
     await waitFor(() => {
-      expect(screen.getAllByTestId('md-search-hit')).toHaveLength(MD_READER_MAX_HITS);
+      expect(readerHitTexts()).toHaveLength(MD_READER_MAX_HITS);
     });
     const counter = screen.getByTestId('search-results-count-trigger');
     expect(counter).toHaveTextContent('1 / 2,000 matches+');
@@ -719,6 +733,6 @@ describe('Markdown reader defect fixes', () => {
       'title',
       'Highlighting the first 2,000 matches — refine the search',
     );
-    // 2,000 highlights (~4 s normally): give a busy machine room.
+    // A heavy page for jsdom: give a busy machine room.
   }, HEAVY_TEST_TIMEOUT_MS);
 });

@@ -26,7 +26,7 @@ export interface PendingCodeBlock {
 export interface CodeHighlighter {
   /** Highlights every pending block now (before printing). */
   highlightAll(): void;
-  /** Search highlights changed: blocks skipped because of them are tried again. */
+  /** Search hits changed: blocks skipped because of them are tried again. */
   retryAfterSearch(): void;
   dispose(): void;
 }
@@ -56,23 +56,24 @@ export function highlightCode(code: HTMLElement, language: SyntaxLanguage): void
 
 /**
  * Highlights `blocks` as they come within reach of `scroller`'s viewport. A block holding search
- * highlights is left alone until they are gone (re-tokenizing would drop them). Without
- * `IntersectionObserver` every block is highlighted right away.
+ * hits (`hasSearchHits`) is left alone until they are gone: re-tokenizing replaces its text, which
+ * would drop them. Without `IntersectionObserver` every block is highlighted right away.
  */
 export function createCodeHighlighter(
   blocks: readonly PendingCodeBlock[],
   scroller: HTMLElement | null,
+  hasSearchHits: (pre: HTMLElement) => boolean = () => false,
 ): CodeHighlighter {
   const pending = new Map<HTMLElement, PendingCodeBlock>(blocks.map((b) => [b.pre, b]));
   const skipped = new Set<HTMLElement>();
 
-  /** Highlights one block; false when search highlights are in the way. */
+  /** Highlights one block; false when search hits are in the way. */
   const tryHighlight = (block: PendingCodeBlock): boolean => {
     if (block.code.hasAttribute(HIGHLIGHTED_ATTR)) {
       pending.delete(block.pre);
       return true;
     }
-    if (block.code.querySelector('mark.ov-md-hit')) {
+    if (hasSearchHits(block.pre)) {
       skipped.add(block.pre);
       return false;
     }
@@ -120,7 +121,7 @@ export function createCodeHighlighter(
     retryAfterSearch: () => {
       // Observing again reports the block's current visibility right away.
       for (const pre of Array.from(skipped)) {
-        if (pre.querySelector('mark.ov-md-hit')) continue;
+        if (hasSearchHits(pre)) continue;
         skipped.delete(pre);
         observer.unobserve(pre);
         observer.observe(pre);

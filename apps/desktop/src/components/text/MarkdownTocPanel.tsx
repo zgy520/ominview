@@ -1,4 +1,4 @@
-import { memo, type RefObject } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
 export interface MarkdownTocItem {
@@ -21,9 +21,15 @@ interface MarkdownTocPanelProps {
   onJump: (id: string) => void;
 }
 
+/** Selector of the entry for heading `id` (attribute value quoted). */
+function entrySelector(id: string): string {
+  return `[data-toc-id="${id.replace(/["\\]/g, '\\$&')}"]`;
+}
+
 /**
- * Outline of the rendered Markdown. Memoized, like its entries: scrolling changes only the
- * current entry, so only the two entries whose highlight changes re-render.
+ * Outline of the rendered Markdown. The list is rendered once per set of entries; scrolling
+ * only moves the current entry (`aria-current`), which is set on the two entries concerned
+ * without re-rendering the list, however long the document.
  */
 export const MarkdownTocPanel = memo(function MarkdownTocPanel({
   panelRef,
@@ -37,6 +43,37 @@ export const MarkdownTocPanel = memo(function MarkdownTocPanel({
   onJump,
 }: MarkdownTocPanelProps) {
   const { t } = useTranslation('common');
+  const navRef = useRef<HTMLElement | null>(null);
+  const currentRef = useRef<HTMLElement | null>(null);
+
+  // The same element while the entries are unchanged, so React skips the whole list.
+  const list = useMemo(
+    () => (
+      <ul className="flex flex-col gap-0.5">
+        {items.map((item) => (
+          <MarkdownTocEntry
+            key={item.id}
+            item={item}
+            indentPx={Math.min(4, Math.max(0, item.level - minLevel)) * 12 + 8}
+            onJump={onJump}
+          />
+        ))}
+      </ul>
+    ),
+    [items, minLevel, onJump],
+  );
+
+  useLayoutEffect(() => {
+    const next = activeId
+      ? navRef.current?.querySelector<HTMLElement>(entrySelector(activeId)) ?? null
+      : null;
+    if (currentRef.current && currentRef.current !== next) {
+      currentRef.current.removeAttribute('aria-current');
+    }
+    next?.setAttribute('aria-current', 'location');
+    currentRef.current = next;
+  }, [activeId, list]);
+
   return (
     <aside
       ref={panelRef}
@@ -65,18 +102,8 @@ export const MarkdownTocPanel = memo(function MarkdownTocPanel({
           />
         </div>
       )}
-      <nav className="min-h-0 flex-1 overflow-y-auto p-2">
-        <ul className="flex flex-col gap-0.5">
-          {items.map((item) => (
-            <MarkdownTocEntry
-              key={item.id}
-              item={item}
-              indentPx={Math.min(4, Math.max(0, item.level - minLevel)) * 12 + 8}
-              active={activeId === item.id}
-              onJump={onJump}
-            />
-          ))}
-        </ul>
+      <nav ref={navRef} className="min-h-0 flex-1 overflow-y-auto p-2">
+        {list}
       </nav>
     </aside>
   );
@@ -85,29 +112,24 @@ export const MarkdownTocPanel = memo(function MarkdownTocPanel({
 interface MarkdownTocEntryProps {
   item: MarkdownTocItem;
   indentPx: number;
-  active: boolean;
   onJump: (id: string) => void;
 }
 
+/** One outline entry; the current one is styled through `aria-current` (see index.css). */
 const MarkdownTocEntry = memo(function MarkdownTocEntry({
   item,
   indentPx,
-  active,
   onJump,
 }: MarkdownTocEntryProps) {
   return (
-    <li>
+    <li className="ov-md-toc-item">
       <button
         type="button"
         data-testid={`md-toc-item-${item.id}`}
-        aria-current={active ? 'location' : undefined}
+        data-toc-id={item.id}
         onClick={() => onJump(item.id)}
         style={{ paddingInlineStart: `${indentPx}px` }}
-        className={`w-full truncate rounded py-1 pe-2 text-start text-[11px] transition-colors ${
-          active
-            ? 'bg-[var(--ov-accent-soft)] font-semibold text-[var(--ov-fg)]'
-            : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]'
-        }`}
+        className="ov-md-toc-entry w-full truncate rounded py-1 pe-2 text-start text-[11px] transition-colors"
         title={item.text}
       >
         {item.text}

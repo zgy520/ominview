@@ -632,6 +632,26 @@ body,
   cursor: pointer;
 }
 .ov-md-toc-handle:hover { color: var(--ov-fg); background: var(--ov-surface); }
+/* Outline entries. The panel marks the current one with aria-current (no re-render of the list);
+   entries scrolled out of a long outline skip layout and painting. */
+.ov-md-toc-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.5rem;
+}
+.ov-md-toc-entry { color: var(--ov-muted); }
+.ov-md-toc-entry:hover { color: var(--ov-fg); background: var(--ov-surface); }
+.ov-md-toc-entry[aria-current="location"] {
+  color: var(--ov-fg);
+  background: var(--ov-accent-soft);
+  font-weight: 600;
+}
+/* Reading progress: scaled rather than resized, so a scrolled frame never lays the bar out. */
+.ov-md-progress-fill {
+  inline-size: 100%;
+  transform-origin: left;
+  transition: transform 100ms linear;
+}
+.ov-md-progress-fill:dir(rtl) { transform-origin: right; }
 @container (max-width: 40rem) {
   .ov-md-toc-panel {
     position: absolute;
@@ -890,6 +910,17 @@ body,
   outline: 2px solid var(--ov-log-info);
   background: var(--ov-hl-0-bg);
   color: var(--ov-hl-0-fg);
+}
+/* Page search hits as CSS highlights (see readerSearch.ts): no DOM changes, so no relayout.
+   Highlights only paint colors and decorations; the underline stands in for the outline. */
+::highlight(ov-md-hit) {
+  background-color: var(--ov-hit-bg);
+}
+::highlight(ov-md-hit-active) {
+  background-color: var(--ov-hl-0-bg);
+  color: var(--ov-hl-0-fg);
+  text-decoration: underline 2px var(--ov-log-info);
+  text-underline-offset: 3px;
 }
 .ov-markdown .ov-md-fnref {
   font-size: 0.75em;

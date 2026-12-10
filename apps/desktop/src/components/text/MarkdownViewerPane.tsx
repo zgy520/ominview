@@ -60,11 +60,10 @@ import {
   type CodeHighlighter,
   type PendingCodeBlock,
 } from './utils/codeHighlight';
+import { searchReader, type ReaderSearchHits } from './utils/readerSearch';
 
 export type { MarkdownTocItem };
-
-/** Upper bound of in-reader search highlights; the search bar shows `N+` once reached. */
-export const MD_READER_MAX_HITS = 2000;
+export { MD_READER_MAX_HITS } from './utils/readerSearch';
 
 /** Dictionary keys for the GitHub alert kinds emitted by the Rust renderer (`data-md-alert-title`). */
 const ALERT_TITLE_KEYS: Readonly<Record<string, string>> = {
@@ -141,98 +140,6 @@ interface MarkdownViewerPaneProps {
   onReaderSearchCountChange?: (count: number) => void;
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function unwrapSearchMarks(root: HTMLElement) {
-  const parents = new Set<Node>();
-  for (const mark of Array.from(root.querySelectorAll('mark.ov-md-hit'))) {
-    const parent = mark.parentNode;
-    if (!parent) continue;
-    parent.replaceChild(document.createTextNode(mark.textContent ?? ''), mark);
-    parents.add(parent);
-  }
-  // Once per parent: merging text nodes walks the whole parent.
-  for (const parent of parents) parent.normalize();
-}
-
-/** Subtrees search never looks into: UI added by the reader, and formulas (a <mark> inside
- *  MathML would break the formula's layout). */
-const SEARCH_SKIP_SELECTOR = '.ov-md-code-header, button, math';
-
-function applySearchMarks(
-  root: HTMLElement,
-  query: string,
-  caseSensitive: boolean,
-  useRegex: boolean,
-): HTMLElement[] {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
-  let re: RegExp;
-  try {
-    re = new RegExp(useRegex ? trimmed : escapeRegExp(trimmed), caseSensitive ? 'g' : 'gi');
-  } catch {
-    return [];
-  }
-
-  const walker = document.createTreeWalker(
-    root,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    {
-      acceptNode(node) {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          return (node as Element).matches(SEARCH_SKIP_SELECTOR)
-            ? NodeFilter.FILTER_REJECT
-            : NodeFilter.FILTER_SKIP;
-        }
-        return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-      },
-    },
-  );
-
-  const marks: HTMLElement[] = [];
-  // Each text node is replaced only after the walker has moved past it; the walk stops at the
-  // highlight cap.
-  let node = walker.nextNode() as Text | null;
-  while (node && marks.length < MD_READER_MAX_HITS) {
-    const next = walker.nextNode() as Text | null;
-    const text = node.nodeValue ?? '';
-    re.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    let last = 0;
-    let frag: DocumentFragment | null = null;
-
-    while ((m = re.exec(text)) !== null && marks.length < MD_READER_MAX_HITS) {
-      if (m[0].length === 0) {
-        re.lastIndex += 1;
-        continue;
-      }
-      if (!frag) frag = document.createDocumentFragment();
-      if (m.index > last) {
-        frag.appendChild(document.createTextNode(text.slice(last, m.index)));
-      }
-      const mark = document.createElement('mark');
-      mark.className = 'ov-md-hit';
-      mark.setAttribute('data-testid', 'md-search-hit');
-      mark.textContent = m[0];
-      frag.appendChild(mark);
-      marks.push(mark);
-      last = m.index + m[0].length;
-    }
-
-    if (frag && node.parentNode) {
-      if (last < text.length) {
-        frag.appendChild(document.createTextNode(text.slice(last)));
-      }
-      node.parentNode.replaceChild(frag, node);
-    }
-    node = next;
-  }
-
-  return marks;
-}
-
 export function MarkdownViewerPane({
   docId,
   html,
@@ -263,7 +170,7 @@ export function MarkdownViewerPane({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
-  const searchMarksRef = useRef<HTMLElement[]>([]);
+  const searchHitsRef = useRef<ReaderSearchHits | null>(null);
   // True while a restored position is being held against layout changes.
   const pinningRef = useRef(false);
   const captureTimerRef = useRef<number | null>(null);
@@ -384,7 +291,7 @@ export function MarkdownViewerPane({
   /** Reading progress bar, written directly: it changes on every scrolled frame. */
   const setProgress = useCallback((pct: number) => {
     if (progressBarRef.current) progressBarRef.current.title = `${pct}%`;
-    if (progressFillRef.current) progressFillRef.current.style.width = `${pct}%`;
+    if (progressFillRef.current) progressFillRef.current.style.transform = `scaleX(${pct / 100})`;
   }, []);
 
   /** Selects the article text only (not the outline, toolbar or the rest of the app). */
@@ -475,15 +382,6 @@ export function MarkdownViewerPane({
     setActiveId(nextToc[0]?.id ?? null);
     setProgress(0);
 
-    if (html) {
-      // Opened as Markdown: the status bar shows the time from opening to this first page.
-      const store = useAppStore.getState();
-      const openedAt = store.consumeDocStartPerf(docId);
-      if (openedAt !== undefined) {
-        store.updateTabOpenMs(docId, Math.max(1, Math.round(performance.now() - openedAt)));
-      }
-    }
-
     // Opening or closing a <details> shows or hides blocks: the cached lists are rebuilt.
     articleIndexRef.current = null;
     const onToggle = () => {
@@ -492,10 +390,33 @@ export function MarkdownViewerPane({
     // `toggle` does not bubble.
     article.addEventListener('toggle', onToggle, true);
 
-    // 2. Hydrate local relative images & attach click-to-lightbox
     const cleanups: Array<() => void> = [
       () => article.removeEventListener('toggle', onToggle, true),
     ];
+
+    if (html) {
+      // Opened as Markdown: the status bar shows the time from opening until the page with the
+      // document (and its code block headers below) has been painted, i.e. the frame after next.
+      const openedAt = useAppStore.getState().consumeDocStartPerf(docId);
+      if (openedAt !== undefined) {
+        let frame = requestFrame(() => {
+          frame = requestFrame(() => {
+            frame = 0;
+            const ms = Math.max(1, Math.round(performance.now() - openedAt));
+            useAppStore.getState().updateTabOpenMs(docId, ms);
+          });
+        });
+        cleanups.push(() => {
+          if (!frame) return;
+          cancelFrame(frame);
+          // Re-run before the paint (development double effects, a quick re-render): keep the
+          // start time for the next run.
+          useAppStore.getState().setDocStartPerf(docId, openedAt);
+        });
+      }
+    }
+
+    // 2. Hydrate local relative images & attach click-to-lightbox
     const imgs = Array.from(article.querySelectorAll('img'));
     for (const img of imgs) {
       const rawSrc = img.getAttribute('src') ?? '';
@@ -533,12 +454,15 @@ export function MarkdownViewerPane({
     for (const pre of preBlocks) {
       const code = pre.querySelector('code');
       if (!code) continue;
-      const rawCode = code.textContent ?? '';
 
       const langClass = Array.from(code.classList).find((c) => c.startsWith('language-'));
       const langHint = langClass ? langClass.slice('language-'.length) : '';
       const synLang = langHint ? resolveFenceLanguage(langHint) : null;
-      if (synLang && rawCode.length <= MAX_HIGHLIGHT_CODE_CHARS && !code.hasAttribute(HIGHLIGHTED_ATTR)) {
+      if (
+        synLang &&
+        !code.hasAttribute(HIGHLIGHTED_ATTR) &&
+        (code.textContent ?? '').length <= MAX_HIGHLIGHT_CODE_CHARS
+      ) {
         toHighlight.push({ pre, code, language: synLang });
       }
 
@@ -579,27 +503,37 @@ export function MarkdownViewerPane({
       const langBadge = header.querySelector('[data-testid="md-code-lang-badge"]');
       if (langBadge) langBadge.textContent = langHint || plainTextLabel;
       const btn = header.querySelector<HTMLButtonElement>('[data-testid="md-code-copy-btn"]');
-      if (!btn) continue;
-      btn.textContent = copyLabel;
-
-      let timer: number | null = null;
-      const onClick = () => {
-        void navigator.clipboard?.writeText(rawCode);
-        btn.textContent = copiedLabel;
-        if (timer !== null) window.clearTimeout(timer);
-        timer = window.setTimeout(() => {
-          btn.textContent = copyLabel;
-          timer = null;
-        }, 1200);
-      };
-      btn.addEventListener('click', onClick);
-
-      cleanups.push(() => {
-        if (timer !== null) window.clearTimeout(timer);
-        btn.removeEventListener('click', onClick);
-      });
+      if (btn) btn.textContent = copyLabel;
     }
-    const highlighter = createCodeHighlighter(toHighlight, scrollRef.current);
+    // One listener for every copy button; the code is read when it is copied.
+    const copyTimers = new Map<HTMLButtonElement, number>();
+    const onCopyClick = (e: MouseEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      const btn = target?.closest<HTMLButtonElement>('button[data-testid="md-code-copy-btn"]');
+      if (!btn || !article.contains(btn)) return;
+      const code = btn.closest('.ov-md-code-wrap')?.querySelector('pre code');
+      void navigator.clipboard?.writeText(code?.textContent ?? '');
+      btn.textContent = copiedLabel;
+      const previous = copyTimers.get(btn);
+      if (previous !== undefined) window.clearTimeout(previous);
+      copyTimers.set(
+        btn,
+        window.setTimeout(() => {
+          btn.textContent = copyLabel;
+          copyTimers.delete(btn);
+        }, 1200),
+      );
+    };
+    article.addEventListener('click', onCopyClick);
+    cleanups.push(() => {
+      article.removeEventListener('click', onCopyClick);
+      for (const timer of copyTimers.values()) window.clearTimeout(timer);
+    });
+    const highlighter = createCodeHighlighter(
+      toHighlight,
+      scrollRef.current,
+      (pre) => searchHitsRef.current?.touches(pre) ?? false,
+    );
     codeHighlighterRef.current = highlighter;
     // Printing shows every block: highlight the ones not scrolled to yet.
     const onBeforePrint = () => highlighter.highlightAll();
@@ -798,21 +732,11 @@ export function MarkdownViewerPane({
   onReaderSearchCountChangeRef.current = onReaderSearchCountChange;
   const readerHitIndexRef = useRef(readerHitIndex);
   readerHitIndexRef.current = readerHitIndex;
-  const activeMarkRef = useRef<HTMLElement | null>(null);
   const lastSearchedHtmlRef = useRef<string | null>(null);
 
-  /** Marks search hit `index` (wrapping around) as the active one, optionally scrolling to it. */
+  /** Makes search hit `index` (wrapping around) the current one, optionally scrolling to it. */
   const activateHit = useCallback((index: number, scroll: boolean) => {
-    activeMarkRef.current?.classList.remove('ov-md-hit-active');
-    activeMarkRef.current = null;
-    const marks = searchMarksRef.current;
-    if (marks.length === 0) return;
-    const mark = marks[((index % marks.length) + marks.length) % marks.length];
-    mark.classList.add('ov-md-hit-active');
-    activeMarkRef.current = mark;
-    if (scroll && typeof mark.scrollIntoView === 'function') {
-      mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
+    searchHitsRef.current?.activate(index, scroll);
   }, []);
 
   // In-reader search highlights: right away for new HTML, once typing pauses for a new query.
@@ -820,11 +744,10 @@ export function MarkdownViewerPane({
     const article = articleRef.current;
     if (!article) return;
     const run = () => {
-      unwrapSearchMarks(article);
-      activeMarkRef.current = null;
-      const marks = applySearchMarks(article, searchQuery, caseSensitive, useRegex);
-      searchMarksRef.current = marks;
-      onReaderSearchCountChangeRef.current?.(marks.length);
+      searchHitsRef.current?.clear();
+      const hits = searchReader(article, scrollRef.current, searchQuery, caseSensitive, useRegex);
+      searchHitsRef.current = hits;
+      onReaderSearchCountChangeRef.current?.(hits.count);
       activateHit(readerHitIndexRef.current, true);
       codeHighlighterRef.current?.retryAfterSearch();
     };
@@ -837,6 +760,15 @@ export function MarkdownViewerPane({
     const timer = window.setTimeout(run, READER_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [html, searchQuery, caseSensitive, useRegex, activateHit]);
+
+  // Highlights are registered for the whole page: they go with the reader.
+  useEffect(
+    () => () => {
+      searchHitsRef.current?.clear();
+      searchHitsRef.current = null;
+    },
+    [],
+  );
 
   // Stepping through hits.
   useEffect(() => {
@@ -881,6 +813,7 @@ export function MarkdownViewerPane({
     let frame = 0;
     let appliedThisFrame = false;
     let reported: MarkdownReaderAnchor | null = null;
+    let fragmentDest: HTMLElement | null = null;
     const stage = stageRef.current;
 
     const apply = () => {
@@ -888,8 +821,9 @@ export function MarkdownViewerPane({
       if (!index) return;
       let top: number | null;
       if (target.kind === 'fragment') {
-        const dest = resolveMarkdownAnchor(article, target.href);
-        top = dest ? scrollTopOfElement(dest, scroller) : null;
+        // Looked up once (each lookup scans the article); again only if it left the page.
+        if (!fragmentDest?.isConnected) fragmentDest = resolveMarkdownAnchor(article, target.href);
+        top = fragmentDest ? scrollTopOfElement(fragmentDest, scroller) : null;
       } else {
         top = resolveTargetScrollTop(measureSourceBlocks(index.blocks, scroller), target);
       }
@@ -1091,14 +1025,17 @@ export function MarkdownViewerPane({
     const scroller = scrollRef.current;
     const index = getArticleIndex();
     if (!scroller || !index) return;
+    // Every layout read comes before the writes: a write between two reads would make the second
+    // one lay the page out again within the frame.
     const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    setProgress(
-      maxScroll > 0 ? Math.min(100, Math.round((scroller.scrollTop / maxScroll) * 100)) : 0,
-    );
-    if (index.headings.length === 0) return;
-    const containerTop = scroller.getBoundingClientRect().top;
-    const found = findActiveHeading(index.headings, containerTop, ACTIVE_HEADING_OFFSET_PX);
-    const current = found >= 0 ? index.headings[found].id : tocItemsRef.current[0]?.id;
+    const pct = maxScroll > 0 ? Math.min(100, Math.round((scroller.scrollTop / maxScroll) * 100)) : 0;
+    let current: string | undefined;
+    if (index.headings.length > 0) {
+      const containerTop = scroller.getBoundingClientRect().top;
+      const found = findActiveHeading(index.headings, containerTop, ACTIVE_HEADING_OFFSET_PX);
+      current = found >= 0 ? index.headings[found].id : tocItemsRef.current[0]?.id;
+    }
+    setProgress(pct);
     if (current) setActiveId(current);
   }, [getArticleIndex, setProgress]);
 
@@ -1260,8 +1197,8 @@ export function MarkdownViewerPane({
       >
         <div
           ref={progressFillRef}
-          className="h-full bg-[var(--ov-log-info)] transition-[width] duration-100"
-          style={{ width: '0%' }}
+          className="ov-md-progress-fill h-full bg-[var(--ov-log-info)]"
+          style={{ transform: 'scaleX(0)' }}
         />
       </div>
 

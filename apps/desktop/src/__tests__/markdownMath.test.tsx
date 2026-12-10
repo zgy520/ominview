@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { initI18nWithManifest } from '../i18n';
 import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
 import { takeContextMenuContributions } from '../utils/contextMenuContributions';
+import { readerHitElements, readerHitTexts } from './support/highlightApi';
 
 /** Formulas as the Rust renderer writes them (MathML Core, source in `data-md-tex`). */
 const MATH_HTML = [
@@ -55,9 +56,8 @@ describe('Markdown reader formulas', () => {
     const article = screen.getByTestId('md-article');
     // Two prose hits ("Area x", "x again"); the source of the failed formula is plain text too.
     // Highlighting waits for typing to pause.
-    await waitFor(() => expect(article.querySelectorAll('mark.ov-md-hit')).toHaveLength(3));
-    const hits = Array.from(article.querySelectorAll('mark.ov-md-hit'));
-    expect(hits.map((h) => h.closest('math'))).toEqual([null, null, null]);
+    await waitFor(() => expect(readerHitTexts()).toHaveLength(3));
+    expect(readerHitElements().map((el) => el.closest('math'))).toEqual([null, null, null]);
     expect(onReaderSearchCountChange).toHaveBeenLastCalledWith(3);
     expect(article.querySelector('math mark')).toBeNull();
     expect(article.querySelector('mfrac')?.children).toHaveLength(2);

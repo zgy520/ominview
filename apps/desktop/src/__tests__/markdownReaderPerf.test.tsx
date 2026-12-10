@@ -9,6 +9,12 @@ import {
   isInClosedDetails,
 } from '../components/text/utils/blockIndex';
 import { sameReaderAnchor } from '../components/text/utils/markdownPosition';
+import {
+  activeReaderHitIndex,
+  readerHitElements,
+  readerHitTexts,
+  withoutHighlightApi,
+} from './support/highlightApi';
 
 /**
  * Work per reader interaction must not grow with the document: these tests count layout reads
@@ -124,6 +130,38 @@ describe('Markdown reader work per interaction stays logarithmic', () => {
     expect(screen.getByTestId('md-progress-bar').getAttribute('title')).toMatch(/^\d+%$/);
   });
 
+  it('moves the outline mark between two entries only, also across filtering', async () => {
+    await renderPane();
+    const scroller = scrollerOf();
+    await nextFrame();
+    const marked = () =>
+      Array.from(screen.getByTestId('markdown-toc-panel').querySelectorAll('[aria-current]')).map(
+        (el) => el.getAttribute('data-toc-id'),
+      );
+    const entry = screen.getByTestId('md-toc-item-ov-md-h-75');
+    const list = entry.closest('ul');
+
+    scroller.scrollTop = 756 * PX_PER_LINE;
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    expect(marked()).toEqual(['ov-md-h-75']);
+    scroller.scrollTop = 312 * PX_PER_LINE;
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    expect(marked()).toEqual(['ov-md-h-31']);
+    // The list and its entries are the same elements: only the mark moved.
+    expect(screen.getByTestId('md-toc-item-ov-md-h-75')).toBe(entry);
+    expect(entry.closest('ul')).toBe(list);
+
+    // Filtering rebuilds the list; the current entry is marked again when it is shown.
+    fireEvent.change(screen.getByTestId('md-toc-filter-input'), { target: { value: 'Section 31' } });
+    expect(marked()).toEqual(['ov-md-h-31']);
+    fireEvent.change(screen.getByTestId('md-toc-filter-input'), { target: { value: 'Section 7' } });
+    expect(marked()).toEqual([]);
+    fireEvent.change(screen.getByTestId('md-toc-filter-input'), { target: { value: '' } });
+    expect(marked()).toEqual(['ov-md-h-31']);
+  });
+
   it('captures the reading position after scrolling with O(log n) measurements', async () => {
     const onAnchor = vi.fn();
     await renderPane({ onReaderAnchorChange: onAnchor, tocOpen: false });
@@ -173,7 +211,47 @@ describe('Markdown reader work per interaction stays logarithmic', () => {
     for (const query of ['B', 'Bl', 'Blo', 'Bloc', 'Block 999']) rerenderWith({ searchQuery: query });
     await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(1));
     expect(walkers).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('md-search-hit')).toHaveTextContent('Block 999');
+    expect(readerHitTexts()).toEqual(['Block 999']);
+  });
+
+  it('highlights hits without changing the document, and clears them without a trace', async () => {
+    const onCount = vi.fn();
+    const { rerenderWith } = await renderPane({ onReaderSearchCountChange: onCount, tocOpen: false });
+    const article = screen.getByTestId('md-article');
+    const before = article.innerHTML;
+    rerenderWith({ searchQuery: 'Block 1', readerHitIndex: 2 });
+    await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(100));
+    expect(readerHitTexts()).toHaveLength(100);
+    expect(activeReaderHitIndex()).toBe(2);
+    expect(readerHitElements()[2]).toHaveTextContent('Block 12');
+    // Ranges over the existing text: no element was added and no text node was split.
+    expect(article.innerHTML).toBe(before);
+    rerenderWith({ searchQuery: '', readerHitIndex: 0 });
+    await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(0));
+    expect(readerHitTexts()).toEqual([]);
+    expect(activeReaderHitIndex()).toBe(-1);
+  });
+
+  it('falls back to <mark> elements where the WebView has no CSS highlights', async () => {
+    const restore = withoutHighlightApi();
+    try {
+      const onCount = vi.fn();
+      const { rerenderWith } = await renderPane({ onReaderSearchCountChange: onCount, tocOpen: false });
+      const article = screen.getByTestId('md-article');
+      rerenderWith({ searchQuery: 'Block 99', readerHitIndex: 1 });
+      await waitFor(() => expect(onCount).toHaveBeenLastCalledWith(10));
+      const marks = screen.getAllByTestId('md-search-hit');
+      expect(marks).toHaveLength(10);
+      expect(marks[1]).toHaveClass('ov-md-hit-active');
+      expect(readerHitTexts()).toEqual([]);
+      rerenderWith({ searchQuery: '' });
+      await waitFor(() => expect(article.querySelector('mark')).toBeNull());
+      // Text nodes are merged back: the next search finds the same text.
+      rerenderWith({ searchQuery: 'Block 999' });
+      await waitFor(() => expect(screen.getAllByTestId('md-search-hit')).toHaveLength(1));
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -245,20 +323,39 @@ describe('lazy code highlighting', () => {
     expect(blocks[2].textContent).toContain('fn f2() { let x = "s"; }');
   });
 
-  it('keeps search highlights: a block holding them is highlighted once the search is cleared', async () => {
+  it('keeps search hits: a block holding them is highlighted once the search is cleared', async () => {
     const { rerenderWith } = await renderPane({ html: CODE_HTML, tocOpen: false });
     const pre = screen.getByTestId('md-article').querySelectorAll('pre')[0];
     rerenderWith({ searchQuery: 'f0' });
-    await waitFor(() => expect(pre.querySelector('mark.ov-md-hit')).not.toBeNull());
+    await waitFor(() => expect(readerHitElements()[0]?.closest('pre')).toBe(pre));
 
+    // Tokenizing would replace the text the hit's range points into.
     intersect(pre);
     expect(pre.querySelector('code')).not.toHaveAttribute('data-md-highlighted');
-    expect(pre.querySelector('mark.ov-md-hit')).toHaveTextContent('f0');
+    expect(readerHitTexts()).toEqual(['f0']);
 
     rerenderWith({ searchQuery: '' });
-    await waitFor(() => expect(pre.querySelector('mark.ov-md-hit')).toBeNull());
+    await waitFor(() => expect(readerHitTexts()).toEqual([]));
     intersect(pre);
     expect(pre.querySelector('code')).toHaveAttribute('data-md-highlighted');
+  });
+
+  it('keeps <mark> hits the same way where the WebView has no CSS highlights', async () => {
+    const restore = withoutHighlightApi();
+    try {
+      const { rerenderWith } = await renderPane({ html: CODE_HTML, tocOpen: false });
+      const pre = screen.getByTestId('md-article').querySelectorAll('pre')[0];
+      rerenderWith({ searchQuery: 'f0' });
+      await waitFor(() => expect(pre.querySelector('mark.ov-md-hit')).not.toBeNull());
+      intersect(pre);
+      expect(pre.querySelector('code')).not.toHaveAttribute('data-md-highlighted');
+      rerenderWith({ searchQuery: '' });
+      await waitFor(() => expect(pre.querySelector('mark.ov-md-hit')).toBeNull());
+      intersect(pre);
+      expect(pre.querySelector('code')).toHaveAttribute('data-md-highlighted');
+    } finally {
+      restore();
+    }
   });
 });
 

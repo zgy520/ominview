@@ -3,6 +3,11 @@ import { act, cleanup, configure, getConfig } from '@testing-library/react';
 import { afterEach } from 'vitest';
 import projectCss from './index.css?raw';
 import { assertNoLayoutViolations, registerProjectStyles } from './__tests__/support/layoutInvariants';
+import { installHighlightApi, resetHighlights } from './__tests__/support/highlightApi';
+
+// The Markdown reader highlights page search hits with the CSS Custom Highlight API, which jsdom
+// lacks; a stand-in lets tests take the same path as WebView2.
+installHighlightApi();
 
 // `findBy*` / `waitFor` give up after 1 s by default. That is too tight for waits that run on a
 // busy CI runner. A longer budget never changes what is asserted; it only delays the failure of
@@ -37,5 +42,6 @@ afterEach(() => {
     assertNoLayoutViolations(document.body);
   } finally {
     cleanup();
+    resetHighlights();
   }
 });

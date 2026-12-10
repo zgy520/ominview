@@ -20,6 +20,7 @@ import type {
   TextViewMode,
 } from '../../types/text';
 import type { HighlightRule, HighlightSlot } from './utils/logHighlight';
+import { isValidReaderRegex } from './utils/readerSearch';
 import {
   clearUnpinnedHistory,
   loadSearchHistory,
@@ -141,6 +142,8 @@ export function useTextSearchFilter({
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
   const [searchScanning, setSearchScanning] = useState<boolean>(false);
   const [resultsDrawerOpen, setResultsDrawerOpen] = useState<boolean>(false);
+  // A find whose engine search was skipped in the reader view (see runSearchOrFilter).
+  const engineFindDeferredRef = useRef(false);
   const [drawerCacheEpoch, setDrawerCacheEpoch] = useState<number>(0);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() =>
     loadSearchHistory(),
@@ -464,9 +467,28 @@ export function useTextSearchFilter({
           .map((c) => c.term.trim());
         const effectiveCombineMode = opts.combineMode ?? includeMode;
         if (!opts.query.trim() && activeIncludeTerms.length === 0) {
+          engineFindDeferredRef.current = false;
           setSearchScanning(false);
           return;
         }
+        // The reader counts and highlights hits in its own page. The engine's line hits only
+        // feed the results drawer and the source view, so they are fetched once one of those
+        // shows them (see the effect below), not on every keystroke.
+        if (viewMode === 'markdown' && !resultsDrawerOpen) {
+          engineFindDeferredRef.current = true;
+          setSearchScanning(false);
+          if (opts.regex && !isValidReaderRegex(opts.query)) {
+            setSearchError(t('text_viewer.invalid_regex'));
+            return;
+          }
+          if (opts.commitHistoryMode === 'immediate') {
+            commitHistoryEntry(opts);
+          } else if (opts.commitHistoryMode === 'dwell') {
+            scheduleHistoryCommit(opts);
+          }
+          return;
+        }
+        engineFindDeferredRef.current = false;
         setSearchScanning(true);
         try {
           const hasMultiOptions =
@@ -610,13 +632,32 @@ export function useTextSearchFilter({
       maxCols,
       needsScrollSyncRef,
       overscanRows,
+      resultsDrawerOpen,
       scheduleHistoryCommit,
       t,
+      viewMode,
       visibleRowsRef,
     ],
   );
   const runSearchOrFilterRef = useRef(runSearchOrFilter);
   runSearchOrFilterRef.current = runSearchOrFilter;
+
+  // A find deferred in the reader (see runSearchOrFilter) runs once the results drawer opens or
+  // the view switches to one that shows the engine's hits.
+  useEffect(() => {
+    if (!engineFindDeferredRef.current || searchMode !== 'find') return;
+    if (viewMode === 'markdown' && !resultsDrawerOpen) return;
+    void runSearchOrFilterRef.current({
+      mode: 'find',
+      query: searchQuery,
+      exclude: excludeQuery,
+      caseSens: caseSensitive,
+      regex: useRegex,
+      levels: selectedLevels,
+    });
+    // Changes of the query search on their own; only the view and the drawer matter here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, resultsDrawerOpen, searchMode]);
 
   const handleCsvFilterChange = useCallback(
     (rawQuery: string) => {

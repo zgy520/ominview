@@ -1,0 +1,242 @@
+/**
+ * Page search of the Markdown reader. Hits are highlighted with the CSS Custom Highlight API:
+ * ranges over the document's text, so nothing in the DOM changes (no relayout, no text node
+ * splitting and merging, nothing for code highlighting to work around). A WebView without the
+ * API gets `<mark>` elements instead.
+ *
+ * The text is walked natively (text nodes only, no filter callback per element, which made the
+ * walk ten times slower on large documents); a match inside a skipped subtree is dropped when
+ * found.
+ */
+
+/** Upper bound of in-reader search highlights; the search bar shows `N+` once reached. */
+export const MD_READER_MAX_HITS = 2000;
+
+/** Subtrees search never looks into: UI added by the reader, and formulas (a `<mark>` inside
+ *  MathML would break the formula's layout). */
+const SEARCH_SKIP_SELECTOR = '.ov-md-code-header, button, math';
+
+/** Highlight names, styled with `::highlight(…)`. */
+export const HIT_HIGHLIGHT = 'ov-md-hit';
+export const ACTIVE_HIT_HIGHLIGHT = 'ov-md-hit-active';
+
+/** `<mark>` fallback classes. */
+const MARK_CLASS = 'ov-md-hit';
+const ACTIVE_MARK_CLASS = 'ov-md-hit-active';
+
+export interface ReaderSearchHits {
+  readonly count: number;
+  /** Makes hit `index` (wrapping around) the current one; with `scroll`, brings it into view. */
+  activate(index: number, scroll: boolean): void;
+  /** Whether a hit lies inside `element` (code highlighting leaves such blocks alone). */
+  touches(element: Element): boolean;
+  /** Removes every highlight. */
+  clear(): void;
+}
+
+const NO_HITS: ReaderSearchHits = {
+  count: 0,
+  activate: () => {},
+  touches: () => false,
+  clear: () => {},
+};
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function searchRegExp(query: string, caseSensitive: boolean, useRegex: boolean): RegExp | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  try {
+    return new RegExp(useRegex ? trimmed : escapeRegExp(trimmed), caseSensitive ? 'g' : 'gi');
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `query` is a pattern the reader can search with (its search runs in JavaScript). */
+export function isValidReaderRegex(query: string): boolean {
+  try {
+    new RegExp(query.trim());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this WebView highlights ranges (`CSS.highlights`); otherwise `<mark>` is used. */
+export function supportsHighlightApi(): boolean {
+  return (
+    typeof Highlight === 'function' &&
+    typeof CSS !== 'undefined' &&
+    typeof (CSS as { highlights?: unknown }).highlights === 'object'
+  );
+}
+
+/** Matches of `re` in the text under `root`, in document order, at most the hit cap. */
+function findMatches(root: HTMLElement, re: RegExp): Array<{ node: Text; start: number; end: number }> {
+  const matches: Array<{ node: Text; start: number; end: number }> = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const text = node.nodeValue ?? '';
+    if (!text) continue;
+    re.lastIndex = 0;
+    let m = re.exec(text);
+    if (m === null || node.parentElement?.closest(SEARCH_SKIP_SELECTOR)) continue;
+    for (; m !== null; m = re.exec(text)) {
+      if (m[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
+      }
+      matches.push({ node, start: m.index, end: m.index + m[0].length });
+      if (matches.length >= MD_READER_MAX_HITS) return matches;
+    }
+  }
+  return matches;
+}
+
+/**
+ * Scrolls `scroller` (and any scrolling area inside it, such as a wide code block or table) so
+ * that `rect()` sits in the middle.
+ */
+function reveal(target: Element, rect: () => DOMRect, scroller: HTMLElement | null): void {
+  if (!scroller) {
+    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  for (let el = target.parentElement; el && el !== scroller; el = el.parentElement) {
+    if (el.scrollWidth <= el.clientWidth) continue;
+    const box = el.getBoundingClientRect();
+    const hit = rect();
+    if (hit.left < box.left || hit.right > box.right) {
+      el.scrollLeft += hit.left - box.left - (el.clientWidth - hit.width) / 2;
+    }
+  }
+  const hit = rect();
+  const box = scroller.getBoundingClientRect();
+  const top = scroller.scrollTop + hit.top - box.top - (scroller.clientHeight - hit.height) / 2;
+  if (typeof scroller.scrollTo === 'function') {
+    scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  } else {
+    scroller.scrollTop = Math.max(0, top);
+  }
+}
+
+/** Ancestors of the hits that matter to `touches` (code blocks). */
+function hitBlocks(nodes: Iterable<Node>): Set<Element> {
+  const blocks = new Set<Element>();
+  for (const node of nodes) {
+    const pre = node.parentElement?.closest('pre');
+    if (pre) blocks.add(pre);
+  }
+  return blocks;
+}
+
+function highlightHits(
+  matches: ReadonlyArray<{ node: Text; start: number; end: number }>,
+  scroller: HTMLElement | null,
+): ReaderSearchHits {
+  const ranges = matches.map(({ node, start, end }) => {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    return range;
+  });
+  const all = new Highlight(...ranges);
+  const current = new Highlight();
+  current.priority = 1;
+  CSS.highlights.set(HIT_HIGHLIGHT, all);
+  CSS.highlights.set(ACTIVE_HIT_HIGHLIGHT, current);
+  const blocks = hitBlocks(matches.map((m) => m.node));
+  return {
+    count: ranges.length,
+    activate(index, scroll) {
+      current.clear();
+      if (ranges.length === 0) return;
+      const range = ranges[((index % ranges.length) + ranges.length) % ranges.length];
+      current.add(range);
+      const anchor = range.startContainer.parentElement;
+      if (scroll && anchor) reveal(anchor, () => range.getBoundingClientRect(), scroller);
+    },
+    touches: (element) => blocks.has(element),
+    clear() {
+      // Only our own highlights: another reader may have registered newer ones.
+      if (CSS.highlights.get(HIT_HIGHLIGHT) === all) CSS.highlights.delete(HIT_HIGHLIGHT);
+      if (CSS.highlights.get(ACTIVE_HIT_HIGHLIGHT) === current) {
+        CSS.highlights.delete(ACTIVE_HIT_HIGHLIGHT);
+      }
+    },
+  };
+}
+
+function markHits(
+  root: HTMLElement,
+  matches: ReadonlyArray<{ node: Text; start: number; end: number }>,
+): ReaderSearchHits {
+  const marks: HTMLElement[] = [];
+  // Matches of one text node are consecutive: each node is rebuilt once.
+  for (let i = 0; i < matches.length; ) {
+    const { node } = matches[i];
+    const text = node.nodeValue ?? '';
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (; i < matches.length && matches[i].node === node; i += 1) {
+      const { start, end } = matches[i];
+      if (start > last) frag.appendChild(document.createTextNode(text.slice(last, start)));
+      const mark = document.createElement('mark');
+      mark.className = MARK_CLASS;
+      mark.setAttribute('data-testid', 'md-search-hit');
+      mark.textContent = text.slice(start, end);
+      frag.appendChild(mark);
+      marks.push(mark);
+      last = end;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.parentNode?.replaceChild(frag, node);
+  }
+  let active: HTMLElement | null = null;
+  return {
+    count: marks.length,
+    activate(index, scroll) {
+      active?.classList.remove(ACTIVE_MARK_CLASS);
+      active = null;
+      if (marks.length === 0) return;
+      const mark = marks[((index % marks.length) + marks.length) % marks.length];
+      mark.classList.add(ACTIVE_MARK_CLASS);
+      active = mark;
+      if (scroll) mark.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    },
+    touches: (element) => element.querySelector(`mark.${MARK_CLASS}`) !== null,
+    clear() {
+      const parents = new Set<Node>();
+      for (const mark of Array.from(root.querySelectorAll(`mark.${MARK_CLASS}`))) {
+        const parent = mark.parentNode;
+        if (!parent) continue;
+        parent.replaceChild(document.createTextNode(mark.textContent ?? ''), mark);
+        parents.add(parent);
+      }
+      // Once per parent: merging text nodes walks the whole parent.
+      for (const parent of parents) parent.normalize();
+    },
+  };
+}
+
+/**
+ * Finds `query` in the text under `root` and highlights the hits (at most
+ * {@link MD_READER_MAX_HITS}). `scroller` is the reader's scroll container, used to bring the
+ * current hit into view. Call `clear()` on the result before searching again.
+ */
+export function searchReader(
+  root: HTMLElement,
+  scroller: HTMLElement | null,
+  query: string,
+  caseSensitive: boolean,
+  useRegex: boolean,
+): ReaderSearchHits {
+  const re = searchRegExp(query, caseSensitive, useRegex);
+  if (!re) return NO_HITS;
+  const matches = findMatches(root, re);
+  if (matches.length === 0) return NO_HITS;
+  return supportsHighlightApi() ? highlightHits(matches, scroller) : markHits(root, matches);
+}
