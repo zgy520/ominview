@@ -990,6 +990,19 @@ body,
 .ov-markdown .ov-md-math-display > math {
   display: inline math;
 }
+/* Numbered environments come out as a full-width table, the equation numbers at the end of
+   their rows; the formula must span the line for that. Too wide, it still scrolls. */
+.ov-markdown .ov-md-math-numbered > math {
+  display: block math;
+}
+/* A formula that only defines macros (\newcommand) shows nothing. */
+.ov-markdown .ov-md-math-defs {
+  display: none;
+}
+/* \eqref: the equation number links to its equation. */
+.ov-markdown math a {
+  text-decoration: none;
+}
 .ov-markdown div.ov-md-math-display {
   margin-block: 0.85em;
 }

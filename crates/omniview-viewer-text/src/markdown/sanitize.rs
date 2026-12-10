@@ -233,6 +233,8 @@ const RENDERER_CLASSES: &[&str] = &[
     "ov-md-footnotes",
     "ov-md-math",
     "ov-md-math-display",
+    "ov-md-math-numbered",
+    "ov-md-math-defs",
 ];
 
 /// Sanitizes a rendered document that contains raw HTML, then defers remote image loading.

@@ -243,7 +243,7 @@ Target of the raw-anchor link above.
 
 
 def _math_markdown() -> str:
-    """LaTeX formulas rendered as MathML (slice E)."""
+    """LaTeX formulas rendered as MathML (slice E), numbered and cross-referenced (slice K)."""
     wide = " + ".join(f"a_{{{i}}} x^{{{i}}}" for i in range(60))
     return rf"""# Math QA
 
@@ -287,6 +287,49 @@ $\mathbb{{R}}^n \to \mathcal{{C}}$, $\textsc{{Small Caps}}$.
 
 $$
 {wide}
+$$
+
+## Numbering, references and macros
+
+Expect: equations numbered (1) to (4) in order plus the custom tag (N2), numbers at the right
+edge. Every reference is a link: click jumps to the equation row (briefly highlighted), Alt+Left
+goes back. A reference to a missing label shows (??). The formula right below this paragraph
+only defines macros and takes no space.
+
+$$\newcommand{{\vv}}{{\mathbf{{v}}}}\newcommand{{\RR}}{{\mathbb{{R}}}}$$
+
+Forward references: energy $\eqref{{eq:energy}}$ (2), motion via `\ref` $\ref{{eq:motion}}$ (1),
+Chinese label $\eqref{{能量守恒}}$ (3), missing label $\eqref{{eq:none}}$ (??).
+
+$$
+\begin{{equation}}
+\vv \in \RR^3 \label{{eq:motion}}
+\end{{equation}}
+$$
+
+$$
+\begin{{align}}
+E &= mc^2 \label{{eq:energy}} \\
+p &= m \vv \notag \\
+E_k &= \tfrac{{1}}{{2}} m \vv^2 \label{{能量守恒}}
+\end{{align}}
+$$
+
+Plain display formulas with a custom tag and with a label:
+
+$$
+F = ma \tag{{N2}}
+$$
+
+$$
+\nabla \cdot \vv = 0 \label{{eq:div}}
+$$
+
+Back references: $\eqref{{eq:motion}}$ (1) and $\eqref{{eq:div}}$ (4). The same macro defined a
+second time wins from here on, without an error (an arrow instead of bold):
+
+$$
+\newcommand{{\vv}}{{\vec{{v}}}} \vv = \frac{{d\mathbf{{x}}}}{{dt}}
 $$
 
 ## Errors (shown as red LaTeX source with a tooltip; right-click offers "Copy LaTeX")

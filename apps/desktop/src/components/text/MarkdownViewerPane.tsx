@@ -629,7 +629,7 @@ export function MarkdownViewerPane({
     // 6. Links. `#fragment` links (headings by id or GitHub slug, footnotes, back-links) scroll
     //    here and can be stepped back; links to local files open as tabs and folders in the file
     //    manager. No link ever changes the WebView location (the shell opens web links).
-    let flashed: HTMLElement | null = null;
+    let flashed: Element | null = null;
     let flashTimer: number | null = null;
     const clearFlash = () => {
       if (flashTimer !== null) window.clearTimeout(flashTimer);
@@ -638,8 +638,10 @@ export function MarkdownViewerPane({
       flashed = null;
     };
     const jumpToFragment = (href: string) => {
-      const dest = resolveMarkdownAnchor(article, href);
-      if (!dest) return;
+      const found = resolveMarkdownAnchor(article, href);
+      if (!found) return;
+      // An equation id sits on its number cell; show and flash the whole equation row.
+      const dest: Element = (found.closest('math') ? found.closest('mtr') : null) ?? found;
       rememberPosition();
       const isHeading = /^H[1-6]$/.test(dest.tagName);
       if (isHeading) setActiveId(dest.id);

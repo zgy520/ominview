@@ -42,10 +42,10 @@ function installFakeLayout() {
     }
     return originalRect.call(this);
   };
-  // jsdom has no scrolling: jump straight to the tagged block's top.
+  // jsdom has no scrolling: jump straight to the top of the tagged block holding the target.
   Element.prototype.scrollIntoView = function fakeScrollIntoView(this: Element) {
     const scroller = scrollerOf(this);
-    const line = (this as HTMLElement).dataset.sourceLine;
+    const line = (this.closest('[data-source-line]') as HTMLElement | null)?.dataset.sourceLine;
     if (scroller && line !== undefined) scroller.scrollTop = Number(line) * PX_PER_LINE;
   };
   return () => {
@@ -91,6 +91,20 @@ async function renderPane(props: Partial<Parameters<typeof MarkdownViewerPane>[0
 }
 
 const scroller = () => screen.getByTestId('md-article').parentElement as HTMLElement;
+
+/** Numbered equations and `\eqref` links as the renderer writes them. */
+const EQUATIONS_HTML = [
+  '<p data-source-line="0">See <span class="ov-md-math" data-md-tex="\\eqref{eq:e}"><math><mtext>',
+  '<a href="#ov-md-math-eq:e">(1)</a></mtext></math></span> and <span class="ov-md-math">',
+  '<math><mtext><a href="#ov-md-math-a%20b">(2)</a></mtext></math></span>.</p>',
+  ...Array.from({ length: 5 }, (_, i) => `<p data-source-line="${(i + 1) * 10}">Block ${i + 1}</p>`),
+  '<p data-source-line="60"><span class="ov-md-math ov-md-math-display ov-md-math-numbered">',
+  '<math display="block"><mtable><mtr><mtd></mtd><mtd><mi>E</mi></mtd>',
+  '<mtd id="ov-md-math-eq:e"><mtext>(1)</mtext></mtd></mtr></mtable></math></span></p>',
+  '<p data-source-line="70"><span class="ov-md-math ov-md-math-display ov-md-math-numbered">',
+  '<math display="block"><mtable><mtr><mtd></mtd><mtd><mi>x</mi></mtd>',
+  '<mtd id="ov-md-math-a%20b"><mtext>(2)</mtext></mtd></mtr></mtable></math></span></p>',
+].join('');
 
 describe('Markdown link targets', () => {
   it('classifies links relative to the document', () => {
@@ -215,6 +229,25 @@ describe('Markdown reader links, history, shortcuts and context menu', () => {
     expect(scroller().scrollTop).toBe(200);
     window.dispatchEvent(new MouseEvent('mouseup', { button: 4, bubbles: true }));
     expect(scroller().scrollTop).toBe(1600);
+  });
+
+  it('jumps from equation references to the numbered row, flashes it and steps back', async () => {
+    await renderPane({ html: EQUATIONS_HTML });
+    const flashed = (id: string) =>
+      document.getElementById(id)?.closest('mtr')?.classList.contains('ov-md-target-flash');
+    // Role queries would make jsdom compute styles of MathML ancestors, which it can not do.
+    const link = (href: string) => document.querySelector(`a[href="${href}"]`) as HTMLElement;
+
+    fireEvent.click(link('#ov-md-math-eq:e'));
+    expect(scroller().scrollTop).toBe(1200);
+    expect(flashed('ov-md-math-eq:e')).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true }));
+    expect(scroller().scrollTop).toBe(0);
+
+    // A label with a space keeps its escape in both the id and the link to it.
+    fireEvent.click(link('#ov-md-math-a%20b'));
+    expect(scroller().scrollTop).toBe(1400);
+    expect(flashed('ov-md-math-a%20b')).toBe(true);
   });
 
   it('selects only the article with Ctrl+A and prints only the article with Ctrl+P', async () => {

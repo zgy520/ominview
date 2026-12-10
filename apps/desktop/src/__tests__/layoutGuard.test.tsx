@@ -395,9 +395,15 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
-  it('Markdown reader: wide display formula, long inline formula and a failed long formula', async () => {
+  it('Markdown reader: wide display and numbered formulas, long inline formula and a failed long formula', async () => {
     const wideRow = Array.from({ length: 120 }, (_, i) => `<mi>x</mi><mo>+</mo><mn>${i}</mn>`).join('');
     const longTex = `\\badcmd{${LONG_KEY}}${LONG_VALUE}`;
+    // A numbered equation as the converter writes it: a full-width table, number at the end.
+    const numbered =
+      `<math display="block"><mtable displaystyle="true" scriptlevel="0" style="width: 100%"><mtr>` +
+      `<mtd style="width: 50%"></mtd><mtd><mrow>${wideRow}</mrow></mtd>` +
+      `<mtd style="width: 50%; text-align: right; justify-items: end" id="ov-md-math-${LONG_KEY}">` +
+      `<mtext>(${LONG_ID})</mtext></mtd></mtr></mtable></math>`;
     mockTextDocument(['# Formulas'], { isMarkdown: true });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'textRenderMarkdown').mockResolvedValue(
@@ -406,6 +412,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         `<div class="ov-md-math ov-md-math-display" data-source-line="2" data-md-tex="${LONG_ID}"><math display="block"><mrow>${wideRow}</mrow></math></div>`,
         `<p data-source-line="4">${LONG_WORDS} <span class="ov-md-math" data-md-tex="${LONG_ID}"><math><mrow>${wideRow}</mrow></math></span></p>`,
         `<p data-source-line="6"><span class="ov-md-math" data-md-tex="${longTex}" data-md-math-error=""><code>${longTex}</code></span></p>`,
+        `<div class="ov-md-math ov-md-math-display ov-md-math-numbered" data-source-line="8" data-md-tex="${LONG_ID}">${numbered}</div>`,
+        `<p data-source-line="10">${LONG_WORDS} <span class="ov-md-math"><math><mtext><a href="#ov-md-math-${LONG_KEY}">(${LONG_ID})</a></mtext></math></span></p>`,
+        `<div class="ov-md-math ov-md-math-display ov-md-math-defs" data-source-line="12" data-md-tex="\\newcommand{\\v}{x}"><math display="block"></math></div>`,
       ].join(''),
     );
     presetTextView(529, { viewMode: 'markdown', mdTocOpen: true });
@@ -423,7 +432,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         'Diese Formel kann nicht dargestellt werden; ihr LaTeX-Quelltext wird angezeigt',
       ),
     );
-    expect(article.querySelectorAll('math')).toHaveLength(2);
+    expect(article.querySelectorAll('math')).toHaveLength(5);
     assertNoLayoutViolations();
   });
 

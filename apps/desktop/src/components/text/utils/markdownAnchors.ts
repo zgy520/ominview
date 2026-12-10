@@ -12,7 +12,8 @@ const AUTHOR_ID_PREFIX = 'ov-md-user-';
 /**
  * Resolves an in-document `#fragment` href to an element inside the rendered article.
  *
- * Lookup order: exact element id (heading `ov-md-h-N`, footnote `ov-md-fn-N`), then the
+ * Lookup order: exact element id (heading `ov-md-h-N`, footnote `ov-md-fn-N`, equation
+ * `ov-md-math-<label>`), then the
  * GitHub-compatible heading slug (`data-md-slug`), then an author anchor from raw HTML
  * (`id` / `<a name>`, namespaced as `ov-md-user-*`), each with and without the `user-content-`
  * prefix, and finally a case-insensitive slug match. Never looks outside `article`, so ids of the
@@ -20,10 +21,14 @@ const AUTHOR_ID_PREFIX = 'ov-md-user-';
  */
 export function resolveMarkdownAnchor(article: HTMLElement, href: string): HTMLElement | null {
   if (!href.startsWith('#') || href === BLOCKED_MARKDOWN_HREF) return null;
-  const decoded = safeDecodeURIComponent(href.slice(1)).trim();
+  const raw = href.slice(1).trim();
+  const decoded = safeDecodeURIComponent(raw).trim();
   if (!decoded) return null;
 
   const candidates = [decoded];
+  // Equation ids keep their label percent-encoded (`\label{a b}` → `ov-md-math-a%20b`), exactly
+  // as written in the links to them.
+  if (raw !== decoded) candidates.push(raw);
   if (decoded.toLowerCase().startsWith(GITHUB_ID_PREFIX)) {
     candidates.push(decoded.slice(GITHUB_ID_PREFIX.length));
   }

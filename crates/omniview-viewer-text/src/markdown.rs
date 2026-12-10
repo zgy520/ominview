@@ -96,6 +96,10 @@ fn render(
     let mut remote_image: Option<RemoteImage<'_>> = None;
     // An open ```` ```math ```` block: its source line and the formula collected so far.
     let mut math_block: Option<(Option<usize>, String)> = None;
+    // Formulas are converted together after the loop (document-wide numbering, references and
+    // macros); until then each one holds an empty placeholder event at `formula_slots[i]`.
+    let mut formulas: Vec<(String, math::FormulaKind)> = Vec::new();
+    let mut formula_slots: Vec<usize> = Vec::new();
 
     for (index, (event, range)) in Parser::new_ext(body, options)
         .into_offset_iter()
@@ -131,8 +135,9 @@ fn render(
                 Event::Text(text) => tex.push_str(&text),
                 Event::End(TagEnd::CodeBlock) => {
                     if let Some((line, tex)) = math_block.take() {
-                        let html = math::block_html(&tex, line) + "\n";
-                        transformed.push(Event::Html(CowStr::from(html)));
+                        formulas.push((tex, math::FormulaKind::Block(line)));
+                        formula_slots.push(transformed.len());
+                        transformed.push(Event::Html(CowStr::Borrowed("")));
                     }
                 }
                 _ => {}
@@ -321,11 +326,15 @@ fn render(
                         transformed.push(Event::Text(literal));
                     }
                 } else {
-                    transformed.push(Event::InlineHtml(CowStr::from(math::inline_html(&tex))));
+                    formulas.push((tex.into_string(), math::FormulaKind::Inline));
+                    formula_slots.push(transformed.len());
+                    transformed.push(Event::InlineHtml(CowStr::Borrowed("")));
                 }
             }
             Event::DisplayMath(tex) => {
-                transformed.push(Event::InlineHtml(CowStr::from(math::display_html(&tex))));
+                formulas.push((tex.into_string(), math::FormulaKind::Display));
+                formula_slots.push(transformed.len());
+                transformed.push(Event::InlineHtml(CowStr::Borrowed("")));
             }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
                 if info
@@ -351,6 +360,17 @@ fn render(
     flush_text(&mut pending_text, &mut transformed);
     if let Some(unterminated) = remote_image.take() {
         transformed.push(unterminated.into_event());
+    }
+    // Filling the placeholders keeps every index, so region bounds stay valid.
+    let rendered = math::render_formulas(&formulas, cancel)?;
+    for (slot, html) in formula_slots.into_iter().zip(rendered) {
+        if let Some(event) = transformed.get_mut(slot) {
+            *event = match event {
+                // A ```` ```math ```` block is a block: end it like other block output.
+                Event::Html(_) => Event::Html(CowStr::from(html + "\n")),
+                _ => Event::InlineHtml(CowStr::from(html)),
+            };
+        }
     }
     regions.finish(transformed.len());
     let sanitize_mode = if regions.bounds.is_empty() {
@@ -1344,7 +1364,44 @@ mod tests {
         ),
         "<div>\n\n# Title in an unclosed div\n\nMore <b>bold\n\nand the rest.\n",
         "Plain start.\n\n<!-- <div> comment only -->\n\nPlain end with <br/> a break.\n",
+        concat!(
+            "$$\\begin{equation} a \\label{eq:a} \\end{equation}$$\n\n",
+            "<details>\n<summary>Proof</summary>\n\n",
+            "```math\nb = c \\tag{B}\n```\n\n",
+            "See $\\eqref{eq:a}$ and $\\eqref{eq:c}$.\n\n",
+            "</details>\n\n",
+            "$$\\begin{align} c \\label{eq:c} \\end{align}$$\n",
+        ),
     ];
+
+    #[test]
+    fn numbers_equations_and_links_references_across_the_document() {
+        let md = RAW_HTML_DOCS[RAW_HTML_DOCS.len() - 1];
+        let html = render_markdown_safe(md);
+        for expected in [
+            // Outside the raw-HTML region: renderer output as is.
+            r#"<span class="ov-md-math ov-md-math-display ov-md-math-numbered" data-md-tex="\begin{equation} a \label{eq:a} \end{equation}">"#,
+            r#"id="ov-md-math-eq:a"><mtext>(1)</mtext>"#,
+            // Inside `<details>`, after the whitelist: classes, ids and links survive.
+            r#"<div class="ov-md-math ov-md-math-display ov-md-math-numbered" data-source-line="5" data-md-tex="b = c \tag{B}">"#,
+            "<mtext>(B)</mtext>",
+            r##"<mtext><a href="#ov-md-math-eq:a">(1)</a></mtext>"##,
+            // A forward reference to the equation after the region.
+            r##"<mtext><a href="#ov-md-math-eq:c">(2)</a></mtext>"##,
+            r#"id="ov-md-math-eq:c"><mtext>(2)</mtext>"#,
+        ] {
+            assert!(html.contains(expected), "missing {expected}\n{html}");
+        }
+        assert!(!html.contains("data-md-math-error"), "{html}");
+
+        // A formula that only defines a macro takes no space; later formulas use the macro.
+        let defs = render_markdown_safe("$$\\newcommand{\\vv}{\\mathbf{v}}$$\n\nSpeed $\\vv$.\n");
+        assert!(
+            defs.contains(r#"class="ov-md-math ov-md-math-display ov-md-math-defs""#),
+            "{defs}"
+        );
+        assert!(defs.contains("𝐯"), "{defs}");
+    }
 
     #[test]
     fn region_sanitizing_matches_whole_document_sanitizing() {
