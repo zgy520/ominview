@@ -59,17 +59,38 @@ export function EpubPropertiesModal({
       ? t('epub_viewer.prop_layout_fixed')
       : t('epub_viewer.prop_layout_reflowable');
 
+  const estMinutes =
+    typeof book.total_spine_bytes === 'number' && book.total_spine_bytes > 0
+      ? Math.max(1, Math.round(book.total_spine_bytes / 1800))
+      : null;
+
   const rows: Array<[string, string]> = [
     [t('epub_viewer.prop_author'), book.author || '—'],
     [t('epub_viewer.prop_publisher'), book.publisher || '—'],
     [t('epub_viewer.prop_language'), book.language || '—'],
+    ...(book.epub_version ? [[t('epub_viewer.prop_version'), `EPUB ${book.epub_version}`] as [string, string]] : []),
+    ...(book.pub_date ? [[t('epub_viewer.prop_pub_date'), book.pub_date] as [string, string]] : []),
     [t('epub_viewer.prop_identifier'), book.unique_identifier || '—'],
     [t('epub_viewer.prop_layout'), layoutLabel],
     [
       t('epub_viewer.prop_chapters'),
       new Intl.NumberFormat(i18n.language).format(book.spine_count),
     ],
+    ...(estMinutes !== null
+      ? [
+          [
+            t('epub_viewer.prop_read_time'),
+            t('epub_viewer.read_minutes', {
+              count: estMinutes,
+            }),
+          ] as [string, string],
+        ]
+      : []),
     [t('epub_viewer.prop_file_size'), formatBytes(fileSizeBytes, i18n.language)],
+    ...(book.subjects && book.subjects.length > 0
+      ? [[t('epub_viewer.prop_subjects'), book.subjects.join(', ')] as [string, string]]
+      : []),
+    ...(book.rights ? [[t('epub_viewer.prop_rights'), book.rights] as [string, string]] : []),
   ];
 
   return (

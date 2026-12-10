@@ -27,7 +27,8 @@ pub fn parse_encryption_xml(
         return Ok(map);
     };
     let text = crate::archive::decode_text_bytes(&bytes);
-    let Ok(doc) = Document::parse(&text) else {
+    let clean = crate::opf::strip_harmless_xml_doctype(&text);
+    let Ok(doc) = Document::parse(&clean) else {
         return Err(AppError::unsupported_format());
     };
 

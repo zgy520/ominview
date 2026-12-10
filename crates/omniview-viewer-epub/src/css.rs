@@ -1,19 +1,43 @@
 use crate::archive::resolve_relative_archive_path;
+use std::collections::HashSet;
 
 const RES_PREFIX: &str = "omniview-epub://res/";
+const MAX_IMPORT_DEPTH: usize = 8;
 pub const PUBLISHER_SCOPE_CLASS: &str = ".ov-epub-publisher";
+
+pub type CssImportResolver<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 /// Sanitizes an EPUB CSS stylesheet, rewrites internal `url(...)` references to `omniview-epub://res/`,
 /// strips external URLs/dangerous expressions, adds `font-display: swap` to `@font-face`, and scopes
 /// all style rules under `.ov-epub-publisher` so publisher styles never leak into the app shell.
 pub fn sanitize_and_scope_css(raw_css: &str, css_base_path: &str) -> String {
+    sanitize_and_scope_css_with_imports(raw_css, css_base_path, None)
+}
+
+/// Sanitizes an EPUB CSS stylesheet and expands relative archive-internal `@import` rules
+/// via `resolver` (up to `MAX_IMPORT_DEPTH`, with cycle & duplicate protection).
+pub fn sanitize_and_scope_css_with_imports(
+    raw_css: &str,
+    css_base_path: &str,
+    resolver: Option<&CssImportResolver<'_>>,
+) -> String {
     let no_comments = strip_css_comments(raw_css);
     let mut top_level = String::new();
     let mut layered_rules = String::with_capacity(no_comments.len() + 128);
+    let mut active_stack = HashSet::new();
+    active_stack.insert(css_base_path.to_ascii_lowercase());
+    let mut seen_imports = HashSet::new();
+    let mut ctx = ImportCtx {
+        resolver,
+        depth: 0,
+        active_stack: &mut active_stack,
+        seen_imports: &mut seen_imports,
+    };
     process_stylesheet_block(
         &no_comments,
         css_base_path,
         false,
+        &mut ctx,
         &mut top_level,
         &mut layered_rules,
     );
@@ -27,6 +51,13 @@ pub fn sanitize_and_scope_css(raw_css: &str, css_base_path: &str) -> String {
         out.push_str("}\n");
     }
     out
+}
+
+struct ImportCtx<'a> {
+    resolver: Option<&'a CssImportResolver<'a>>,
+    depth: usize,
+    active_stack: &'a mut HashSet<String>,
+    seen_imports: &'a mut HashSet<String>,
 }
 
 /// Sanitizes an inline `style="..."` attribute value from EPUB XHTML.
@@ -44,6 +75,7 @@ fn process_stylesheet_block(
     src: &str,
     base_path: &str,
     inside_conditional: bool,
+    ctx: &mut ImportCtx<'_>,
     top_level: &mut String,
     out: &mut String,
 ) {
@@ -58,7 +90,10 @@ fn process_stylesheet_block(
             continue;
         }
         if ch == b';' {
-            // Standalone at-rule statement like `@import ...;` or `@charset ...;` — strip external imports safely.
+            let stmt = src[prelude_start..i].trim();
+            if !inside_conditional {
+                try_expand_import(stmt, base_path, ctx, top_level, out);
+            }
             prelude_start = i + 1;
             i += 1;
             continue;
@@ -69,7 +104,7 @@ fn process_stylesheet_block(
             let body = &src[i + 1..block_end];
 
             if prelude.starts_with('@') {
-                handle_at_rule(prelude, body, base_path, top_level, out);
+                handle_at_rule(prelude, body, base_path, ctx, top_level, out);
             } else {
                 let is_root_selector = is_document_root_selector(prelude);
                 let scoped = scope_selector_list(prelude);
@@ -92,10 +127,118 @@ fn process_stylesheet_block(
     }
 }
 
+fn try_expand_import(
+    stmt: &str,
+    base_path: &str,
+    ctx: &mut ImportCtx<'_>,
+    top_level: &mut String,
+    out: &mut String,
+) {
+    let Some(resolver) = ctx.resolver else {
+        return;
+    };
+    if ctx.depth >= MAX_IMPORT_DEPTH {
+        return;
+    }
+    let Some((raw_href, media_query)) = parse_css_import(stmt) else {
+        return;
+    };
+    let lower_href = raw_href.to_ascii_lowercase();
+    if lower_href.is_empty()
+        || lower_href.starts_with("http://")
+        || lower_href.starts_with("https://")
+        || lower_href.starts_with("//")
+        || lower_href.starts_with("data:")
+        || lower_href.starts_with("javascript:")
+        || lower_href.starts_with("vbscript:")
+    {
+        return;
+    }
+    let Some(resolved) = resolve_relative_archive_path(base_path, &raw_href) else {
+        return;
+    };
+    let resolved_lower = resolved.to_ascii_lowercase();
+    if ctx.active_stack.contains(&resolved_lower) {
+        return;
+    }
+    let dedup_key = match &media_query {
+        Some(mq) => format!("{resolved_lower}::{mq}"),
+        None => resolved_lower.clone(),
+    };
+    if !ctx.seen_imports.insert(dedup_key) {
+        return;
+    }
+    let Some(imported_raw) = resolver(&resolved) else {
+        return;
+    };
+    let imported_clean = strip_css_comments(&imported_raw);
+    ctx.active_stack.insert(resolved_lower.clone());
+    ctx.depth += 1;
+    if let Some(mq) = media_query {
+        let mut inner = String::new();
+        process_stylesheet_block(&imported_clean, &resolved, true, ctx, top_level, &mut inner);
+        if !inner.trim().is_empty() {
+            out.push_str("@media ");
+            out.push_str(&mq);
+            out.push_str(" {\n");
+            out.push_str(&inner);
+            out.push_str("}\n");
+        }
+    } else {
+        process_stylesheet_block(&imported_clean, &resolved, false, ctx, top_level, out);
+    }
+    ctx.depth -= 1;
+    ctx.active_stack.remove(&resolved_lower);
+}
+
+fn parse_css_import(stmt: &str) -> Option<(String, Option<String>)> {
+    let trimmed = stmt.trim();
+    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("@import") {
+        return None;
+    }
+    let after_kw = trimmed[7..].trim_start();
+    if after_kw.is_empty() {
+        return None;
+    }
+
+    let (href, rest) = if after_kw.len() >= 4 && after_kw[..4].eq_ignore_ascii_case("url(") {
+        let inner_start = 4;
+        let close_rel = find_closing_paren(&after_kw[inner_start..])?;
+        let raw = after_kw[inner_start..inner_start + close_rel].trim();
+        let unquoted = raw.trim_matches(|c| c == '"' || c == '\'').trim();
+        (
+            unquoted.to_string(),
+            after_kw[inner_start + close_rel + 1..].trim(),
+        )
+    } else {
+        let quote = after_kw
+            .chars()
+            .next()
+            .filter(|c| *c == '"' || *c == '\'')?;
+        let end = skip_quoted(after_kw, 0);
+        if end < 2 || after_kw.as_bytes()[end - 1] != quote as u8 {
+            return None;
+        }
+        let unquoted = after_kw[1..end - 1].trim();
+        (unquoted.to_string(), after_kw[end..].trim())
+    };
+
+    if href.is_empty() {
+        return None;
+    }
+    let media_query = if rest.is_empty() || has_unsafe_css_value(rest) || rest.contains('{') {
+        None
+    } else {
+        Some(rest.to_string())
+    };
+    Some((href, media_query))
+}
+
 fn handle_at_rule(
     prelude: &str,
     body: &str,
     base_path: &str,
+    ctx: &mut ImportCtx<'_>,
     top_level: &mut String,
     out: &mut String,
 ) {
@@ -114,7 +257,7 @@ fn handle_at_rule(
     }
     if lower.starts_with("@media") || lower.starts_with("@supports") {
         let mut inner = String::new();
-        process_stylesheet_block(body, base_path, true, top_level, &mut inner);
+        process_stylesheet_block(body, base_path, true, ctx, top_level, &mut inner);
         if !inner.trim().is_empty() {
             out.push_str(prelude);
             out.push_str(" {\n");
@@ -264,7 +407,7 @@ fn sanitize_declarations(body: &str, base_path: &str, is_root_selector: bool) ->
         if prop.is_empty() || val.is_empty() || has_unsafe_css_value(val) {
             continue;
         }
-        if !is_allowed_css_property(&prop, is_root_selector) {
+        if !is_allowed_css_declaration(&prop, val, is_root_selector) {
             continue;
         }
         if is_neutral_canvas_override(&prop, val) {
@@ -293,6 +436,30 @@ fn is_neutral_canvas_override(prop: &str, val: &str) -> bool {
         return matches!(v, "#000" | "#000000" | "black" | "rgb(0,0,0)");
     }
     false
+}
+
+fn is_allowed_css_declaration(prop: &str, val: &str, is_root_selector: bool) -> bool {
+    if prop.starts_with("--") {
+        return prop.len() > 2
+            && prop
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    }
+
+    if prop == "position" {
+        if is_root_selector {
+            return false;
+        }
+        let norm = val
+            .to_ascii_lowercase()
+            .trim()
+            .trim_end_matches("!important")
+            .trim()
+            .to_string();
+        return matches!(norm.as_str(), "relative" | "static");
+    }
+
+    is_allowed_css_property(prop, is_root_selector)
 }
 
 fn is_allowed_css_property(prop: &str, is_root_selector: bool) -> bool {
@@ -402,10 +569,20 @@ fn is_allowed_css_property(prop: &str, is_root_selector: bool) -> bool {
                 | "align-items"
                 | "justify-content"
                 | "gap"
+                | "row-gap"
+                | "column-gap"
                 | "grid-template-columns"
+                | "transform"
+                | "transform-origin"
                 | "fill"
                 | "stroke"
                 | "stroke-width"
+                | "stroke-dasharray"
+                | "stroke-dashoffset"
+                | "stroke-linecap"
+                | "stroke-linejoin"
+                | "fill-opacity"
+                | "stroke-opacity"
         )
 }
 
@@ -457,6 +634,10 @@ fn rewrite_css_urls(val: &str, base_path: &str, allow_fonts: bool) -> String {
             if !safe_data {
                 return String::new();
             }
+            out.push_str("url(\"");
+            out.push_str(unquoted);
+            out.push_str("\")");
+        } else if unquoted.starts_with('#') {
             out.push_str("url(\"");
             out.push_str(unquoted);
             out.push_str("\")");
@@ -629,5 +810,42 @@ mod tests {
         assert!(clean.contains("color: #b91c1c;"));
         assert!(!clean.contains("position"));
         assert!(!clean.contains("evil.test"));
+    }
+
+    #[test]
+    fn expands_relative_css_imports_preserves_vars_and_relative_position() {
+        let main_css = r#"
+            @import "base.css";
+            @import url("https://tracker.example/ext.css");
+            :root { --note-bg: #eef2ff; }
+            .note {
+                position: relative;
+                background-color: var(--note-bg);
+                fill: url(#grad1);
+            }
+            .pinned { position: fixed; }
+        "#;
+        let base_css = r#"
+            @import "main.css";
+            p { line-height: 1.65; }
+        "#;
+        let out = sanitize_and_scope_css_with_imports(
+            main_css,
+            "OEBPS/styles/main.css",
+            Some(&|path| {
+                if path == "OEBPS/styles/base.css" {
+                    Some(base_css.to_string())
+                } else {
+                    None
+                }
+            }),
+        );
+        assert!(out.contains("line-height: 1.65;"));
+        assert!(!out.contains("tracker.example"));
+        assert!(out.contains("--note-bg: #eef2ff;"));
+        assert!(out.contains("background-color: var(--note-bg);"));
+        assert!(out.contains("position: relative;"));
+        assert!(!out.contains("position: fixed;"));
+        assert!(out.contains("url(\"#grad1\")"));
     }
 }

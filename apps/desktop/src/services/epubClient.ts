@@ -27,11 +27,19 @@ export const epubClient = {
     caseSensitive = false,
     maxHits = 200,
     requestId = 0,
+    wholeWord = false,
+    spineIndex: number | null = null,
   ): Promise<EpubSearchResponse> {
     return docClient.docInvoke<EpubSearchResponse>(
       docId,
       'epub.search',
-      { query, case_sensitive: caseSensitive, max_hits: maxHits },
+      {
+        query,
+        case_sensitive: caseSensitive,
+        whole_word: wholeWord,
+        max_hits: maxHits,
+        spine_index: spineIndex,
+      },
       requestId,
     );
   },

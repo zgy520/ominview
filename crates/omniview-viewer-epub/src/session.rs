@@ -1,11 +1,11 @@
 use crate::archive::{decode_text_bytes, mime_for_path, normalize_archive_path, EpubArchive};
-use crate::cfi::parse_epub_cfi_full;
+use crate::cfi::{parse_epub_cfi_extended, parse_epub_cfi_full};
 use crate::font::deobfuscate_font;
 use crate::opf::{parse_epub_package, EpubPackage, EpubSpineItem, EpubTocItem};
 use crate::sanitize::{process_chapter_xhtml, sanitize_chapter_html};
 use crate::search::{
-    build_context_snippet, extract_block_texts, extract_chapter_plain_text, search_epub_book,
-    EpubSearchResponse,
+    build_context_snippet, extract_block_texts, extract_chapter_plain_text,
+    search_epub_book_with_options, ChapterBlockCache, EpubSearchOptions, EpubSearchResponse,
 };
 use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
@@ -35,6 +35,16 @@ pub struct EpubBookInfo {
     pub spine: Vec<EpubSpineItem>,
     pub toc: Vec<EpubTocItem>,
     pub landmarks: Vec<EpubTocItem>,
+    #[serde(default)]
+    pub page_list: Vec<EpubTocItem>,
+    #[serde(default)]
+    pub epub_version: String,
+    #[serde(default)]
+    pub pub_date: String,
+    #[serde(default)]
+    pub rights: String,
+    #[serde(default)]
+    pub subjects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +55,8 @@ pub struct EpubChapterContent {
     pub html: String,
     pub css: String,
     pub is_fixed_layout: bool,
+    #[serde(default)]
+    pub fixed_viewport: Option<[u32; 2]>,
     pub prev_index: Option<usize>,
     pub next_index: Option<usize>,
 }
@@ -55,6 +67,8 @@ pub struct EpubResolvedLocation {
     pub block_index: usize,
     #[serde(default)]
     pub char_offset: Option<usize>,
+    #[serde(default)]
+    pub fragment: Option<String>,
 }
 
 struct ChapterLruCache {
@@ -112,6 +126,7 @@ pub struct EpubViewerSession {
     archive: EpubArchive,
     package: EpubPackage,
     chapter_cache: Mutex<ChapterLruCache>,
+    search_block_cache: ChapterBlockCache,
 }
 
 impl EpubViewerSession {
@@ -122,6 +137,7 @@ impl EpubViewerSession {
             archive,
             package,
             chapter_cache: Mutex::new(ChapterLruCache::new()),
+            search_block_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -142,6 +158,11 @@ impl EpubViewerSession {
             spine: self.package.spine.clone(),
             toc: self.package.toc.clone(),
             landmarks: self.package.landmarks.clone(),
+            page_list: self.package.page_list.clone(),
+            epub_version: self.package.epub_version.clone(),
+            pub_date: self.package.pub_date.clone(),
+            rights: self.package.rights.clone(),
+            subjects: self.package.subjects.clone(),
         }
     }
 
@@ -193,6 +214,11 @@ impl EpubViewerSession {
             html: processed.html,
             css: processed.css,
             is_fixed_layout,
+            fixed_viewport: if is_fixed_layout {
+                processed.viewport
+            } else {
+                None
+            },
             prev_index,
             next_index,
         };
@@ -202,12 +228,13 @@ impl EpubViewerSession {
     }
 
     pub fn resolve_cfi(&self, cfi: &str) -> Result<EpubResolvedLocation, AppError> {
-        if let Some((spine_idx, block_idx, char_offset)) = parse_epub_cfi_full(cfi) {
-            if spine_idx < self.package.spine.len() {
+        if let Some(parsed) = parse_epub_cfi_extended(cfi) {
+            if parsed.spine_index < self.package.spine.len() {
                 return Ok(EpubResolvedLocation {
-                    spine_index: spine_idx,
-                    block_index: block_idx,
-                    char_offset,
+                    spine_index: parsed.spine_index,
+                    block_index: parsed.block_index,
+                    char_offset: parsed.char_offset,
+                    fragment: parsed.fragment,
                 });
             }
         }
@@ -215,6 +242,7 @@ impl EpubViewerSession {
             spine_index: 0,
             block_index: 0,
             char_offset: None,
+            fragment: None,
         })
     }
 
@@ -225,26 +253,64 @@ impl EpubViewerSession {
         max_hits: Option<usize>,
         cancel: &CancelToken,
     ) -> EpubSearchResponse {
-        search_epub_book(
-            &self.archive,
-            &self.package,
+        self.search_with_options(
             query,
-            case_sensitive,
-            max_hits,
+            EpubSearchOptions {
+                case_sensitive,
+                whole_word: false,
+                max_hits,
+                spine_index: None,
+            },
             cancel,
         )
     }
 
+    pub fn search_with_options(
+        &self,
+        query: &str,
+        opts: EpubSearchOptions,
+        cancel: &CancelToken,
+    ) -> EpubSearchResponse {
+        search_epub_book_with_options(
+            &self.archive,
+            &self.package,
+            Some(&self.search_block_cache),
+            query,
+            opts,
+            cancel,
+        )
+    }
+
+    pub fn search_cache_len(&self) -> usize {
+        self.search_block_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
     pub fn read_resource(&self, internal_path: &str) -> Result<(Vec<u8>, &'static str), AppError> {
+        let (bytes, mime) = self.read_resource_arc(internal_path)?;
+        Ok((bytes.to_vec(), mime))
+    }
+
+    pub fn read_resource_arc(
+        &self,
+        internal_path: &str,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError> {
         let normalized = normalize_archive_path(internal_path)
             .ok_or_else(|| AppError::invalid_uri(&format!("epub resource: {internal_path}")))?;
-        let mut bytes = self.archive.read_entry(&normalized)?;
+        let mut bytes = self.archive.read_resource_arc(&normalized)?;
         if let Some(&obf_kind) = self
             .package
             .font_obfuscation
             .get(&normalized.to_ascii_lowercase())
         {
-            bytes = deobfuscate_font(obf_kind, &self.package.unique_identifier, bytes);
+            let plain = deobfuscate_font(
+                obf_kind,
+                &self.package.unique_identifier,
+                bytes.to_vec(),
+            );
+            bytes = Arc::from(plain.into_boxed_slice());
         }
         let mime = mime_for_path(&normalized);
         Ok((bytes, mime))
@@ -259,8 +325,8 @@ impl AssetProvider for EpubViewerSession {
         _ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let internal_path = sub_path.trim_start_matches('/');
-        let (bytes, mime) = self.read_resource(internal_path)?;
-        Ok(AssetPayload::from_vec(bytes, mime))
+        let (bytes, mime) = self.read_resource_arc(internal_path)?;
+        Ok(AssetPayload::from_arc(bytes, mime))
     }
 }
 
@@ -280,7 +346,11 @@ struct SearchArgs {
     #[serde(default)]
     case_sensitive: bool,
     #[serde(default)]
+    whole_word: bool,
+    #[serde(default)]
     max_hits: Option<usize>,
+    #[serde(default)]
+    spine_index: Option<usize>,
 }
 
 impl DocumentSession for EpubViewerSession {
@@ -431,10 +501,14 @@ impl DocumentSession for EpubViewerSession {
             "epub.search" => {
                 let args: SearchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.search: {e}")))?;
-                to_json(serde_json::to_value(self.search(
+                to_json(serde_json::to_value(self.search_with_options(
                     &args.query,
-                    args.case_sensitive,
-                    args.max_hits,
+                    EpubSearchOptions {
+                        case_sensitive: args.case_sensitive,
+                        whole_word: args.whole_word,
+                        max_hits: args.max_hits,
+                        spine_index: args.spine_index,
+                    },
                     &ctx.cancel,
                 )))
             }

@@ -5,6 +5,8 @@ use crate::sanitize::sanitize_chapter_html;
 use memchr::memmem;
 use omniview_core::CancelToken;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 const DEFAULT_MAX_HITS: usize = 200;
 
@@ -80,12 +82,65 @@ pub fn extract_chapter_plain_text(sanitized_html: &str) -> String {
         .join("\n")
 }
 
+pub type ChapterBlockCache = Mutex<HashMap<usize, Arc<Vec<(usize, String)>>>>;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EpubSearchOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub max_hits: Option<usize>,
+    pub spine_index: Option<usize>,
+}
+
 pub fn search_epub_book(
     archive: &EpubArchive,
     package: &EpubPackage,
     query: &str,
     case_sensitive: bool,
     max_hits: Option<usize>,
+    cancel: &CancelToken,
+) -> EpubSearchResponse {
+    search_epub_book_cached(
+        archive,
+        package,
+        None,
+        query,
+        case_sensitive,
+        max_hits,
+        cancel,
+    )
+}
+
+pub fn search_epub_book_cached(
+    archive: &EpubArchive,
+    package: &EpubPackage,
+    block_cache: Option<&ChapterBlockCache>,
+    query: &str,
+    case_sensitive: bool,
+    max_hits: Option<usize>,
+    cancel: &CancelToken,
+) -> EpubSearchResponse {
+    search_epub_book_with_options(
+        archive,
+        package,
+        block_cache,
+        query,
+        EpubSearchOptions {
+            case_sensitive,
+            whole_word: false,
+            max_hits,
+            spine_index: None,
+        },
+        cancel,
+    )
+}
+
+pub fn search_epub_book_with_options(
+    archive: &EpubArchive,
+    package: &EpubPackage,
+    block_cache: Option<&ChapterBlockCache>,
+    query: &str,
+    opts: EpubSearchOptions,
     cancel: &CancelToken,
 ) -> EpubSearchResponse {
     let trimmed = query.trim();
@@ -98,13 +153,18 @@ pub fn search_epub_book(
         };
     }
 
-    let cap = max_hits.unwrap_or(DEFAULT_MAX_HITS).clamp(1, 1000);
+    let cap = opts.max_hits.unwrap_or(DEFAULT_MAX_HITS).clamp(1, 1000);
     let mut hits = Vec::new();
     let mut truncated = false;
     let mut scanned_chapters = 0usize;
     let mut cancelled = false;
 
     for (spine_index, spine_item) in package.spine.iter().enumerate() {
+        if let Some(target_spine) = opts.spine_index {
+            if spine_index != target_spine {
+                continue;
+            }
+        }
         if cancel.is_cancelled() {
             cancelled = true;
             break;
@@ -115,12 +175,32 @@ pub fn search_epub_book(
         }
         scanned_chapters += 1;
 
-        let Ok(raw_bytes) = archive.read_entry_arc(&spine_item.href) else {
-            continue;
+        let cached_blocks = block_cache.and_then(|cache| {
+            cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&spine_index)
+                .cloned()
+        });
+
+        let blocks: Arc<Vec<(usize, String)>> = match cached_blocks {
+            Some(hit) => hit,
+            None => {
+                let Ok(raw_bytes) = archive.read_entry_arc(&spine_item.href) else {
+                    continue;
+                };
+                let raw_text = decode_text_bytes(&raw_bytes);
+                let sanitized = sanitize_chapter_html(&raw_text, &spine_item.href);
+                let extracted = Arc::new(extract_block_texts(&sanitized));
+                if let Some(cache) = block_cache {
+                    cache
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(spine_index, Arc::clone(&extracted));
+                }
+                extracted
+            }
         };
-        let raw_text = decode_text_bytes(&raw_bytes);
-        let sanitized = sanitize_chapter_html(&raw_text, &spine_item.href);
-        let blocks = extract_block_texts(&sanitized);
 
         let chapter_title = package
             .toc
@@ -129,12 +209,17 @@ pub fn search_epub_book(
             .map(|t| t.title.clone())
             .unwrap_or_else(|| spine_item.id.clone());
 
-        for (block_index, block_text) in blocks {
+        for (block_index, block_text) in blocks.iter() {
             if cancel.is_cancelled() {
                 cancelled = true;
                 break;
             }
-            let matches = find_matches_in_text(&block_text, trimmed, case_sensitive);
+            let matches = find_matches_in_text_opts(
+                block_text,
+                trimmed,
+                opts.case_sensitive,
+                opts.whole_word,
+            );
             for (occ_idx, (byte_start, byte_end)) in matches.into_iter().enumerate() {
                 if hits.len() >= cap {
                     truncated = true;
@@ -142,16 +227,21 @@ pub fn search_epub_book(
                 }
                 let char_offset = block_text[..byte_start].chars().count();
                 let match_text = block_text[byte_start..byte_end].to_string();
-                let snippet = build_context_snippet(&block_text, byte_start, byte_end, 44);
+                let snippet = build_context_snippet(
+                    block_text,
+                    byte_start,
+                    end_byte_clamped(byte_end, block_text.len()),
+                    44,
+                );
                 hits.push(EpubSearchHit {
                     spine_index,
                     chapter_title: chapter_title.clone(),
-                    block_index,
+                    block_index: *block_index,
                     occurrence_in_block: occ_idx,
                     char_offset,
                     snippet,
                     match_text,
-                    cfi: format_epub_cfi_offset(spine_index, block_index, Some(char_offset)),
+                    cfi: format_epub_cfi_offset(spine_index, *block_index, Some(char_offset)),
                 });
             }
             if truncated || cancelled {
@@ -171,7 +261,46 @@ pub fn search_epub_book(
     }
 }
 
+#[inline]
+fn end_byte_clamped(end: usize, len: usize) -> usize {
+    end.min(len)
+}
+
+#[cfg(test)]
 fn find_matches_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    find_matches_in_text_opts(text, query, case_sensitive, false)
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn passes_word_boundary(text: &str, query: &str, byte_start: usize, byte_end: usize) -> bool {
+    let check_left = query.chars().next().is_some_and(is_word_char);
+    let check_right = query.chars().next_back().is_some_and(is_word_char);
+    if check_left {
+        if let Some(prev) = text[..byte_start].chars().next_back() {
+            if is_word_char(prev) {
+                return false;
+            }
+        }
+    }
+    if check_right {
+        if let Some(next) = text[byte_end..].chars().next() {
+            if is_word_char(next) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn find_matches_in_text_opts(
+    text: &str,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if case_sensitive {
         let finder = memmem::Finder::new(query.as_bytes());
@@ -182,7 +311,9 @@ fn find_matches_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(u
             };
             let start = cursor + rel;
             let end = start + query.len();
-            out.push((start, end));
+            if !whole_word || passes_word_boundary(text, query, start, end) {
+                out.push((start, end));
+            }
             cursor = end.max(cursor + 1);
         }
         return out;
@@ -220,6 +351,7 @@ fn find_matches_in_text(text: &str, query: &str, case_sensitive: bool) -> Vec<(u
             if orig_start < orig_end
                 && text.is_char_boundary(orig_start)
                 && text.is_char_boundary(orig_end)
+                && (!whole_word || passes_word_boundary(text, query, orig_start, orig_end))
             {
                 out.push((orig_start, orig_end));
             }
@@ -278,7 +410,7 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
                 .unwrap_or("");
             let is_closing = lower_tag.starts_with('/');
 
-            if tag_name == "rt" || tag_name == "rp" {
+            if matches!(tag_name, "rt" | "rp" | "annotation") {
                 if is_closing {
                     skip_ruby_depth = skip_ruby_depth.saturating_sub(1);
                 } else if !lower_tag.ends_with('/') {
@@ -308,24 +440,38 @@ pub fn strip_html_to_plain_text(html: &str) -> String {
             i += gt_rel + 1;
             continue;
         }
-        if skip_ruby_depth == 0 {
-            if bytes[i] == b'&' {
-                if let Some(semi_rel) = html[i..html.len().min(i + 12)].find(';') {
-                    let entity = &html[i + 1..i + semi_rel];
-                    if let Some(decoded) = decode_html_entity(entity) {
-                        raw.push(decoded);
-                        i += semi_rel + 1;
-                        continue;
-                    }
+        if skip_ruby_depth == 0 && bytes[i] == b'&' {
+            let max_end = bytes.len().min(i + 12);
+            let mut semi_idx = None;
+            let mut k = i + 1;
+            while k < max_end {
+                let b = bytes[k];
+                if b == b';' {
+                    semi_idx = Some(k);
+                    break;
+                }
+                // XML/HTML entities are strictly ASCII alphanumeric or `#x...`.
+                if !b.is_ascii_alphanumeric() && b != b'#' {
+                    break;
+                }
+                k += 1;
+            }
+            if let Some(end_idx) = semi_idx {
+                let entity = &html[i + 1..end_idx];
+                if let Some(decoded) = decode_html_entity(entity) {
+                    raw.push(decoded);
+                    i = end_idx + 1;
+                    continue;
                 }
             }
-            if let Some(ch) = html[i..].chars().next() {
-                raw.push(ch);
-                i += ch.len_utf8();
-                continue;
-            }
         }
-        i += 1;
+        let Some(ch) = html[i..].chars().next() else {
+            break;
+        };
+        if skip_ruby_depth == 0 {
+            raw.push(ch);
+        }
+        i += ch.len_utf8();
     }
 
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -371,5 +517,138 @@ mod tests {
             &"Zero-Copy Streaming and zero-copy I/O"[matches[0].0..matches[0].1],
             "Zero-Copy"
         );
+    }
+
+    #[test]
+    fn search_populates_and_reuses_block_cache() {
+        use crate::opf::{EpubPackage, EpubSpineItem};
+        use omniview_core::ResourceHandle;
+        use std::io::{Cursor, Read, Write};
+        use zip::write::SimpleFileOptions;
+
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, omniview_core::AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(
+                &self,
+            ) -> Result<Box<dyn omniview_core::ReadSeek + Send>, omniview_core::AppError>
+            {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            w.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            w.write_all(
+                b"<html><body><p>Learn <code>Rust</code> programming fast</p></body></html>",
+            )
+            .unwrap();
+            w.finish().unwrap();
+        }
+        let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
+        let pkg = EpubPackage {
+            title: "Test".into(),
+            author: "".into(),
+            language: "en".into(),
+            publisher: "".into(),
+            description: "".into(),
+            unique_identifier: "id-1".into(),
+            cover_href: None,
+            page_progression: "ltr".into(),
+            rendition_layout: "reflowable".into(),
+            spine: vec![EpubSpineItem {
+                index: 0,
+                id: "ch1".into(),
+                href: "OEBPS/ch1.xhtml".into(),
+                media_type: "application/xhtml+xml".into(),
+                linear: true,
+                properties: String::new(),
+                byte_len: 70,
+            }],
+            toc: vec![],
+            landmarks: vec![],
+            page_list: vec![],
+            epub_version: "3.0".into(),
+            pub_date: "2026-01-01".into(),
+            rights: "CC-BY".into(),
+            subjects: vec!["Rust".into()],
+            font_obfuscation: HashMap::new(),
+        };
+
+        let cache: ChapterBlockCache = Mutex::new(HashMap::new());
+        let cancel = CancelToken::new();
+        let first = search_epub_book_cached(
+            &archive,
+            &pkg,
+            Some(&cache),
+            "Rust programming",
+            false,
+            None,
+            &cancel,
+        );
+        assert_eq!(first.hits.len(), 1);
+        assert_eq!(cache.lock().unwrap().len(), 1);
+
+        let second =
+            search_epub_book_cached(&archive, &pkg, Some(&cache), "fast", false, None, &cancel);
+        assert_eq!(second.hits.len(), 1);
+        assert_eq!(cache.lock().unwrap().len(), 1);
+
+        // Whole-word check: "gram" must NOT match "programming", while "Rust" matches
+        let whole_miss = search_epub_book_with_options(
+            &archive,
+            &pkg,
+            Some(&cache),
+            "gram",
+            EpubSearchOptions {
+                case_sensitive: false,
+                whole_word: true,
+                max_hits: None,
+                spine_index: Some(0),
+            },
+            &cancel,
+        );
+        assert_eq!(whole_miss.hits.len(), 0);
+
+        let whole_hit = search_epub_book_with_options(
+            &archive,
+            &pkg,
+            Some(&cache),
+            "Rust",
+            EpubSearchOptions {
+                case_sensitive: false,
+                whole_word: true,
+                max_hits: None,
+                spine_index: Some(0),
+            },
+            &cancel,
+        );
+        assert_eq!(whole_hit.hits.len(), 1);
+    }
+
+    #[test]
+    fn strip_html_handles_ampersands_and_ruby_adjacent_to_multibyte_utf8_and_skips_annotations() {
+        let html = r#"<p data-ov-block="0">A & B ∈ ℝ and 2 &lt; x & y; <ruby>日本語<rt>にほんご</rt></ruby> <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">\frac{x}{1}</annotation></semantics></math></p>"#;
+        let blocks = extract_block_texts(html);
+        assert_eq!(blocks.len(), 1);
+        let plain = &blocks[0].1;
+        assert!(plain.contains("A & B ∈ ℝ and 2 < x & y;"));
+        assert!(plain.contains("日本語"));
+        assert!(!plain.contains("にほんご"));
+        assert!(!plain.contains("\\frac"));
     }
 }

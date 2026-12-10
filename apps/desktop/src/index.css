@@ -1184,13 +1184,43 @@ body,
   }
 }
 
+.ov-scrollbar-none {
+  scrollbar-width: none;
+}
+.ov-scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 .ov-epub-content {
   overflow-wrap: anywhere;
   word-break: break-word;
   line-break: strict;
 }
-.ov-epub-paginated > :first-child {
+.ov-epub-content[data-ov-hyphens="auto"] {
+  hyphens: auto;
+}
+.ov-epub-content[data-ov-align="justify"] p {
+  text-align: justify;
+}
+.ov-epub-content[data-ov-align="start"] p {
+  text-align: start;
+}
+.ov-epub-content[data-ov-measure="narrow"].ov-epub-paginated-single > * {
+  max-inline-size: 56ch;
+  margin-inline: auto;
+}
+.ov-epub-content[data-ov-measure="normal"].ov-epub-paginated-single > * {
+  max-inline-size: 68ch;
+  margin-inline: auto;
+}
+.ov-epub-paginated > :first-child,
+.ov-epub-paginated > div:first-child > :first-child,
+.ov-epub-paginated > section:first-child > :first-child {
   margin-block-start: 0;
+}
+.ov-epub-content sup,
+.ov-epub-content sub {
+  line-height: 0;
 }
 .ov-epub-paginated img,
 .ov-epub-paginated svg {
@@ -1238,6 +1268,22 @@ body,
 .ov-epub-content figure { margin-block: 0.85em; text-align: center; }
 .ov-epub-content figcaption { font-size: 0.85em; color: var(--ov-muted); margin-top: 0.25em; }
 .ov-epub-content img { max-width: 100%; height: auto; display: inline-block; border-radius: 0.25rem; cursor: zoom-in; }
+.ov-epub-content img[style*="height"],
+.ov-epub-content img[data-ov-eq-img] {
+  width: auto;
+}
+.ov-epub-content img[data-ov-eq-img="inline"] {
+  cursor: text;
+  border-radius: 0;
+}
+[data-theme="paper"] .ov-epub-content img[data-ov-eq-img],
+[data-theme="sepia"] .ov-epub-content img[data-ov-eq-img] {
+  mix-blend-mode: multiply;
+}
+[data-theme="dark"] .ov-epub-content img[data-ov-eq-img] {
+  filter: invert(1) hue-rotate(180deg) contrast(1.08) brightness(0.9);
+  mix-blend-mode: screen;
+}
 .ov-epub-content svg { cursor: zoom-in; }
 .ov-epub-code-wrap { position: relative; margin-block: 0.65em; }
 .ov-epub-code-wrap pre { margin-block: 0; }
@@ -1263,20 +1309,40 @@ mark.ov-epub-hit-active {
 }
 .ov-epub-content blockquote { border-inline-start: 3px solid var(--ov-accent); padding-inline-start: 0.85em; color: var(--ov-muted); margin-block: 0.65em; }
 .ov-epub-content table { width: 100%; max-width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 0.75em; font-size: 0.9em; }
+.ov-epub-table-wrap { max-width: 100%; overflow-x: auto; margin-block: 0.75em; break-inside: avoid; }
+.ov-epub-content .ov-epub-table-wrap > table { width: auto; min-width: 100%; max-width: none; table-layout: auto; margin-block: 0; }
 .ov-epub-content th, .ov-epub-content td { border: 1px solid var(--ov-border); padding: 0.4rem 0.6rem; text-align: start; }
 .ov-epub-content th { background: var(--ov-surface); font-weight: 600; }
 .ov-epub-content a { color: var(--ov-accent); text-decoration: underline; }
 .ov-epub-content ruby { ruby-position: over; }
 .ov-epub-content rt { font-size: 0.56em; color: var(--ov-muted); }
+.ov-epub-content math {
+  font-family: math, "Cambria Math", "STIX Two Math", "Latin Modern Math", serif;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.ov-epub-content math[display="block"] {
+  display: block math;
+  margin-block: 0.65em;
+  padding-block: 0.25em;
+}
+.ov-epub-paginated math {
+  break-inside: avoid;
+}
 
-/* Dark theme adaptive contrast guard for publisher-styled EPUBs (beats @layer ov-epub-pub) */
-[data-theme="dark"] .ov-epub-publisher :where(p, div, section, article, span, li, dt, dd, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th) {
+/* Dark & sepia theme adaptive contrast guard for publisher-styled EPUBs (beats @layer ov-epub-pub) */
+[data-theme="dark"] .ov-epub-publisher :where(p, div, section, article, span:not(pre *, code *), li, dt, dd, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th) {
   color: inherit;
   background-color: transparent;
 }
-[data-theme="dark"] .ov-epub-publisher :where(pre, code) {
+[data-theme="dark"] .ov-epub-publisher :where(pre, code),
+[data-theme="sepia"] .ov-epub-publisher pre {
   color: var(--ov-fg);
   background-color: var(--ov-surface);
+}
+[data-theme="dark"] .ov-epub-publisher :where(pre, code) span {
+  background-color: transparent;
 }
 
 .ov-epub-fixed-layout svg,

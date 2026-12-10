@@ -59,6 +59,7 @@ class TestGenerators(unittest.TestCase):
             )
             self.assertTrue(any(r["file"] == "epubs/standard_multichapter.epub" for r in rec1))
             self.assertTrue(any(r["file"] == "epubs/vertical_ruby_cjk.epub" for r in rec1))
+            self.assertTrue(any(r["file"] == "epubs/media_av_sample.epub" for r in rec1))
 
     def test_pdf_smoke_generation_is_deterministic(self) -> None:
         with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:

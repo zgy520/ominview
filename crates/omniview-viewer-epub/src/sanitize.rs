@@ -2,7 +2,7 @@ use crate::archive::{decode_text_bytes, resolve_relative_archive_path, EpubArchi
 pub use crate::cfi::{
     format_epub_cfi, format_epub_cfi_offset, parse_epub_cfi, parse_epub_cfi_full,
 };
-use crate::css::{sanitize_and_scope_css, sanitize_inline_style};
+use crate::css::{sanitize_and_scope_css_with_imports, sanitize_inline_style};
 use ammonia::{Builder, UrlRelative};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -13,6 +13,7 @@ const RES_PREFIX: &str = "omniview-epub://res/";
 pub struct ProcessedChapter {
     pub html: String,
     pub css: String,
+    pub viewport: Option<[u32; 2]>,
 }
 
 fn has_scheme_or_protocol_rel(url: &str) -> bool {
@@ -30,15 +31,69 @@ fn has_scheme_or_protocol_rel(url: &str) -> bool {
 }
 
 /// Processes a full chapter XHTML document: extracts & sanitizes linked `<link rel="stylesheet">`
-/// and `<style>` CSS into scoped `.ov-epub-publisher` rules, and sanitizes body HTML/SVG.
+/// and `<style>` CSS into scoped `.ov-epub-publisher` rules, extracts fixed-layout viewport
+/// dimensions if declared, and sanitizes body HTML/SVG/MathML.
 pub fn process_chapter_xhtml(
     raw_xhtml: &str,
     chapter_path: &str,
     archive: &EpubArchive,
 ) -> ProcessedChapter {
     let css = extract_and_sanitize_chapter_css(raw_xhtml, chapter_path, archive);
+    let viewport = extract_viewport_dimensions(raw_xhtml);
     let html = sanitize_chapter_html(raw_xhtml, chapter_path);
-    ProcessedChapter { html, css }
+    ProcessedChapter {
+        html,
+        css,
+        viewport,
+    }
+}
+
+/// Extracts fixed-layout `<meta name="viewport" content="width=..., height=...">` dimensions.
+pub fn extract_viewport_dimensions(raw_xhtml: &str) -> Option<[u32; 2]> {
+    let lower = raw_xhtml.to_ascii_lowercase();
+    let head_slice = if let Some(h_start) = lower.find("<head") {
+        let end = lower[h_start..]
+            .find("</head>")
+            .map(|e| h_start + e)
+            .unwrap_or(raw_xhtml.len().min(h_start + 8192));
+        &raw_xhtml[h_start..end]
+    } else {
+        let end = lower.find("<body").unwrap_or(raw_xhtml.len().min(8192));
+        &raw_xhtml[..end]
+    };
+
+    for tag in scan_tags(head_slice, "meta") {
+        let name = extract_attr(tag, "name").unwrap_or_default();
+        if !name.eq_ignore_ascii_case("viewport") {
+            continue;
+        }
+        let Some(content) = extract_attr(tag, "content") else {
+            continue;
+        };
+        let mut width: Option<u32> = None;
+        let mut height: Option<u32> = None;
+        for part in content.split([',', ';']) {
+            let Some((k_raw, v_raw)) = part.split_once('=') else {
+                continue;
+            };
+            let k = k_raw.trim().to_ascii_lowercase();
+            let v_str = v_raw.trim().trim_end_matches("px").trim();
+            if let Ok(num) = v_str.parse::<f32>() {
+                if num.is_finite() && (50.0..=10_000.0).contains(&num) {
+                    let rounded = num.round() as u32;
+                    if k == "width" {
+                        width = Some(rounded);
+                    } else if k == "height" {
+                        height = Some(rounded);
+                    }
+                }
+            }
+        }
+        if let (Some(w), Some(h)) = (width, height) {
+            return Some([w, h]);
+        }
+    }
+    None
 }
 
 fn extract_and_sanitize_chapter_css(
@@ -59,6 +114,13 @@ fn extract_and_sanitize_chapter_css(
     } else {
         let end = lower.find("<body").unwrap_or(raw_xhtml.len().min(8192));
         &raw_xhtml[..end]
+    };
+
+    let resolver = |path: &str| -> Option<String> {
+        archive
+            .read_entry_arc(path)
+            .ok()
+            .map(|bytes| decode_text_bytes(&bytes))
     };
 
     let mut seen_css = HashSet::new();
@@ -86,7 +148,7 @@ fn extract_and_sanitize_chapter_css(
         }
         if let Ok(css_bytes) = archive.read_entry_arc(&resolved) {
             let css_text = decode_text_bytes(&css_bytes);
-            let scoped = sanitize_and_scope_css(&css_text, &resolved);
+            let scoped = sanitize_and_scope_css_with_imports(&css_text, &resolved, Some(&resolver));
             if !scoped.trim().is_empty() {
                 combined.push_str(&scoped);
             }
@@ -105,7 +167,7 @@ fn extract_and_sanitize_chapter_css(
             break;
         };
         let style_raw = &raw_xhtml[content_start..content_start + close_rel];
-        let scoped = sanitize_and_scope_css(style_raw, chapter_path);
+        let scoped = sanitize_and_scope_css_with_imports(style_raw, chapter_path, Some(&resolver));
         if !scoped.trim().is_empty() {
             combined.push_str(&scoped);
         }
@@ -174,8 +236,78 @@ fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
     None
 }
 
+/// MathML Core elements allowed inside EPUB chapters (`annotation-xml` is excluded
+/// because it can embed arbitrary HTML).
+const MATHML_TAGS: &[&str] = &[
+    "math",
+    "semantics",
+    "annotation",
+    "mrow",
+    "mi",
+    "mn",
+    "mo",
+    "ms",
+    "mtext",
+    "mspace",
+    "msub",
+    "msup",
+    "msubsup",
+    "munder",
+    "mover",
+    "munderover",
+    "mmultiscripts",
+    "mprescripts",
+    "none",
+    "mfrac",
+    "msqrt",
+    "mroot",
+    "mstyle",
+    "mpadded",
+    "mphantom",
+    "menclose",
+    "merror",
+    "mtable",
+    "mtr",
+    "mtd",
+];
+
+const MATHML_ATTRIBUTES: &[&str] = &[
+    "xmlns",
+    "display",
+    "displaystyle",
+    "scriptlevel",
+    "mathvariant",
+    "mathcolor",
+    "mathbackground",
+    "mathsize",
+    "stretchy",
+    "symmetric",
+    "largeop",
+    "movablelimits",
+    "accent",
+    "accentunder",
+    "lspace",
+    "rspace",
+    "minsize",
+    "maxsize",
+    "form",
+    "fence",
+    "separator",
+    "linethickness",
+    "width",
+    "height",
+    "depth",
+    "voffset",
+    "notation",
+    "columnspan",
+    "rowspan",
+    "columnalign",
+    "rowalign",
+    "encoding",
+];
+
 /// Sanitizes chapter XHTML strictly via `ammonia`, blocks all scripts/event handlers and
-/// external tracking images, preserves safe semantics/CSS classes/inline styles/SVG diagrams,
+/// external tracking images, preserves safe semantics/CSS classes/inline styles/SVG/MathML,
 /// rewrites internal links/assets, and annotates blocks for CFI.
 pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
     let body = extract_body_inner(raw_xhtml);
@@ -198,7 +330,7 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         "main",
         "mark",
         "time",
-        // Safe inline SVG subset for diagrams & cover wrappers
+        // Safe inline SVG subset for diagrams, callouts & cover wrappers
         "svg",
         "g",
         "path",
@@ -215,7 +347,24 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         "image",
         "symbol",
         "desc",
+        "title",
+        "lineargradient",
+        "linearGradient",
+        "radialgradient",
+        "radialGradient",
+        "stop",
+        "clippath",
+        "clipPath",
+        "marker",
+        "pattern",
+        "mask",
+        // HTML5 archive-internal audio/video playback (no autoplay, no external URLs)
+        "audio",
+        "video",
+        "source",
+        "track",
     ]);
+    builder.add_tags(MATHML_TAGS.iter().copied());
 
     builder.add_generic_attributes([
         "id",
@@ -229,9 +378,21 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         "data-ov-block",
     ]);
 
+    for &tag in MATHML_TAGS {
+        builder.add_tag_attributes(tag, MATHML_ATTRIBUTES.iter().copied());
+    }
+
     builder.add_tag_attributes(
         "svg",
-        ["viewbox", "width", "height", "preserveaspectratio", "xmlns"],
+        [
+            "viewbox",
+            "viewBox",
+            "width",
+            "height",
+            "preserveaspectratio",
+            "preserveAspectRatio",
+            "xmlns",
+        ],
     );
     builder.add_tag_attributes(
         "image",
@@ -243,6 +404,8 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "width",
             "height",
             "preserveaspectratio",
+            "preserveAspectRatio",
+            "opacity",
         ],
     );
     builder.add_tag_attributes("use", ["href", "xlink:href", "x", "y", "width", "height"]);
@@ -251,10 +414,21 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         [
             "d",
             "fill",
+            "fill-opacity",
+            "fill-rule",
             "stroke",
             "stroke-width",
+            "stroke-dasharray",
+            "stroke-dashoffset",
+            "stroke-opacity",
             "stroke-linecap",
             "stroke-linejoin",
+            "opacity",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
+            "clip-path",
+            "mask",
             "transform",
         ],
     );
@@ -268,14 +442,46 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "width",
             "height",
             "fill",
+            "fill-opacity",
             "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "stroke-opacity",
+            "opacity",
+            "clip-path",
             "transform",
         ],
     );
-    builder.add_tag_attributes("circle", ["cx", "cy", "r", "fill", "stroke", "transform"]);
+    builder.add_tag_attributes(
+        "circle",
+        [
+            "cx",
+            "cy",
+            "r",
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "transform",
+        ],
+    );
     builder.add_tag_attributes(
         "ellipse",
-        ["cx", "cy", "rx", "ry", "fill", "stroke", "transform"],
+        [
+            "cx",
+            "cy",
+            "rx",
+            "ry",
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "transform",
+        ],
     );
     builder.add_tag_attributes(
         "line",
@@ -286,18 +492,59 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "y2",
             "stroke",
             "stroke-width",
+            "stroke-dasharray",
+            "stroke-dashoffset",
+            "stroke-linecap",
+            "stroke-opacity",
+            "opacity",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
             "transform",
         ],
     );
     builder.add_tag_attributes(
         "polyline",
-        ["points", "fill", "stroke", "stroke-width", "transform"],
+        [
+            "points",
+            "fill",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
+            "transform",
+        ],
     );
     builder.add_tag_attributes(
         "polygon",
-        ["points", "fill", "stroke", "stroke-width", "transform"],
+        [
+            "points",
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "transform",
+        ],
     );
-    builder.add_tag_attributes("g", ["fill", "stroke", "stroke-width", "transform"]);
+    builder.add_tag_attributes(
+        "g",
+        [
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-dasharray",
+            "opacity",
+            "clip-path",
+            "mask",
+            "transform",
+        ],
+    );
     builder.add_tag_attributes(
         "text",
         [
@@ -306,13 +553,131 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
             "dx",
             "dy",
             "text-anchor",
+            "dominant-baseline",
+            "alignment-baseline",
             "fill",
+            "opacity",
             "font-size",
+            "font-family",
+            "font-weight",
+            "font-style",
+            "text-decoration",
             "transform",
         ],
     );
-    builder.add_tag_attributes("tspan", ["x", "y", "dx", "dy", "fill"]);
-    builder.add_tag_attributes("symbol", ["viewbox", "preserveaspectratio"]);
+    builder.add_tag_attributes(
+        "tspan",
+        [
+            "x",
+            "y",
+            "dx",
+            "dy",
+            "fill",
+            "font-size",
+            "font-weight",
+            "font-style",
+        ],
+    );
+    builder.add_tag_attributes(
+        "symbol",
+        [
+            "viewbox",
+            "viewBox",
+            "preserveaspectratio",
+            "preserveAspectRatio",
+        ],
+    );
+    builder.add_tag_attributes(
+        "linearGradient",
+        [
+            "x1",
+            "y1",
+            "x2",
+            "y2",
+            "gradientunits",
+            "gradientUnits",
+            "gradienttransform",
+            "gradientTransform",
+            "spreadmethod",
+            "spreadMethod",
+        ],
+    );
+    builder.add_tag_attributes(
+        "radialGradient",
+        [
+            "cx",
+            "cy",
+            "r",
+            "fx",
+            "fy",
+            "gradientunits",
+            "gradientUnits",
+            "gradienttransform",
+            "gradientTransform",
+            "spreadmethod",
+            "spreadMethod",
+        ],
+    );
+    builder.add_tag_attributes("stop", ["offset", "stop-color", "stop-opacity"]);
+    builder.add_tag_attributes("clipPath", ["clippathunits", "clipPathUnits", "transform"]);
+    builder.add_tag_attributes(
+        "mask",
+        ["maskunits", "maskUnits", "x", "y", "width", "height"],
+    );
+    builder.add_tag_attributes(
+        "pattern",
+        [
+            "x",
+            "y",
+            "width",
+            "height",
+            "patternunits",
+            "patternUnits",
+            "patterntransform",
+            "patternTransform",
+            "viewbox",
+            "viewBox",
+        ],
+    );
+    builder.add_tag_attributes(
+        "marker",
+        [
+            "viewbox",
+            "viewBox",
+            "refx",
+            "refX",
+            "refy",
+            "refY",
+            "markerwidth",
+            "markerWidth",
+            "markerheight",
+            "markerHeight",
+            "markerunits",
+            "markerUnits",
+            "orient",
+            "preserveaspectratio",
+            "preserveAspectRatio",
+        ],
+    );
+
+    builder.add_tag_attributes("img", ["decoding"]);
+    builder.add_tag_attributes("audio", ["controls", "preload", "loop", "muted", "src"]);
+    builder.add_tag_attributes(
+        "video",
+        [
+            "controls",
+            "preload",
+            "loop",
+            "muted",
+            "poster",
+            "width",
+            "height",
+            "src",
+            "playsinline",
+        ],
+    );
+    builder.add_tag_attributes("source", ["src", "type"]);
+    builder.add_tag_attributes("track", ["src", "kind", "srclang", "label", "default"]);
 
     let mut schemes = HashSet::new();
     for s in ["omniview-epub", "http", "https", "mailto"] {
@@ -327,8 +692,25 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         if attribute == "style" {
             return sanitize_inline_style(value, &base_path).map(Cow::Owned);
         }
+        if matches!(
+            attribute,
+            "fill" | "stroke" | "clip-path" | "mask" | "marker-start" | "marker-mid" | "marker-end"
+        ) {
+            let trimmed = value.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.contains("url(") && !is_local_fragment_url_only(&lower) {
+                return None;
+            }
+            return Some(Cow::Borrowed(value));
+        }
         if (element == "img" && attribute == "src")
             || (element == "image" && (attribute == "href" || attribute == "xlink:href"))
+            || ((element == "audio"
+                || element == "video"
+                || element == "source"
+                || element == "track")
+                && attribute == "src")
+            || (element == "video" && attribute == "poster")
         {
             let trimmed = value.trim();
             if trimmed.is_empty() || has_scheme_or_protocol_rel(trimmed) {
@@ -374,8 +756,612 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
         Some(Cow::Borrowed(value))
     });
 
-    let sanitized = builder.clean(body).to_string();
-    annotate_blocks_for_cfi(&sanitized)
+    let pre_clean_prefixed = normalize_prefixed_mathml(body);
+    let pre_clean_math = rewrite_mfenced_in_mathml(&pre_clean_prefixed);
+    let sanitized = builder.clean(&pre_clean_math).to_string();
+    let with_async_img = inject_img_async_decoding(&sanitized);
+    let with_eq_imgs = annotate_equation_images(&with_async_img);
+    let annotated = annotate_blocks_for_cfi(&with_eq_imgs);
+    wrap_tables_for_horizontal_scroll(&annotated)
+}
+
+fn is_mathml_local_tag(local_lower: &str) -> bool {
+    MATHML_TAGS.contains(&local_lower)
+        || matches!(local_lower, "mfenced" | "annotation-xml" | "mglyph")
+}
+
+/// Normalizes namespace-prefixed MathML elements (e.g. `<m:math>`, `<mml:msup>`) into unprefixed
+/// MathML elements before sanitization so Chromium/WebView2 MathML Core renders them natively and
+/// dangerous `<m:annotation-xml>` elements still fall under `ammonia`'s blocklist.
+fn normalize_prefixed_mathml(html: &str) -> Cow<'_, str> {
+    let lower = html.to_ascii_lowercase();
+    if !lower.contains(":math") {
+        return Cow::Borrowed(html);
+    }
+
+    let mut prefixes: Vec<String> = Vec::new();
+    let bytes = lower.as_bytes();
+    let mut scan = 0usize;
+    while let Some(rel) = lower[scan..].find(":math") {
+        let colon = scan + rel;
+        let after_name = colon + ":math".len();
+        let valid_after = matches!(
+            bytes.get(after_name).copied(),
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+        );
+        if valid_after {
+            let mut start = colon;
+            while start > scan
+                && matches!(
+                    bytes[start - 1],
+                    b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'
+                )
+            {
+                start -= 1;
+            }
+            if start > 0 && bytes[start - 1] == b'<' && start < colon {
+                let prefix = &lower[start..colon];
+                if !prefixes.iter().any(|p| p == prefix) {
+                    prefixes.push(prefix.to_string());
+                }
+            }
+        }
+        scan = after_name;
+    }
+
+    if prefixes.is_empty() {
+        return Cow::Borrowed(html);
+    }
+
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+    let raw_bytes = html.as_bytes();
+    while cursor < raw_bytes.len() {
+        let Some(rel_lt) = html[cursor..].find('<') else {
+            out.push_str(&html[cursor..]);
+            break;
+        };
+        let lt = cursor + rel_lt;
+        out.push_str(&html[cursor..lt]);
+
+        if html[lt..].starts_with("<!--") {
+            let end_comment = html[lt + 4..]
+                .find("-->")
+                .map(|i| lt + 4 + i + 3)
+                .unwrap_or(raw_bytes.len());
+            out.push_str(&html[lt..end_comment]);
+            cursor = end_comment;
+            continue;
+        }
+
+        let Some(tag_end) = find_tag_end(html, lt) else {
+            out.push_str(&html[lt..]);
+            break;
+        };
+        let tag = &html[lt..tag_end];
+        if let Some(rewritten) = rewrite_prefixed_math_tag(tag, &prefixes) {
+            out.push_str(&rewritten);
+        } else {
+            out.push_str(tag);
+        }
+        cursor = tag_end;
+    }
+
+    Cow::Owned(out)
+}
+
+fn find_tag_end(html: &str, lt: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut idx = lt + 1;
+    let mut quote: Option<u8> = None;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(idx + 1);
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn rewrite_prefixed_math_tag(tag: &str, prefixes: &[String]) -> Option<String> {
+    let inner = tag.strip_prefix('<')?.strip_suffix('>')?;
+    let is_close = inner.starts_with('/');
+    let after_slash = if is_close { &inner[1..] } else { inner }.trim_start();
+    let name_end = after_slash
+        .find(|c: char| c.is_ascii_whitespace() || c == '/')
+        .unwrap_or(after_slash.len());
+    let full_name = &after_slash[..name_end];
+    let (prefix, local) = full_name.split_once(':')?;
+    let prefix_lower = prefix.to_ascii_lowercase();
+    if !prefixes.iter().any(|p| p == &prefix_lower) {
+        return None;
+    }
+    let local_lower = local.to_ascii_lowercase();
+    if !is_mathml_local_tag(&local_lower) {
+        return None;
+    }
+
+    if is_close {
+        return Some(format!("</{local_lower}>"));
+    }
+
+    let rest = &after_slash[name_end..];
+    let mut cleaned_rest = rest.to_string();
+    for p in prefixes {
+        let ns_decl_dq = format!("xmlns:{p}=");
+        let _ = &ns_decl_dq;
+        // Strip prefixed attribute names like `m:display="block"` -> `display="block"`.
+        let pat_prefix = format!("{p}:");
+        cleaned_rest = strip_attr_prefix(&cleaned_rest, &pat_prefix);
+    }
+
+    if local_lower == "math" && !cleaned_rest.to_ascii_lowercase().contains("xmlns=") {
+        if let Some(before_slash) = cleaned_rest.strip_suffix('/') {
+            return Some(format!(
+                "<{local_lower} xmlns=\"http://www.w3.org/1998/Math/MathML\"{before_slash}/>"
+            ));
+        }
+        return Some(format!(
+            "<{local_lower} xmlns=\"http://www.w3.org/1998/Math/MathML\"{cleaned_rest}>"
+        ));
+    }
+    Some(format!("<{local_lower}{cleaned_rest}>"))
+}
+
+fn strip_attr_prefix(attrs: &str, prefix_colon: &str) -> String {
+    let lower = attrs.to_ascii_lowercase();
+    if !lower.contains(prefix_colon) {
+        return attrs.to_string();
+    }
+    let bytes = attrs.as_bytes();
+    let mut out = String::with_capacity(attrs.len());
+    let mut cursor = 0usize;
+    let mut quote: Option<u8> = None;
+    while cursor < bytes.len() {
+        let b = bytes[cursor];
+        if let Some(q) = quote {
+            out.push(b as char);
+            if b == q {
+                quote = None;
+            }
+            cursor += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            cursor += 1;
+            continue;
+        }
+        let at_attr_start =
+            cursor == 0 || bytes[cursor - 1].is_ascii_whitespace();
+        if at_attr_start && lower[cursor..].starts_with(prefix_colon) {
+            // Preserve `xmlns:m=...` so ammonia drops unknown xmlns:m cleanly; strip `m:attr=...`.
+            let is_xmlns = cursor >= 6
+                && lower[cursor - 6..cursor].eq_ignore_ascii_case("xmlns:");
+            if !is_xmlns {
+                cursor += prefix_colon.len();
+                continue;
+            }
+        }
+        let ch = attrs[cursor..].chars().next().unwrap();
+        out.push(ch);
+        cursor += ch.len_utf8();
+    }
+    out
+}
+
+/// Converts MathML 3 `<mfenced open close separators>` into MathML Core
+/// `<mrow><mo fence="true" stretchy="true">...</mo>...</mrow>`, because MathML Core removed
+/// native `<mfenced>` rendering in Chromium/WebView2.
+fn rewrite_mfenced_in_mathml(html: &str) -> Cow<'_, str> {
+    if !html.to_ascii_lowercase().contains("<mfenced") {
+        return Cow::Borrowed(html);
+    }
+    Cow::Owned(rewrite_mfenced_recursive(html))
+}
+
+fn rewrite_mfenced_recursive(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+
+    while let Some(rel) = lower[cursor..].find("<mfenced") {
+        let start = cursor + rel;
+        let after_name = start + "<mfenced".len();
+        if !matches!(
+            lower.as_bytes().get(after_name).copied(),
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+        ) {
+            out.push_str(&html[cursor..after_name]);
+            cursor = after_name;
+            continue;
+        }
+
+        // Do not rewrite inside HTML comments.
+        if let Some(comment_open) = html[cursor..start].rfind("<!--") {
+            let comment_slice = &html[cursor + comment_open..start];
+            if !comment_slice.contains("-->") {
+                if let Some(end_rel) = html[start..].find("-->") {
+                    let end = start + end_rel + 3;
+                    out.push_str(&html[cursor..end]);
+                    cursor = end;
+                    continue;
+                }
+            }
+        }
+
+        out.push_str(&html[cursor..start]);
+
+        let Some(open_tag_end) = find_tag_end(html, start) else {
+            out.push_str(&html[start..]);
+            return out;
+        };
+        let open_tag = &html[start..open_tag_end];
+        let open_delim = extract_attr(open_tag, "open")
+            .map(|v| unescape_xml_entities(&v))
+            .unwrap_or_else(|| "(".to_string());
+        let close_delim = extract_attr(open_tag, "close")
+            .map(|v| unescape_xml_entities(&v))
+            .unwrap_or_else(|| ")".to_string());
+        let separators: Vec<char> = extract_attr(open_tag, "separators")
+            .map(|v| unescape_xml_entities(&v))
+            .unwrap_or_else(|| ",".to_string())
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        if open_tag.trim_end_matches('>').trim_end().ends_with('/') {
+            append_mfenced_mrow(&mut out, &open_delim, &close_delim, &[], &separators);
+            cursor = open_tag_end;
+            continue;
+        }
+
+        let Some((inner_end, close_end)) = find_matching_mfenced_end(html, open_tag_end) else {
+            out.push_str(open_tag);
+            cursor = open_tag_end;
+            continue;
+        };
+
+        let inner_rebuilt = rewrite_mfenced_recursive(&html[open_tag_end..inner_end]);
+        let children = split_top_level_xml_children(&inner_rebuilt);
+        append_mfenced_mrow(&mut out, &open_delim, &close_delim, &children, &separators);
+        cursor = close_end;
+    }
+
+    out.push_str(&html[cursor..]);
+    out
+}
+
+fn find_matching_mfenced_end(html: &str, content_start: usize) -> Option<(usize, usize)> {
+    let lower = html.to_ascii_lowercase();
+    let mut depth = 1usize;
+    let mut pos = content_start;
+
+    while let Some(rel_lt) = lower[pos..].find('<') {
+        let lt = pos + rel_lt;
+        if html[lt..].starts_with("<!--") {
+            pos = html[lt + 4..]
+                .find("-->")
+                .map(|i| lt + 4 + i + 3)
+                .unwrap_or(html.len());
+            continue;
+        }
+        let tag_end = find_tag_end(html, lt)?;
+        let slice = &lower[lt..tag_end];
+        if slice.starts_with("<mfenced")
+            && matches!(
+                slice.as_bytes().get(8).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            )
+        {
+            if !slice.trim_end_matches('>').trim_end().ends_with('/') {
+                depth += 1;
+            }
+        } else if slice.starts_with("</mfenced")
+            && matches!(
+                slice.as_bytes().get(9).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')
+            )
+        {
+            depth -= 1;
+            if depth == 0 {
+                return Some((lt, tag_end));
+            }
+        }
+        pos = tag_end;
+    }
+    None
+}
+
+fn split_top_level_xml_children(inner: &str) -> Vec<&str> {
+    let mut children = Vec::new();
+    let mut depth = 0usize;
+    let mut child_start: Option<usize> = None;
+    let mut pos = 0usize;
+
+    while pos < inner.len() {
+        let Some(rel_lt) = inner[pos..].find('<') else {
+            break;
+        };
+        let lt = pos + rel_lt;
+        if inner[lt..].starts_with("<!--") {
+            let end_c = inner[lt + 4..]
+                .find("-->")
+                .map(|i| lt + 4 + i + 3)
+                .unwrap_or(inner.len());
+            pos = end_c;
+            continue;
+        }
+        let Some(tag_end) = find_tag_end(inner, lt) else {
+            break;
+        };
+        let tag = &inner[lt..tag_end];
+        let after_lt = tag[1..].trim_start();
+        if after_lt.starts_with('/') {
+            if depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(start) = child_start.take() {
+                        children.push(&inner[start..tag_end]);
+                    }
+                }
+            }
+        } else if !after_lt.starts_with('!') && !after_lt.starts_with('?') {
+            let self_closing = tag.trim_end_matches('>').trim_end().ends_with('/');
+            if depth == 0 {
+                if self_closing {
+                    children.push(tag);
+                } else {
+                    child_start = Some(lt);
+                    depth = 1;
+                }
+            } else if !self_closing {
+                depth += 1;
+            }
+        }
+        pos = tag_end;
+    }
+
+    if children.is_empty() && !inner.trim().is_empty() {
+        children.push(inner.trim());
+    }
+    children
+}
+
+fn append_mfenced_mrow(
+    out: &mut String,
+    open_delim: &str,
+    close_delim: &str,
+    children: &[&str],
+    separators: &[char],
+) {
+    out.push_str("<mrow>");
+    if !open_delim.is_empty() {
+        out.push_str("<mo fence=\"true\" stretchy=\"true\">");
+        push_xml_escaped_text(out, open_delim);
+        out.push_str("</mo>");
+    }
+    for (idx, child) in children.iter().enumerate() {
+        if idx > 0 && !separators.is_empty() {
+            let sep = separators.get(idx - 1).copied().unwrap_or(*separators.last().unwrap());
+            out.push_str("<mo separator=\"true\">");
+            let mut buf = [0u8; 4];
+            push_xml_escaped_text(out, sep.encode_utf8(&mut buf));
+            out.push_str("</mo>");
+        }
+        out.push_str(child);
+    }
+    if !close_delim.is_empty() {
+        out.push_str("<mo fence=\"true\" stretchy=\"true\">");
+        push_xml_escaped_text(out, close_delim);
+        out.push_str("</mo>");
+    }
+    out.push_str("</mrow>");
+}
+
+fn unescape_xml_entities(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn push_xml_escaped_text(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn inject_img_async_decoding(html: &str) -> String {
+    if !html.contains("<img") {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+    while let Some(rel) = html[cursor..].find("<img") {
+        let start = cursor + rel;
+        let after = start + 4;
+        let next_b = html.as_bytes().get(after).copied();
+        if !matches!(next_b, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
+            out.push_str(&html[cursor..after]);
+            cursor = after;
+            continue;
+        }
+        let Some(gt_rel) = html[after..].find('>') else {
+            break;
+        };
+        let tag_end = after + gt_rel + 1;
+        let tag_slice = &html[start..tag_end];
+        out.push_str(&html[cursor..start]);
+        if tag_slice.to_ascii_lowercase().contains("decoding=") {
+            out.push_str(tag_slice);
+        } else {
+            out.push_str("<img decoding=\"async\"");
+            out.push_str(&html[after..tag_end]);
+        }
+        cursor = tag_end;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+/// Tags high-confidence math/equation `<img>` elements with `data-ov-eq-img="inline"` or `"block"`
+/// so CSS can preserve natural aspect ratio during font-size changes, blend white PNG backgrounds in
+/// paper/sepia/dark themes without inverting regular diagrams or photos, and use a text cursor for
+/// inline symbol glyphs.
+fn annotate_equation_images(html: &str) -> String {
+    if !html.contains("<img") {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 128);
+    let mut cursor = 0usize;
+    while let Some(rel) = html[cursor..].find("<img") {
+        let start = cursor + rel;
+        let after = start + 4;
+        let next_b = html.as_bytes().get(after).copied();
+        if !matches!(next_b, Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')) {
+            out.push_str(&html[cursor..after]);
+            cursor = after;
+            continue;
+        }
+        let Some(gt_rel) = html[after..].find('>') else {
+            break;
+        };
+        let tag_end = after + gt_rel + 1;
+        let tag_slice = &html[start..tag_end];
+        out.push_str(&html[cursor..start]);
+
+        if let Some(kind) = classify_equation_img(tag_slice, &html[..start]) {
+            out.push_str("<img data-ov-eq-img=\"");
+            out.push_str(kind);
+            out.push('"');
+            out.push_str(&html[after..tag_end]);
+        } else {
+            out.push_str(tag_slice);
+        }
+        cursor = tag_end;
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
+fn classify_equation_img(tag: &str, preceding_html: &str) -> Option<&'static str> {
+    let lower_tag = tag.to_ascii_lowercase();
+    if lower_tag.contains("data-ov-eq-img=") {
+        return None;
+    }
+
+    let alt = extract_attr(tag, "alt")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let src = extract_attr(tag, "src")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let style = extract_attr(tag, "style")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = extract_attr(tag, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    if role == "doc-cover"
+        || src.contains("cover")
+        || src.contains("logo")
+        || src.contains("diagram")
+        || src.contains("fig")
+        || src.contains("portrait")
+        || alt.contains("cover")
+        || alt.contains("logo")
+        || alt.contains("diagram")
+        || alt.contains("photo")
+    {
+        return None;
+    }
+
+    let has_em_height = style.contains("height:") && style.contains("em");
+    let has_vertical_middle = style.contains("vertical-align:") && style.contains("middle");
+    let filename = src.rsplit('/').next().unwrap_or(&src);
+    let eq_filename = filename.contains("-math-")
+        || filename.contains("-disp-")
+        || filename.contains("_dequ")
+        || filename.contains("eqn")
+        || is_publisher_eq_token(filename);
+    let eq_alt = matches!(alt.as_str(), "equation" | "images" | "math");
+    let mut ctx_start = preceding_html.len().saturating_sub(140);
+    while ctx_start < preceding_html.len() && !preceding_html.is_char_boundary(ctx_start) {
+        ctx_start += 1;
+    }
+    let recent_ctx = &preceding_html[ctx_start..];
+    let lower_ctx = recent_ctx.to_ascii_lowercase();
+    let inside_eq_container = lower_ctx.contains("informalequation")
+        || lower_ctx.contains("equationnumber")
+        || lower_ctx.contains("class=\"equation");
+
+    if !(has_em_height || (has_vertical_middle && (eq_filename || eq_alt)) || eq_filename || eq_alt || inside_eq_container) {
+        return None;
+    }
+
+    let height_px = extract_attr(tag, "height")
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    let is_block = inside_eq_container
+        || filename.contains("-disp-")
+        || matches!(height_px, Some(h) if h > 44 && !has_em_height);
+
+    Some(if is_block { "block" } else { "inline" })
+}
+
+fn is_publisher_eq_token(filename: &str) -> bool {
+    let stem = filename.rsplit_once('.').map(|(s, _)| s).unwrap_or(filename);
+    let bytes = stem.as_bytes();
+    if let Some(pos) = stem.find("-i") {
+        let rest = &bytes[pos + 2..];
+        if !rest.is_empty() && rest.iter().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    if let Some(rest) = stem.strip_prefix("eq") {
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_local_fragment_url_only(lower_val: &str) -> bool {
+    let mut cursor = 0usize;
+    let mut found = false;
+    while let Some(rel) = lower_val[cursor..].find("url(") {
+        let after = cursor + rel + 4;
+        let Some(close_rel) = lower_val[after..].find(')') else {
+            return false;
+        };
+        let inner = lower_val[after..after + close_rel]
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        if !inner.starts_with('#') || inner.len() <= 1 {
+            return false;
+        }
+        found = true;
+        cursor = after + close_rel + 1;
+    }
+    found
 }
 
 fn extract_body_inner(raw: &str) -> &str {
@@ -490,4 +1476,218 @@ mod tests {
         assert_eq!(cfi, "epubcfi(/6/6!/4/14)");
         assert_eq!(parse_epub_cfi(&cfi), Some((2, 14)));
     }
+
+    #[test]
+    fn preserves_mathml_and_extended_svg_while_stripping_annotation_xml() {
+        let html = r##"<body>
+            <p>Formula:
+                <math display="block" xmlns="http://www.w3.org/1998/Math/MathML">
+                    <semantics>
+                        <mrow><mi>E</mi><mo>=</mo><mfrac><mrow><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></mrow><mn>1</mn></mfrac></mrow>
+                        <annotation-xml encoding="application/xhtml+xml"><script>alert(1)</script></annotation-xml>
+                    </semantics>
+                </math>
+            </p>
+            <svg viewBox="0 0 120 80">
+                <title>Architecture Flow</title>
+                <defs>
+                    <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="0%">
+                        <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.8" />
+                        <stop offset="100%" stop-color="#1d4ed8" />
+                    </linearGradient>
+                    <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                        <path d="M 0 0 L 10 5 L 0 10 z" fill="#1d4ed8" />
+                    </marker>
+                </defs>
+                <rect x="10" y="10" width="40" height="20" fill="url(#g1)" />
+                <line x1="50" y1="20" x2="100" y2="20" stroke="#1d4ed8" stroke-dasharray="4 2" marker-end="url(#arrow)" />
+                <path d="M 0 0 L 10 10" marker-end="url(https://evil.example/a.svg)" />
+            </svg>
+        </body>"##;
+
+        let clean = sanitize_chapter_html(html, "OEBPS/ch1.xhtml");
+        let lower = clean.to_ascii_lowercase();
+        assert!(lower.contains("<math"));
+        assert!(lower.contains("<mfrac>"));
+        assert!(lower.contains("<msup>"));
+        assert!(!lower.contains("annotation-xml"));
+        assert!(!lower.contains("<script"));
+        assert!(lower.contains("<title>architecture flow</title>"));
+        assert!(lower.contains("<lineargradient"));
+        assert!(lower.contains("<marker"));
+        assert!(lower.contains("stroke-dasharray=\"4 2\""));
+        assert!(lower.contains("marker-end=\"url(#arrow)\""));
+        assert!(!lower.contains("evil.example"));
+    }
+
+    #[test]
+    fn extracts_fixed_layout_viewport_dimensions() {
+        let html = r#"<html><head><meta name="viewport" content="width=1200, height=1600" /></head><body></body></html>"#;
+        assert_eq!(extract_viewport_dimensions(html), Some([1200, 1600]));
+
+        let invalid = r#"<html><head><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head><body></body></html>"#;
+        assert_eq!(extract_viewport_dimensions(invalid), None);
+    }
+
+    #[test]
+    fn sanitizes_audio_video_blocks_autoplay_external_media_and_adds_async_decoding() {
+        let html = r#"<body>
+            <img src="../images/diag.png" alt="Diagram" />
+            <audio controls autoplay src="../media/clip.mp3"></audio>
+            <video controls autoplay poster="../images/poster.jpg">
+                <source src="../media/demo.mp4" type="video/mp4" />
+                <source src="https://evil.example/tracker.mp4" type="video/mp4" />
+                <track src="../media/sub.vtt" kind="subtitles" srclang="en" label="English" />
+            </video>
+        </body>"#;
+
+        let clean = sanitize_chapter_html(html, "OEBPS/text/ch1.xhtml");
+        let lower = clean.to_ascii_lowercase();
+        assert!(lower.contains("<img decoding=\"async\""));
+        assert!(lower.contains("omniview-epub://res/oebps/images/diag.png"));
+        assert!(lower.contains("<audio"));
+        assert!(lower.contains("omniview-epub://res/oebps/media/clip.mp3"));
+        assert!(lower.contains("omniview-epub://res/oebps/media/demo.mp4"));
+        assert!(lower.contains("omniview-epub://res/oebps/media/sub.vtt"));
+        assert!(!lower.contains("autoplay"));
+        assert!(!lower.contains("evil.example"));
+    }
+
+    #[test]
+    fn normalizes_prefixed_mathml_and_rewrites_mfenced_to_mrow() {
+        let html = r##"<body xmlns:m="http://www.w3.org/1998/Math/MathML">
+            <p epub:type="bodymatter">Prefixed formula:
+                <m:math m:display="block">
+                    <m:mrow>
+                        <m:mfenced open="(" close=")"><m:mtable><m:mtr><m:mtd><m:mi>n</m:mi></m:mtd></m:mtr><m:mtr><m:mtd><m:mi>k</m:mi></m:mtd></m:mtr></m:mtable></m:mfenced>
+                        <m:mo>+</mo>
+                        <m:mfenced open="[" close="]" separators=",;"><m:mi>a</m:mi><m:mi>b</m:mi><m:mi>c</m:mi></m:mfenced>
+                    </m:mrow>
+                    <m:annotation-xml encoding="application/xhtml+xml"><script>alert(1)</script></m:annotation-xml>
+                </m:math>
+            </p>
+        </body>"##;
+
+        let clean = sanitize_chapter_html(html, "OEBPS/ch1.xhtml");
+        let lower = clean.to_ascii_lowercase();
+        assert!(lower.contains("<math"));
+        assert!(lower.contains("display=\"block\""));
+        assert!(!lower.contains("<m:"));
+        assert!(!lower.contains("</m:"));
+        assert!(!lower.contains("<mfenced"));
+        assert!(!lower.contains("annotation-xml"));
+        assert!(!lower.contains("<script"));
+        // Single-child binomial inside mfenced gets fences without stray comma separator
+        assert!(clean.contains("<mo fence=\"true\" stretchy=\"true\">(</mo><mtable>"));
+        assert!(!clean.contains("<mtable><mo separator"));
+        // Multi-child vector gets `,` then `;`
+        assert!(clean.contains("<mi>a</mi><mo separator=\"true\">,</mo><mi>b</mi><mo separator=\"true\">;</mo><mi>c</mi>"));
+        // Non-MathML epub:type remains intact
+        assert!(clean.contains("epub:type=\"bodymatter\""));
+    }
+
+    #[test]
+    fn classifies_equation_images_without_marking_regular_diagrams_or_covers() {
+        let html = r##"<body>
+            <p>Inline symbol <img src="images/c01-i0004.png" alt="images" style="vertical-align:middle;height:1.35em;" width="83" height="23" data-ov-eq-img="spoof" /></p>
+            <div class="informalEquation"><img src="images/c1-disp-0001.png" alt="images" width="417" height="90" /></div>
+            <figure><img src="images/c01f001.png" alt="Diagram of network flow" width="556" height="431" data-ov-eq-img="inline" /></figure>
+        </body>"##;
+
+        let clean = sanitize_chapter_html(html, "OEBPS/c01.xhtml");
+        assert!(clean.contains("src=\"omniview-epub://res/OEBPS/images/c01-i0004.png\""));
+        assert!(clean.contains("data-ov-eq-img=\"inline\""));
+        assert!(clean.contains("data-ov-eq-img=\"block\""));
+        // Untrusted attribute on regular diagram is stripped and NOT re-added.
+        let diag_idx = clean.find("c01f001.png").unwrap();
+        let tag_start = clean[..diag_idx].rfind("<img").unwrap();
+        let tag_end = diag_idx + clean[diag_idx..].find('>').unwrap();
+        assert!(!clean[tag_start..tag_end].contains("data-ov-eq-img"));
+    }
+
+    #[test]
+    fn classify_equation_img_handles_multibyte_utf8_context_near_window_boundary() {
+        let mut prefix = String::from("<p>");
+        // Fill ~139 bytes ending in a multi-byte character so len - 140 splits a UTF-8 sequence.
+        for _ in 0..46 {
+            prefix.push('’');
+        }
+        prefix.push_str(
+            r#"<img src="images/c01-i0001.png" alt="images" style="vertical-align:middle;height:1.1em;" width="20" height="18" /></p>"#,
+        );
+        let clean = sanitize_chapter_html(&prefix, "OEBPS/c01.xhtml");
+        assert!(clean.contains("data-ov-eq-img=\"inline\""));
+    }
+
+    #[test]
+    fn wraps_only_top_level_tables_in_scroll_container() {
+        let html = r#"<body><table><tr><td>outer<table><tr><td>inner</td></tr></table></td></tr></table></body>"#;
+        let clean = sanitize_chapter_html(html, "OEBPS/ch1.xhtml");
+        assert_eq!(clean.matches("class=\"ov-epub-table-wrap\"").count(), 1);
+        assert!(clean.starts_with("<div class=\"ov-epub-table-wrap\"><table data-ov-block=\"0\""));
+        assert!(clean.ends_with("</table></div>"));
+    }
+}
+
+/// Wraps each top-level `<table>...</table>` in `<div class="ov-epub-table-wrap">...</div>`
+/// (leaving nested inner tables unwrapped) so wide matrix or data tables scroll horizontally
+/// instead of overflowing or getting clipped in single/two-column paginated views.
+fn wrap_tables_for_horizontal_scroll(html: &str) -> String {
+    if !html.to_ascii_lowercase().contains("<table") {
+        return html.to_string();
+    }
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut cursor = 0usize;
+    let mut table_depth = 0usize;
+
+    while let Some(rel_lt) = lower[cursor..].find('<') {
+        let lt = cursor + rel_lt;
+        out.push_str(&html[cursor..lt]);
+        let Some(tag_end) = find_tag_end(html, lt) else {
+            out.push_str(&html[lt..]);
+            cursor = html.len();
+            break;
+        };
+        let slice_lower = &lower[lt..tag_end];
+        let is_open_table = slice_lower.starts_with("<table")
+            && matches!(
+                bytes.get(lt + 6).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+            );
+        let is_close_table = slice_lower.starts_with("</table")
+            && matches!(
+                bytes.get(lt + 7).copied(),
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')
+            );
+
+        if is_open_table {
+            if table_depth == 0 {
+                out.push_str("<div class=\"ov-epub-table-wrap\">");
+            }
+            if !slice_lower.trim_end_matches('>').trim_end().ends_with('/') {
+                table_depth += 1;
+            }
+            out.push_str(&html[lt..tag_end]);
+            if slice_lower.trim_end_matches('>').trim_end().ends_with('/') && table_depth == 0 {
+                out.push_str("</div>");
+            }
+        } else if is_close_table && table_depth > 0 {
+            table_depth -= 1;
+            out.push_str(&html[lt..tag_end]);
+            if table_depth == 0 {
+                out.push_str("</div>");
+            }
+        } else {
+            out.push_str(&html[lt..tag_end]);
+        }
+        cursor = tag_end;
+    }
+
+    out.push_str(&html[cursor..]);
+    if table_depth > 0 {
+        out.push_str("</div>");
+    }
+    out
 }
