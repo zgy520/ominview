@@ -52,7 +52,7 @@ import {
   remoteImageHost,
   type RemoteImageState,
 } from './utils/remoteImages';
-import { resolveSyntaxLanguage } from './utils/syntaxHighlight';
+import { resolveFenceLanguage } from './utils/syntaxHighlight';
 import {
   createCodeHighlighter,
   HIGHLIGHTED_ATTR,
@@ -455,12 +455,16 @@ export function MarkdownViewerPane({
       Number.isFinite(reportedLines) && reportedLines > 0 ? reportedLines : 2000,
     );
 
-    // 1. Collect headings for TOC navigation
+    // 1. Collect headings for TOC navigation. Raw HTML headings without an id (or repeating one)
+    //    get their own `ov-md-rawh-*` id: the renderer numbers only Markdown headings
+    //    (`ov-md-h-*`), so reusing that scheme here would give two headings the same id.
     const headings = Array.from(article.querySelectorAll('h1, h2, h3, h4, h5, h6'));
     const nextToc: MarkdownTocItem[] = [];
+    const seenIds = new Set<string>();
     headings.forEach((el, idx) => {
-      const id = el.id || `ov-md-h-${idx}`;
-      if (!el.id) el.id = id;
+      if (!el.id || seenIds.has(el.id)) el.id = `ov-md-rawh-${idx}`;
+      const id = el.id;
+      seenIds.add(id);
       const level = Number(el.tagName.slice(1)) || 1;
       const text = (el.textContent ?? '').trim();
       if (text) {
@@ -533,7 +537,7 @@ export function MarkdownViewerPane({
 
       const langClass = Array.from(code.classList).find((c) => c.startsWith('language-'));
       const langHint = langClass ? langClass.slice('language-'.length) : '';
-      const synLang = langHint ? resolveSyntaxLanguage(langHint) : null;
+      const synLang = langHint ? resolveFenceLanguage(langHint) : null;
       if (synLang && rawCode.length <= MAX_HIGHLIGHT_CODE_CHARS && !code.hasAttribute(HIGHLIGHTED_ATTR)) {
         toHighlight.push({ pre, code, language: synLang });
       }

@@ -5,10 +5,14 @@ import { initI18nWithManifest } from '../i18n';
 import { MarkdownViewerPane } from '../components/text/MarkdownViewerPane';
 import { resolveMarkdownAnchor } from '../components/text/utils/markdownAnchors';
 import {
+  grantRemoteImageConsent,
+  hasRemoteImageConsent,
   isLoadableRemoteImage,
   remoteImageHost,
   resetRemoteImageConsent,
+  transferRemoteImageConsent,
 } from '../components/text/utils/remoteImages';
+import { resolveFenceLanguage } from '../components/text/utils/syntaxHighlight';
 
 /** Remote images as the Rust renderer writes them: no `src`, URL in `data-md-remote-src`. */
 const REMOTE_HTML = [
@@ -20,7 +24,7 @@ const REMOTE_HTML = [
   '<p data-source-line="4"><img src="omniview-md-rel://docs/local.png" alt="local"></p>',
 ].join('');
 
-async function renderPane(docId = 960, html = REMOTE_HTML) {
+async function renderPane(docId = 960, html = REMOTE_HTML, tocOpen = false) {
   const i18n = await initI18nWithManifest(undefined, undefined, 'en');
   return render(
     <I18nextProvider i18n={i18n}>
@@ -29,7 +33,7 @@ async function renderPane(docId = 960, html = REMOTE_HTML) {
         html={html}
         fontSize={14}
         widthMode="standard"
-        tocOpen={false}
+        tocOpen={tocOpen}
         onTocChange={vi.fn()}
         onAdjustFontSize={vi.fn()}
       />
@@ -143,5 +147,93 @@ describe('author anchors from raw HTML', () => {
     expect(resolveMarkdownAnchor(article, '#user-content-faq')?.id).toBe('ov-md-user-faq');
     expect(resolveMarkdownAnchor(article, '#usage')?.id).toBe('ov-md-h-0');
     expect(resolveMarkdownAnchor(article, '#missing')).toBeNull();
+  });
+
+  it('gives raw HTML headings ids of their own, so outline entries never point at another heading', async () => {
+    // A raw <h2> sits between Markdown headings, which the renderer numbered ov-md-h-0 and -1;
+    // an author also repeated one of those ids.
+    await renderPane(
+      990,
+      [
+        '<h1 id="ov-md-h-0" data-source-line="0">First</h1>',
+        '<h2>Raw heading</h2>',
+        '<h2 id="ov-md-h-1" data-source-line="4">Second</h2>',
+        '<h3 id="ov-md-h-1">Forged duplicate</h3>',
+      ].join(''),
+      true,
+    );
+    const ids = Array.from(
+      screen.getByTestId('md-article').querySelectorAll('h1, h2, h3'),
+      (h) => h.id,
+    );
+    expect(ids).toEqual(['ov-md-h-0', 'ov-md-rawh-1', 'ov-md-h-1', 'ov-md-rawh-3']);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(screen.getByTestId('md-toc-item-ov-md-h-1')).toHaveTextContent('Second');
+    expect(screen.getByTestId('md-toc-item-ov-md-rawh-1')).toHaveTextContent('Raw heading');
+  });
+});
+
+describe('remote image consent across reloads', () => {
+  beforeEach(() => {
+    resetRemoteImageConsent();
+  });
+
+  it('moves the choice to the reopened document only', () => {
+    grantRemoteImageConsent(10);
+    transferRemoteImageConsent(10, 11);
+    expect(hasRemoteImageConsent(11)).toBe(true);
+    expect(hasRemoteImageConsent(10)).toBe(false);
+    // Nothing to carry over for a document that never allowed remote images.
+    transferRemoteImageConsent(12, 13);
+    expect(hasRemoteImageConsent(13)).toBe(false);
+  });
+});
+
+describe('code fence languages', () => {
+  it('recognizes common fence names besides file extensions', () => {
+    const cases: Array<[string, string | null]> = [
+      ['rust', 'rust'],
+      ['rs', 'rust'],
+      ['Python', 'python'],
+      ['python3', 'python'],
+      ['javascript', 'js'],
+      ['TypeScript', 'js'],
+      ['tsx', 'js'],
+      ['golang', 'go'],
+      ['c++', 'cfamily'],
+      ['c#', 'cfamily'],
+      ['csharp', 'cfamily'],
+      ['kotlin', 'cfamily'],
+      ['shell', 'shell'],
+      ['console', 'shell'],
+      ['powershell', 'shell'],
+      ['yaml', 'config'],
+      ['postgresql', 'sql'],
+      ['{.py}', 'python'],
+      ['text', null],
+      ['ruby', null],
+      ['', null],
+    ];
+    for (const [info, expected] of cases) {
+      expect(resolveFenceLanguage(info), info).toBe(expected);
+    }
+  });
+
+  it('highlights ```rust and ```python blocks in the reader', async () => {
+    await renderPane(
+      991,
+      [
+        '<pre data-source-line="0"><code class="language-rust">fn main() { let s = "x"; }</code></pre>',
+        '<pre data-source-line="2"><code class="language-python">def f(): return "y"</code></pre>',
+      ].join(''),
+    );
+    const codes = screen.getByTestId('md-article').querySelectorAll('code');
+    expect(codes[0].querySelector('.ov-syn-keyword')).toHaveTextContent('fn');
+    expect(codes[1].querySelector('.ov-syn-keyword')).toHaveTextContent('def');
+    // The badge keeps the name the author wrote.
+    expect(screen.getAllByTestId('md-code-lang-badge').map((b) => b.textContent)).toEqual([
+      'rust',
+      'python',
+    ]);
   });
 });

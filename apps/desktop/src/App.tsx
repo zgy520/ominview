@@ -43,6 +43,7 @@ import type {
   WorkspaceSessionState,
 } from './types/engine';
 import { setPendingFragment } from './utils/pendingFragments';
+import { transferRemoteImageConsent } from './components/text/utils/remoteImages';
 import {
   takeContextMenuContributions,
   type ContextMenuContribution,
@@ -505,6 +506,8 @@ export function App() {
       const startPerf = performance.now();
       const reopened = await engineClient.docOpen(target.uri);
       useAppStore.getState().setDocStartPerf(reopened.doc_id, startPerf);
+      // Still the same opening of the file: choices made for it carry over.
+      transferRemoteImageConsent(docId, reopened.doc_id);
       replaceTab(docId, reopened);
       await engineClient.docClose(docId);
       const recent = await engineClient.docListRecent(12);

@@ -7,6 +7,11 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
+import {
+  grantRemoteImageConsent,
+  hasRemoteImageConsent,
+  resetRemoteImageConsent,
+} from '../components/text/utils/remoteImages';
 
 const textTab: DocOpenResponse = {
   doc_id: 101,
@@ -87,6 +92,7 @@ describe('formatResourceUriLocation', () => {
 describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bottom Status Bar)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetRemoteImageConsent();
     useAppStore.setState({
       tabs: [],
       activeDocId: null,
@@ -395,6 +401,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     const ctxMenu = await screen.findByTestId('file-context-menu');
     // The reader's own entries come first, above the file actions of the same menu.
     expect(within(ctxMenu).getByTestId('ctx-viewer-md-select-all')).toHaveTextContent('Select All');
+    // Remote images were allowed for this opening; reloading keeps that choice.
+    grantRemoteImageConsent(textTab.doc_id);
     fireEvent.click(within(ctxMenu).getByTestId('ctx-reload-file-btn'));
 
     await waitFor(() => {
@@ -402,6 +410,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       expect(docCloseSpy).toHaveBeenCalledWith(textTab.doc_id);
       expect(screen.getByRole('heading', { level: 1, name: 'Updated From Disk' })).toBeInTheDocument();
     });
+    expect(hasRemoteImageConsent(reloadedTextTab.doc_id)).toBe(true);
+    expect(hasRemoteImageConsent(textTab.doc_id)).toBe(false);
 
     // Only the targeted tab was replaced; the sibling image tab remains open and untouched
     expect(useAppStore.getState().tabs.map((t) => t.doc_id)).toEqual([

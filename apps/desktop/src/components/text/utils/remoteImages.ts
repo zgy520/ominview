@@ -24,6 +24,15 @@ export function grantRemoteImageConsent(docId: number): void {
   consentedDocs.add(docId);
 }
 
+/**
+ * Reloading a tab reopens the same file under a new document id; it is still the same opening,
+ * so the choice moves along.
+ */
+export function transferRemoteImageConsent(fromDocId: number, toDocId: number): void {
+  if (!consentedDocs.delete(fromDocId)) return;
+  consentedDocs.add(toDocId);
+}
+
 /** Test helper: forgets every consent. */
 export function resetRemoteImageConsent(): void {
   consentedDocs.clear();

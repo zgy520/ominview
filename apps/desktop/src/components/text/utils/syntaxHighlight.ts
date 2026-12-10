@@ -188,6 +188,64 @@ export function resolveSyntaxLanguage(
   return null;
 }
 
+/**
+ * Language names written on Markdown code fences (```` ```rust ````) that are not file
+ * extensions. Only languages with a tokenizer here are listed.
+ */
+const FENCE_ALIASES: Record<string, SyntaxLanguage> = {
+  javascript: 'js',
+  node: 'js',
+  nodejs: 'js',
+  ecmascript: 'js',
+  typescript: 'js',
+  rust: 'rust',
+  python: 'python',
+  python3: 'python',
+  py3: 'python',
+  golang: 'go',
+  'c++': 'cfamily',
+  'c#': 'cfamily',
+  csharp: 'cfamily',
+  'objective-c': 'cfamily',
+  objc: 'cfamily',
+  kotlin: 'cfamily',
+  shell: 'shell',
+  console: 'shell',
+  shellsession: 'shell',
+  powershell: 'shell',
+  pwsh: 'shell',
+  ps: 'shell',
+  batch: 'shell',
+  docker: 'shell',
+  make: 'shell',
+  html5: 'markup',
+  xhtml: 'markup',
+  jsonl: 'json',
+  ndjson: 'json',
+  yaml: 'config',
+  dotenv: 'config',
+  postgresql: 'sql',
+  postgres: 'sql',
+  mysql: 'sql',
+  sqlite: 'sql',
+  plsql: 'sql',
+};
+
+/**
+ * Language of a Markdown code fence from its info word (`rust`, `c++`, `TypeScript`, `{.py}`),
+ * or `null` when nothing here can highlight it.
+ */
+export function resolveFenceLanguage(info: string): SyntaxLanguage | null {
+  const word = info
+    .trim()
+    .toLowerCase()
+    .replace(/^\{\s*\.?/, '')
+    .replace(/\}$/, '')
+    .trim();
+  if (!word) return null;
+  return FENCE_ALIASES[word] ?? resolveSyntaxLanguage(word);
+}
+
 function isIdentStart(ch: string): boolean {
   const code = ch.charCodeAt(0);
   return (
