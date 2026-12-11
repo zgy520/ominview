@@ -2,6 +2,8 @@
 
 决策见 [ADR-005](adr/005-rust-owned-ipc-contracts.md)，接口与分层以 [architecture.md](architecture.md) §3.1 为准。
 
+后续切片、剩余命令／动作／事件清单与验收标准见 [IPC 剩余迁移路线](ipc-migration-roadmap.md)。
+
 ## 当前范围与代码组织
 
 - 通用 DTO：`omniview-core` 的锚点、文档能力、元数据、错误、`EngineEvent`、`RecentFileSummary`；`omniview-engine` 的 `DocOpenArgs`、`DocInvokeArgs`、`DocOpenResponse`、`DocBookmarkItem`。通用文档管理新增的 8 个请求 DTO 及薄适配放在 `engine/ipc.rs`，调用原有引擎方法，命令名和返回类型由同一适配器约束生成。

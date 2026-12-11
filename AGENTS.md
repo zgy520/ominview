@@ -87,6 +87,7 @@ OmniView/
 │   ├── snapshot-studio.md           # Snapshot Studio 交互规格与验收
 │   ├── markdown-reader.md           # Markdown 阅读器的渲染输出、安全清洗、数学公式与性能约定
 │   ├── ipc-contracts.md             # Rust 同源 IPC 类型、生成一致性与真实客户端边界回归
+│   ├── ipc-migration-roadmap.md     # 剩余 IPC 命令／动作／事件迁移顺序、代码落点与验收标准
 │   ├── reader-navigation-plan.md    # 阅读界面目录与工具栏规划
 │   └── adr/                         # 架构决策记录 (NNN-short-title.md)，现有 001~005
 ├── locales/                         # 数据驱动 i18n 清单 (manifest.json) 与各语种词典 ({bcp47}/common.json)
