@@ -432,6 +432,8 @@ pub struct AppError {
 
 **IPC 类型来源与回归（[ADR-005](adr/005-rust-owned-ipc-contracts.md)）**：`doc_open` / `text.read_viewport` 首批采用 Rust DTO 单一来源，经默认关闭的 `ipc-contract` 开发 feature 导出 TypeScript 与动作映射。生成结果入库，CI 只读检查漂移；真实客户端请求经开发用 Rust runner 执行实际引擎并序列化响应，覆盖运输边界而非 mock 业务方法。Tauri 外层 camelCase、格式 payload snake_case 与既有响应保持兼容。JSON 大整数仍为 `number`，精确往返限定 JavaScript 安全整数范围；不在本切片改用字符串或 bigint。
 
+**文本基础接口存量迁移**：同一机制现覆盖 `text.get_info`、`text.set_encoding`、`text.read_context_lines`、`text.read_lines`、`text.read_full_line`、`text.poll_tail`、`text.find_next`。请求与响应 DTO、action 名及处理方法继续属于文本查看器；保留既有默认参数、行数／字节预算、nullable 返回值、Tail 状态和客户端非 Tauri 短路行为。`detected_encoding` 是必返字段；编码名仍是数据字符串。迁移进度与测试说明见 [ipc-contracts.md](ipc-contracts.md)。
+
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
     - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`

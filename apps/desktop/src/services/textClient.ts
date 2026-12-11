@@ -36,7 +36,7 @@ export class MarkdownRenderUnavailableError extends Error {
 
 export const textClient = {
   async textGetInfo(docId: number): Promise<TextDocumentInfo> {
-    return docClient.docInvoke<TextDocumentInfo>(docId, 'text.get_info');
+    return invokeDocumentAction(docId, 'text.get_info', null);
   },
 
   async textReadViewport(
@@ -55,7 +55,7 @@ export const textClient = {
   },
 
   async textSetEncoding(docId: number, encodingName: string): Promise<TextDocumentInfo> {
-    return docClient.docInvoke<TextDocumentInfo>(docId, 'text.set_encoding', {
+    return invokeDocumentAction(docId, 'text.set_encoding', {
       encoding_name: encodingName,
     });
   },
@@ -159,7 +159,7 @@ export const textClient = {
     colStart = 0,
     maxCols = 240,
   ): Promise<TextLineSlice[]> {
-    return docClient.docInvoke<TextLineSlice[]>(docId, 'text.read_context_lines', {
+    return invokeDocumentAction(docId, 'text.read_context_lines', {
       center_line: centerLine,
       before,
       after,
@@ -175,7 +175,7 @@ export const textClient = {
     maxCols = 320,
   ): Promise<TextLineSlice[]> {
     if (!isTauriRuntime() || lineNumbers.length === 0) return [];
-    return docClient.docInvoke<TextLineSlice[]>(docId, 'text.read_lines', {
+    return invokeDocumentAction(docId, 'text.read_lines', {
       line_numbers: lineNumbers,
       col_start: colStart,
       max_cols: maxCols,
@@ -188,7 +188,7 @@ export const textClient = {
     maxBytes = 512 * 1024,
   ): Promise<TextLineSlice | null> {
     if (!isTauriRuntime()) return null;
-    return docClient.docInvoke<TextLineSlice | null>(docId, 'text.read_full_line', {
+    return invokeDocumentAction(docId, 'text.read_full_line', {
       line_number: lineNumber,
       max_bytes: maxBytes,
     });
@@ -230,7 +230,7 @@ export const textClient = {
   },
 
   async textPollTail(docId: number): Promise<TextTailPollResponse> {
-    return docClient.docInvoke<TextTailPollResponse>(docId, 'text.poll_tail');
+    return invokeDocumentAction(docId, 'text.poll_tail', null);
   },
 
   async textJumpTimestamp(docId: number, query: string): Promise<TextTimestampJumpResponse> {
@@ -326,7 +326,7 @@ export const textClient = {
     if (!isTauriRuntime()) {
       return null;
     }
-    return docClient.docInvoke<number | null>(docId, 'text.find_next', {
+    return invokeDocumentAction(docId, 'text.find_next', {
       query,
       from_line: fromLine,
       backward,

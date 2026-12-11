@@ -1,6 +1,6 @@
 import type { ContentWidthMode } from './core';
 import type { TextLineSlice } from '../generated/text';
-export type { TextLineSlice, TextViewportResponse } from '../generated/text';
+export type { TextDocumentInfo, TailPollKind, TextTailPollResponse, TextLineSlice, TextViewportResponse } from '../generated/text';
 
 export type TextViewMode =
   | 'source'
@@ -62,17 +62,6 @@ export interface TabViewState {
   };
 }
 
-export interface TextDocumentInfo {
-  encoding: string;
-  detected_encoding?: string;
-  supported_encodings: string[];
-  total_lines: number;
-  indexing_complete: boolean;
-  is_markdown: boolean;
-  is_csv: boolean;
-  file_size: number;
-}
-
 export interface LogLevelCounts {
   error: number;
   warn: number;
@@ -112,16 +101,6 @@ export interface TextFilteredViewportResponse {
   total_matched: number;
   total_lines: number;
   lines: TextLineSlice[];
-}
-
-export type TailPollKind = 'unchanged' | 'appended' | 'truncated' | 'rotated';
-
-export interface TextTailPollResponse {
-  kind: TailPollKind;
-  total_lines: number;
-  added_lines: number;
-  file_size: number;
-  filtered_total_lines: number | null;
 }
 
 export interface TextTimestampJumpResponse {

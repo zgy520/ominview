@@ -1,17 +1,31 @@
-# IPC 契约样板：Rust 类型来源、生成与回归
+# IPC 契约：Rust 类型来源、存量迁移与回归
 
 决策见 [ADR-005](adr/005-rust-owned-ipc-contracts.md)，接口与分层以 [architecture.md](architecture.md) §3.1 为准。
 
 ## 当前范围与代码组织
 
 - 通用 DTO：`omniview-core` 的锚点、文档能力、元数据、错误；`omniview-engine` 的 `DocOpenArgs`、`DocInvokeArgs`、`DocOpenResponse`。
-- 文本 DTO：`omniview-viewer-text` 的 `ReadViewportArgs`、`TextLineSlice`、`TextViewportResponse`。`ReadViewportArgs::ACTION` 同时用于生产分发和生成动作映射。
+- 文本 DTO：请求结构、`TextDocumentInfo`、`TextLineSlice`、`TextViewportResponse`、`TailPollKind`、`TextTailPollResponse` 均属于 `omniview-viewer-text`。各请求的 `ACTION` 及无参数动作的常量同时用于生产分发和生成映射；生成器通过生产处理方法的函数签名推断带参数动作的请求和响应，防止独立维护返回类型。
 - 生成与测试服务：`crates/omniview-wiring/examples/ipc_contract.rs`。仅在 `ipc-contract` feature 开启时编译，提供 `--write`、只读的 `--check` 及测试用 `--serve` JSON-lines 传输。
 - 生成产物：`apps/desktop/src/generated/core.ts`、`text.ts`、`fixtures.ts`；仅前两者用于客户端，fixtures 由 Rust 真实 serde 序列化并作为 TypeScript `satisfies` 样例检查。
-- 客户端：`docClient.docOpen` 使用生成的命令名和请求／响应类型；`textClient.textReadViewport` 经 `contractClient.invokeDocumentAction` 从 action 推断载荷与返回类型。
+- 客户端：`docClient.docOpen` 使用生成的命令名和请求／响应类型；下表的文本基础客户端均经 `contractClient.invokeDocumentAction` 从 action 推断载荷与返回类型，对组件暴露的既有方法名与参数保持不变。
 - 回归：`ipcContract.test.ts` 使用真实客户端和真实无头引擎，只替换 Tauri 的运输入口。测试用 Node 子进程通信放在 support 的 `.mjs` 中，其小型 `.d.mts` 声明仅描述进程桥，不复制 IPC DTO。
 
-其他格式动作保持原有客户端，本样板通过后再按切片推广；普通前端界面状态不交给生成器。
+### 迁移进度
+
+| 已迁移动作 | 请求／响应要点 |
+| --- | --- |
+| `doc_open` | 通用 DTO；客户端显式归一化对象阅读状态 |
+| `text.read_viewport` | 首个样板，视口行数据与 500 行上限 |
+| `text.get_info` | 客户端发送 `null`；`detected_encoding` 必返 |
+| `text.set_encoding` | `encoding_name`；返回完整信息，保留初次检测编码；非法编码返回结构化错误 |
+| `text.read_context_lines` | `center_line` / `before` / `after`；最多 201 行 |
+| `text.read_lines` | `line_numbers`；保留请求顺序与重复项，跳过越界行，最多 200 项；空数组客户端短路 |
+| `text.read_full_line` | `line_number` / `max_bytes`；返回行或 `null`，默认预算 512 KiB，预算下限 4 KiB、上限 4 MiB |
+| `text.poll_tail` | 客户端发送 `null`；`unchanged` / `appended` / `truncated` / `rotated`，过滤行数为 nullable |
+| `text.find_next` | 查询、起始行、方向和大小写选项；返回行号（包含 0）或 `null`，支持回绕 |
+
+尚未迁移：`text.search` 的异步事件、`omniview-ext-text-insights` 的过滤／直方图／JSON／摘录动作，以及其他格式。Markdown HTML 保持二进制资产通道。普通前端界面状态不交给生成器。
 
 ## 更新方式
 
@@ -38,10 +52,13 @@ cargo test -p omniview-wiring --features ipc-contract --example ipc_contract
 - ts-rs 配置在生成器内显式设置，不读取 `TS_RS_*` 环境变量，避免不同开发机输出不同类型。
 - 默认 `Option` 响应字段是“必定存在、允许 null”，不能替换成可选。已补齐旧前端测试数据中缺失的 `zoom_scale` 与 `view_state`。
 - 生成的请求类型表示完整序列化形态；如 `col_start`、`max_cols` 的省略属于 serde 输入默认行为，另由真实请求测试验证。前端默认列宽 240 与 Rust 省略时默认 4096 是两个既有行为，不混为一谈。
+  - 上下文读取的客户端默认前后各 5 行，Rust 请求仍要求 `before` / `after`。批量读行的客户端默认列宽是 320。`read_lines`、`read_full_line`、`find_next` 在非 Tauri 环境的短路行为保留。
+  - 无参数动作的客户端以 `null` 表示无请求数据；Rust 处理函数继续容忍其既有的未使用 payload，不额外收紧服务器行为。
 - wire DTO 的 `view_state` 是任意 JSON。客户端显式将非对象（包括数组）归为无阅读状态，前端模型由生成类型派生；不通过修改 DTO 或断言伪装为对象。
 - `u64` 等保持现有 JSON number 协议。样例验证 `Number.MAX_SAFE_INTEGER`，另明确验证更大整数在 JS 中可能舍入；生成 TypeScript 类型不能消除该协议限制。
 - 编译期反例放在 `support/ipcContractTypes.ts`：若 action／字段／响应约束意外放宽，`@ts-expect-error` 将失效并使 typecheck 失败。
 - live 测试覆盖真正的打开、Unicode 文本读取及字节偏移、分页上限、默认参数、列宽下限、错误参数与结构化错误；锚点样例覆盖每种枚举及 nullable 字段。
+  - 文本基础迁移补充编码切换／恢复及原始检测编码、上下文／批量行读取上限、整行字节预算与 null、前后查找回绕／大小写／无命中，以及 Tail 四态。测试服务仅允许修改自身沙箱内固定的 Tail 样本，不接受任意路径；通过长度变化与内容连续性模拟外部追加、截断和替换，避免依赖文件时间戳精度或 sleep。
 - 该测试桥不启动 WebView，不验证 Tauri 的命令注册与宏参数提取；桌面打开／滚动的人工验收仍需执行。
 
 ## 依赖预算

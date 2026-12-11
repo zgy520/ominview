@@ -341,6 +341,7 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
       supported_encodings: ['UTF-8'],
       total_lines: 1,
       indexing_complete: true,

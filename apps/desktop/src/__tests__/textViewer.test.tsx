@@ -41,6 +41,7 @@ describe('TextViewer component', () => {
 
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
       supported_encodings: ['UTF-8', 'GB18030'],
       total_lines: 2,
       indexing_complete: true,
@@ -59,6 +60,7 @@ describe('TextViewer component', () => {
     });
     vi.spyOn(engineClient, 'textSetEncoding').mockResolvedValue({
       encoding: 'GB18030',
+      detected_encoding: 'UTF-8',
       supported_encodings: ['UTF-8', 'GB18030'],
       total_lines: 2,
       indexing_complete: true,
@@ -296,6 +298,7 @@ describe('TextViewer component', () => {
 
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'Shift_JIS',
+      detected_encoding: 'Shift_JIS',
       supported_encodings: ['UTF-8', 'Shift_JIS'],
       total_lines: 200,
       indexing_complete: true,
@@ -353,6 +356,7 @@ describe('TextViewer component', () => {
 
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
       supported_encodings: ['UTF-8'],
       total_lines: 200,
       indexing_complete: true,
@@ -430,6 +434,7 @@ describe('TextViewer component', () => {
 
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
       supported_encodings: ['UTF-8'],
       total_lines: 2000,
       indexing_complete: false,
@@ -505,6 +510,7 @@ describe('TextViewer component', () => {
 
     vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
       encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
       supported_encodings: ['UTF-8', 'GB18030', 'Shift_JIS'],
       total_lines: 1,
       indexing_complete: true,
@@ -522,6 +528,7 @@ describe('TextViewer component', () => {
     });
     vi.spyOn(engineClient, 'textSetEncoding').mockResolvedValue({
       encoding: 'GB18030',
+      detected_encoding: 'UTF-8',
       supported_encodings: ['UTF-8', 'GB18030', 'Shift_JIS'],
       total_lines: 1,
       indexing_complete: true,

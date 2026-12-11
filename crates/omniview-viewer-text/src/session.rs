@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextDocumentInfo {
     pub encoding: String,
     pub detected_encoding: String,
@@ -42,6 +43,7 @@ pub struct TextViewportResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TailPollKind {
     Unchanged,
@@ -51,6 +53,7 @@ pub enum TailPollKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextTailPollResponse {
     pub kind: TailPollKind,
     pub total_lines: u64,
@@ -58,6 +61,9 @@ pub struct TextTailPollResponse {
     pub file_size: u64,
     pub filtered_total_lines: Option<u64>,
 }
+
+pub const GET_INFO_ACTION: &str = "text.get_info";
+pub const POLL_TAIL_ACTION: &str = "text.poll_tail";
 
 enum TextStorage {
     Small(SmallTextStorage),
@@ -103,6 +109,43 @@ pub struct TextViewerSession {
 }
 
 impl TextViewerSession {
+    pub fn set_encoding_args(&self, args: SetEncodingArgs) -> Result<TextDocumentInfo, AppError> {
+        self.set_encoding(&args.encoding_name)
+    }
+
+    pub fn read_context_lines_args(
+        &self,
+        args: ReadContextLinesArgs,
+    ) -> Result<Vec<TextLineSlice>, AppError> {
+        self.read_context_lines(
+            args.center_line,
+            args.before,
+            args.after,
+            args.col_start,
+            args.max_cols,
+        )
+    }
+
+    pub fn read_lines_args(&self, args: ReadLinesArgs) -> Result<Vec<TextLineSlice>, AppError> {
+        self.read_lines_by_numbers(&args.line_numbers, args.col_start, args.max_cols)
+    }
+
+    pub fn read_full_line_args(
+        &self,
+        args: ReadFullLineArgs,
+    ) -> Result<Option<TextLineSlice>, AppError> {
+        self.read_full_line(args.line_number, args.max_bytes)
+    }
+
+    pub fn find_next_args(&self, args: FindNextArgs) -> Result<Option<u64>, AppError> {
+        self.find_next_occurrence(
+            &args.query,
+            args.from_line,
+            args.backward,
+            args.case_sensitive,
+        )
+    }
+
     pub fn read_viewport_args(
         &self,
         args: ReadViewportArgs,
@@ -961,9 +1004,14 @@ fn default_max_cols() -> usize {
     4096
 }
 
-#[derive(Deserialize)]
-struct SetEncodingArgs {
-    encoding_name: String,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SetEncodingArgs {
+    pub encoding_name: String,
+}
+
+impl SetEncodingArgs {
+    pub const ACTION: &'static str = "text.set_encoding";
 }
 
 #[derive(Deserialize)]
@@ -984,45 +1032,65 @@ struct TextSearchArgs {
     use_regex: bool,
 }
 
-#[derive(Deserialize)]
-struct ReadContextLinesArgs {
-    center_line: u64,
-    before: usize,
-    after: usize,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ReadContextLinesArgs {
+    pub center_line: u64,
+    pub before: usize,
+    pub after: usize,
     #[serde(default)]
-    col_start: usize,
+    pub col_start: usize,
     #[serde(default = "default_max_cols")]
-    max_cols: usize,
+    pub max_cols: usize,
 }
 
-#[derive(Deserialize)]
-struct ReadLinesArgs {
-    line_numbers: Vec<u64>,
-    #[serde(default)]
-    col_start: usize,
-    #[serde(default = "default_max_cols")]
-    max_cols: usize,
+impl ReadContextLinesArgs {
+    pub const ACTION: &'static str = "text.read_context_lines";
 }
 
-#[derive(Deserialize)]
-struct ReadFullLineArgs {
-    line_number: u64,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ReadLinesArgs {
+    pub line_numbers: Vec<u64>,
+    #[serde(default)]
+    pub col_start: usize,
+    #[serde(default = "default_max_cols")]
+    pub max_cols: usize,
+}
+
+impl ReadLinesArgs {
+    pub const ACTION: &'static str = "text.read_lines";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ReadFullLineArgs {
+    pub line_number: u64,
     #[serde(default = "default_max_bytes")]
-    max_bytes: usize,
+    pub max_bytes: usize,
+}
+
+impl ReadFullLineArgs {
+    pub const ACTION: &'static str = "text.read_full_line";
 }
 
 fn default_max_bytes() -> usize {
     512 * 1024
 }
 
-#[derive(Deserialize)]
-struct FindNextArgs {
-    query: String,
-    from_line: u64,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FindNextArgs {
+    pub query: String,
+    pub from_line: u64,
     #[serde(default)]
-    backward: bool,
+    pub backward: bool,
     #[serde(default)]
-    case_sensitive: bool,
+    pub case_sensitive: bool,
+}
+
+impl FindNextArgs {
+    pub const ACTION: &'static str = "text.find_next";
 }
 
 impl TextSessionBridge for TextViewerSession {
@@ -1309,18 +1377,16 @@ impl DocumentSession for TextViewerSession {
             val.map_err(|e| AppError::internal(format!("serialize text response: {e}")))
         };
         match action {
-            "text.get_info" => to_json(serde_json::to_value(self.info())),
+            GET_INFO_ACTION => to_json(serde_json::to_value(self.info())),
             ReadViewportArgs::ACTION => {
                 let args: ReadViewportArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.read_viewport: {e}")))?;
                 to_json(serde_json::to_value(self.read_viewport_args(args)?))
             }
-            "text.set_encoding" => {
+            SetEncodingArgs::ACTION => {
                 let args: SetEncodingArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.set_encoding: {e}")))?;
-                to_json(serde_json::to_value(
-                    self.set_encoding(&args.encoding_name)?,
-                ))
+                to_json(serde_json::to_value(self.set_encoding_args(args)?))
             }
             "text.search" => {
                 let args: TextSearchArgs = serde_json::from_value(payload)
@@ -1361,44 +1427,27 @@ impl DocumentSession for TextViewerSession {
                 }
                 Ok(serde_json::Value::Null)
             }
-            "text.read_context_lines" => {
+            ReadContextLinesArgs::ACTION => {
                 let args: ReadContextLinesArgs = serde_json::from_value(payload).map_err(|e| {
                     AppError::internal(format!("invalid text.read_context_lines: {e}"))
                 })?;
-                to_json(serde_json::to_value(self.read_context_lines(
-                    args.center_line,
-                    args.before,
-                    args.after,
-                    args.col_start,
-                    args.max_cols,
-                )?))
+                to_json(serde_json::to_value(self.read_context_lines_args(args)?))
             }
-            "text.read_lines" => {
+            ReadLinesArgs::ACTION => {
                 let args: ReadLinesArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.read_lines: {e}")))?;
-                to_json(serde_json::to_value(self.read_lines_by_numbers(
-                    &args.line_numbers,
-                    args.col_start,
-                    args.max_cols,
-                )?))
+                to_json(serde_json::to_value(self.read_lines_args(args)?))
             }
-            "text.read_full_line" => {
+            ReadFullLineArgs::ACTION => {
                 let args: ReadFullLineArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.read_full_line: {e}")))?;
-                to_json(serde_json::to_value(
-                    self.read_full_line(args.line_number, args.max_bytes)?,
-                ))
+                to_json(serde_json::to_value(self.read_full_line_args(args)?))
             }
-            "text.poll_tail" => to_json(serde_json::to_value(self.poll_tail()?)),
-            "text.find_next" => {
+            POLL_TAIL_ACTION => to_json(serde_json::to_value(self.poll_tail()?)),
+            FindNextArgs::ACTION => {
                 let args: FindNextArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.find_next: {e}")))?;
-                to_json(serde_json::to_value(self.find_next_occurrence(
-                    &args.query,
-                    args.from_line,
-                    args.backward,
-                    args.case_sensitive,
-                )?))
+                to_json(serde_json::to_value(self.find_next_args(args)?))
             }
             _ => {
                 if let Some(ext) = self.insights.as_ref().map(Arc::clone) {

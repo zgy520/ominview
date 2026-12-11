@@ -5,7 +5,7 @@ import { docClient } from '../services/docClient';
 import { textClient } from '../services/textClient';
 import { invokeDocumentAction } from '../services/contractClient';
 import { samples } from '../generated/fixtures';
-import type { TextViewportResponse } from '../generated/text';
+import type { TextDocumentInfo, TextLineSlice, TextViewportResponse } from '../generated/text';
 import { startRustContractBridge, type RustContractBridge } from './support/rustContractBridge.mjs';
 
 describe('Rust-owned IPC contracts through the real clients and headless engine', () => {
@@ -80,6 +80,192 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
     await docClient.docClose(doc.doc_id);
   });
 
+  it('reads real document info and changes encoding while preserving detected encoding', async () => {
+    const doc = await docClient.docOpen(fixtures.unicode);
+    const info = await textClient.textGetInfo(doc.doc_id);
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, action: 'text.get_info', payload: null, requestId: 0,
+    } });
+    expect(info).toMatchObject({ encoding: 'UTF-8', detected_encoding: 'UTF-8', total_lines: 3,
+      indexing_complete: true, is_markdown: false, is_csv: false, file_size: 20 });
+    expect(info.supported_encodings).toContain('windows-1252');
+    const changed = await textClient.textSetEncoding(doc.doc_id, 'windows-1252');
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, action: 'text.set_encoding', payload: { encoding_name: 'windows-1252' }, requestId: 0,
+    } });
+    expect(changed).toMatchObject({ encoding: 'windows-1252', detected_encoding: 'UTF-8' });
+    expect((await textClient.textReadFullLine(doc.doc_id, 1))?.text).not.toBe('中文🙂');
+    expect(await textClient.textSetEncoding(doc.doc_id, ' utf-8 ')).toMatchObject({ encoding: 'UTF-8', detected_encoding: 'UTF-8' });
+    expect((await textClient.textReadFullLine(doc.doc_id, 1))?.text).toBe('中文🙂');
+    await expect(textClient.textSetEncoding(doc.doc_id, 'invalid-test-encoding')).rejects.toMatchObject({
+      code: 'ENCODING_DETECTION_FAILED', params: { encoding: 'invalid-test-encoding' }, recoverable: true,
+    });
+    expect((await textClient.textGetInfo(doc.doc_id)).encoding).toBe('UTF-8');
+    // No-argument handlers retain their existing tolerance of an unused payload.
+    expect(await invoke<TextDocumentInfo>('doc_invoke', { docId: doc.doc_id, action: 'text.get_info', payload: {} }))
+      .toEqual(info);
+    await docClient.docClose(doc.doc_id);
+  });
+
+  it('reads context with frontend defaults, explicit columns and the 201-line bound', async () => {
+    const doc = await docClient.docOpen(fixtures.unicode);
+    const lines = await textClient.textReadContextLines(doc.doc_id, 1);
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, action: 'text.read_context_lines', requestId: 0,
+      payload: { center_line: 1, before: 5, after: 5, col_start: 0, max_cols: 240 },
+    } });
+    expect(lines.map(l => l.text)).toEqual(['alpha', '中文🙂', 'end']);
+    const selected = await textClient.textReadContextLines(doc.doc_id, 1, 0, 0, 1, 16);
+    expect(requests.at(-1)).toMatchObject({ args: { payload: { center_line: 1, before: 0, after: 0, col_start: 1, max_cols: 16 } } });
+    expect(selected).toEqual([expect.objectContaining({ line_number: 1, byte_offset: 6, text: '文🙂', total_line_bytes: 10 })]);
+    expect((await textClient.textReadContextLines(doc.doc_id, 2, 1, 1)).map(l => l.line_number)).toEqual([1, 2]);
+    await docClient.docClose(doc.doc_id);
+
+    const long = await docClient.docOpen(fixtures.long);
+    const capped = await textClient.textReadContextLines(long.doc_id, 200, 1000, 1000);
+    expect(capped).toHaveLength(201);
+    expect([capped[0].line_number, capped.at(-1)?.line_number]).toEqual([100, 300]);
+    const defaults = await invoke<TextLineSlice[]>('doc_invoke', {
+      docId: long.doc_id, action: 'text.read_context_lines', payload: { center_line: 0, before: 0, after: 0 },
+    });
+    expect(defaults[0].text).toHaveLength(4096);
+    await docClient.docClose(long.doc_id);
+  });
+
+  it('reads selected line numbers in request order, skips missing lines and caps batches at 200', async () => {
+    const doc = await docClient.docOpen(fixtures.unicode);
+    const lines = await textClient.textReadLines(doc.doc_id, [2, 0, 2, 999]);
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, action: 'text.read_lines', requestId: 0,
+      payload: { line_numbers: [2, 0, 2, 999], col_start: 0, max_cols: 320 },
+    } });
+    expect(lines.map(l => [l.line_number, l.text])).toEqual([[2, 'end'], [0, 'alpha'], [2, 'end']]);
+    const count = requests.length;
+    expect(await textClient.textReadLines(doc.doc_id, [])).toEqual([]);
+    expect(requests).toHaveLength(count);
+    expect(await invoke('doc_invoke', { docId: doc.doc_id, action: 'text.read_lines', payload: { line_numbers: [] } })).toEqual([]);
+    expect((await textClient.textReadLines(doc.doc_id, Array(250).fill(0)))).toHaveLength(200);
+    expect(await textClient.textReadLines(doc.doc_id, [1], 1, 16)).toEqual([
+      expect.objectContaining({ line_number: 1, byte_offset: 6, text: '文🙂' }),
+    ]);
+    await docClient.docClose(doc.doc_id);
+
+    const long = await docClient.docOpen(fixtures.long);
+    const defaults = await invoke<TextLineSlice[]>('doc_invoke', {
+      docId: long.doc_id, action: 'text.read_lines', payload: { line_numbers: [0] },
+    });
+    expect(defaults[0].text).toHaveLength(4096);
+    expect((await textClient.textReadLines(long.doc_id, [0]))[0].text).toHaveLength(320);
+    await docClient.docClose(long.doc_id);
+  });
+
+  it('keeps full-line null results, Unicode offsets and the default/minimum byte budgets', async () => {
+    const doc = await docClient.docOpen(fixtures.unicode);
+    expect(await textClient.textReadFullLine(doc.doc_id, 1)).toEqual({
+      line_number: 1, byte_offset: 6, text: '中文🙂', total_line_bytes: 10, truncated: false,
+    });
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, action: 'text.read_full_line', requestId: 0,
+      payload: { line_number: 1, max_bytes: 512 * 1024 },
+    } });
+    expect(await textClient.textReadFullLine(doc.doc_id, 999)).toBeNull();
+    await docClient.docClose(doc.doc_id);
+
+    const full = await docClient.docOpen(fixtures.full);
+    const frontendDefault = await textClient.textReadFullLine(full.doc_id, 0);
+    const backendDefault = await invoke<TextLineSlice | null>('doc_invoke', {
+      docId: full.doc_id, action: 'text.read_full_line', payload: { line_number: 0 },
+    });
+    expect(frontendDefault).toEqual(backendDefault);
+    expect(frontendDefault).toMatchObject({ total_line_bytes: 600_000, truncated: true });
+    expect(frontendDefault?.text).toHaveLength(512 * 1024);
+    expect((await textClient.textReadFullLine(full.doc_id, 0, 1))?.text).toHaveLength(4096);
+    const complete = await textClient.textReadFullLine(full.doc_id, 0, 1024 * 1024);
+    expect(complete?.text).toHaveLength(600_000);
+    expect(complete?.truncated).toBe(false);
+    await docClient.docClose(full.doc_id);
+  });
+
+  it('finds next/previous matches, preserves zero on wrap-around and null on a miss', async () => {
+    const doc = await docClient.docOpen(fixtures.matches);
+    expect(await textClient.textFindNext(doc.doc_id, 'match', 0)).toBe(2);
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, action: 'text.find_next', requestId: 0,
+      payload: { query: 'match', from_line: 0, backward: false, case_sensitive: false },
+    } });
+    expect(await textClient.textFindNext(doc.doc_id, 'match', 3)).toBe(0);
+    expect(await textClient.textFindNext(doc.doc_id, 'match', 3, true)).toBe(2);
+    expect(await textClient.textFindNext(doc.doc_id, 'match', 0, true)).toBe(3);
+    expect(await textClient.textFindNext(doc.doc_id, 'match', 0, false, true)).toBe(3);
+    expect(await textClient.textFindNext(doc.doc_id, 'missing', 0)).toBeNull();
+    expect(await textClient.textFindNext(doc.doc_id, '', 0)).toBeNull();
+    expect(await invoke('doc_invoke', { docId: doc.doc_id, action: 'text.find_next', payload: { query: 'match', from_line: 0 } })).toBe(2);
+    await docClient.docClose(doc.doc_id);
+  });
+
+  it('polls real external appends, truncation and replacement without changing the Tail wire states', async () => {
+    const doc = await docClient.docOpen(fixtures.tail);
+    expect(await textClient.textPollTail(doc.doc_id)).toEqual({
+      kind: 'unchanged', total_lines: 2, added_lines: 0, file_size: 11, filtered_total_lines: null,
+    });
+    expect(requests.at(-1)).toEqual({ command: 'doc_invoke', args: {
+      docId: doc.doc_id, action: 'text.poll_tail', payload: null, requestId: 0,
+    } });
+    await bridge.request('contract.mutate_tail', { operation: 'append' });
+    expect(await textClient.textPollTail(doc.doc_id)).toEqual({
+      kind: 'appended', total_lines: 3, added_lines: 1, file_size: 16, filtered_total_lines: null,
+    });
+    expect((await textClient.textReadFullLine(doc.doc_id, 2))?.text).toBe('next');
+    await bridge.request('contract.mutate_tail', { operation: 'truncate' });
+    expect(await textClient.textPollTail(doc.doc_id)).toEqual({
+      kind: 'truncated', total_lines: 1, added_lines: 1, file_size: 1, filtered_total_lines: null,
+    });
+    await bridge.request('contract.mutate_tail', { operation: 'replace' });
+    expect(await textClient.textPollTail(doc.doc_id)).toEqual({
+      kind: 'rotated', total_lines: 2, added_lines: 2, file_size: 19, filtered_total_lines: null,
+    });
+    expect((await textClient.textReadLines(doc.doc_id, [0, 1])).map(l => l.text)).toEqual(['replacement', 'rotated']);
+    expect(await textClient.textPollTail(doc.doc_id)).toMatchObject({ kind: 'unchanged', added_lines: 0 });
+    await docClient.docClose(doc.doc_id);
+  });
+
+  it('retains the pre-existing non-Tauri short circuits of the migrated clients', async () => {
+    clearMocks();
+    // clearMocks removes the invoke function but retains the runtime marker object.
+    const marker = Object.getOwnPropertyDescriptor(window, '__TAURI_INTERNALS__');
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+    try {
+      expect(await textClient.textReadLines(1, [0])).toEqual([]);
+      expect(await textClient.textReadFullLine(1, 0)).toBeNull();
+      expect(await textClient.textFindNext(1, 'x', 0)).toBeNull();
+      expect(requests).toHaveLength(0);
+    } finally {
+      if (marker) Object.defineProperty(window, '__TAURI_INTERNALS__', marker);
+    }
+  });
+
+  it('rejects malformed requests for all parameterized migrated text actions', async () => {
+    const doc = await docClient.docOpen(fixtures.unicode);
+    const malformed: Array<[string, unknown]> = [
+      ['text.set_encoding', { encodingName: 'UTF-8' }],
+      ['text.set_encoding', { encoding_name: 42 }],
+      ['text.read_context_lines', { center_line: 0 }],
+      ['text.read_context_lines', { center_line: 0, before: -1, after: 0 }],
+      ['text.read_lines', { lineNumbers: [0] }],
+      ['text.read_lines', { line_numbers: ['0'] }],
+      ['text.read_full_line', { line_number: -1 }],
+      ['text.read_full_line', { line_number: 0, max_bytes: '100' }],
+      ['text.find_next', { query: 'x', fromLine: 0 }],
+      ['text.find_next', { query: 'x', from_line: 0, backward: 'true' }],
+      ['text.find_next', { query: 'x', from_line: 0, case_sensitive: null }],
+    ];
+    for (const [action, payload] of malformed) {
+      await expect(invoke('doc_invoke', { docId: doc.doc_id, action, payload }))
+        .rejects.toMatchObject({ code: 'INTERNAL_ERROR', recoverable: false });
+    }
+    await docClient.docClose(doc.doc_id);
+  });
+
   it('rejects misspelled payload fields, wrong numeric types, negative values and unknown actions', async () => {
     const doc = await docClient.docOpen(fixtures.unicode);
     for (const payload of [
@@ -115,6 +301,10 @@ describe('Rust-owned IPC contracts through the real clients and headless engine'
     expect(samples.anchors[0]).toHaveProperty('line_hint', null);
     expect(samples.anchors[1]).toHaveProperty('line_hint', 1);
     expect(samples.error.code).toBe('INVALID_RESOURCE_URI');
+    expect(samples.textInfo.detected_encoding).toBe('UTF-8');
+    expect(samples.tailStates.map(s => s.kind)).toEqual(['unchanged', 'appended', 'truncated', 'rotated']);
+    expect(samples.tailStates[0].filtered_total_lines).toBeNull();
+    expect(samples.tailStates[1].filtered_total_lines).toBe(0);
     // The existing number-based wire cannot promise precision beyond this boundary.
     expect(BigInt(JSON.parse(samples.oversizedU64Json))).not.toBe(BigInt(samples.oversizedU64Json));
   });
