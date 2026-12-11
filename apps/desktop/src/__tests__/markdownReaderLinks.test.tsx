@@ -356,6 +356,8 @@ function makeTab(docId: number, uri = DOC_URI): DocOpenResponse {
     fast_fingerprint: `fp-link-${docId}`,
     canonical_key: null,
     last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
     open_ms: 1,
   };
 }

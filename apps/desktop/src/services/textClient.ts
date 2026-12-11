@@ -20,6 +20,7 @@ import type {
 } from '../types/text';
 import { buildMarkdownHtmlUrl } from './assets';
 import { docClient } from './docClient';
+import { invokeDocumentAction } from './contractClient';
 import { isTauriRuntime } from './transport';
 
 /** The engine answered the rendered-Markdown request without content (cancelled or failed). */
@@ -45,7 +46,7 @@ export const textClient = {
     colStart = 0,
     maxCols = 240,
   ): Promise<TextViewportResponse> {
-    return docClient.docInvoke<TextViewportResponse>(docId, 'text.read_viewport', {
+    return invokeDocumentAction(docId, 'text.read_viewport', {
       start_line: startLine,
       line_count: lineCount,
       col_start: colStart,

@@ -25,6 +25,8 @@ const tabReport: DocOpenResponse = {
   fast_fingerprint: 'fp-1',
   canonical_key: null,
   last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
   open_ms: 5,
 };
 
@@ -45,6 +47,8 @@ const tabNotes: DocOpenResponse = {
   fast_fingerprint: 'fp-2',
   canonical_key: null,
   last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
   open_ms: 2,
 };
 

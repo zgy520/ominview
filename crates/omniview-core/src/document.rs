@@ -86,6 +86,7 @@ pub trait PluginResolver: Send + Sync {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocumentCapabilities {
     pub read: bool,
     pub search: bool,
@@ -96,6 +97,7 @@ pub struct DocumentCapabilities {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocumentMetadata {
     pub title: String,
     pub mime_or_ext: String,

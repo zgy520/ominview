@@ -1,4 +1,6 @@
 import type { ContentWidthMode } from './core';
+import type { TextLineSlice } from '../generated/text';
+export type { TextLineSlice, TextViewportResponse } from '../generated/text';
 
 export type TextViewMode =
   | 'source'
@@ -69,21 +71,6 @@ export interface TextDocumentInfo {
   is_markdown: boolean;
   is_csv: boolean;
   file_size: number;
-}
-
-export interface TextLineSlice {
-  line_number: number;
-  byte_offset: number;
-  text: string;
-  truncated: boolean;
-  total_line_bytes: number;
-}
-
-export interface TextViewportResponse {
-  start_line: number;
-  total_lines: number;
-  indexing_complete: boolean;
-  lines: TextLineSlice[];
 }
 
 export interface LogLevelCounts {

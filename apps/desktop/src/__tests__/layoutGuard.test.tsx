@@ -52,6 +52,8 @@ function textTab(docId: number, title: string, ext: string, sizeBytes = 4096): D
     fast_fingerprint: `fp-layout-${docId}`,
     canonical_key: null,
     last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
     open_ms: 1,
   };
 }

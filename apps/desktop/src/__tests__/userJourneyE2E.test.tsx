@@ -25,6 +25,8 @@ const e2eLogTab: DocOpenResponse = {
   fast_fingerprint: 'fp-e2e-log',
   canonical_key: null,
   last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
   open_ms: 4,
 };
 
@@ -45,6 +47,8 @@ const e2ePdfTab: DocOpenResponse = {
   fast_fingerprint: 'fp-e2e-pdf',
   canonical_key: null,
   last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
   open_ms: 3,
 };
 

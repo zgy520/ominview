@@ -25,6 +25,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
+ts-rs = { version = "=12.0.1", default-features = false, features = ["serde-compat", "serde-json-impl"] }
 omniview-core = { path = "crates/omniview-core" }
 omniview-vfs = { path = "crates/omniview-vfs" }
 omniview-storage = { path = "crates/omniview-storage" }

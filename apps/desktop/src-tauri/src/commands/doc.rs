@@ -1,6 +1,6 @@
 use crate::state::{cleanup_attachment_temp_dirs, spawn_engine, AppState};
 use omniview_core::{AnchorCoordinate, AppError};
-use omniview_engine::{DocBookmarkItem, DocOpenResponse};
+use omniview_engine::{DocBookmarkItem, DocInvokeArgs, DocOpenArgs, DocOpenResponse};
 use tauri::State;
 
 #[tauri::command]
@@ -8,7 +8,10 @@ pub(crate) async fn doc_open(
     state: State<'_, AppState>,
     uri: String,
 ) -> Result<DocOpenResponse, AppError> {
-    spawn_engine(&state, move |engine| engine.doc_open(&uri)).await
+    spawn_engine(&state, move |engine| {
+        engine.doc_open_args(DocOpenArgs { uri })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -25,10 +28,13 @@ pub(crate) async fn doc_invoke(
     payload: Option<serde_json::Value>,
     request_id: Option<u64>,
 ) -> Result<serde_json::Value, AppError> {
-    let payload = payload.unwrap_or(serde_json::Value::Null);
-    let req_id = request_id.unwrap_or(0);
     spawn_engine(&state, move |engine| {
-        engine.doc_invoke(doc_id, &action, payload, req_id)
+        engine.doc_invoke_args(DocInvokeArgs {
+            doc_id,
+            action,
+            payload,
+            request_id,
+        })
     })
     .await
 }

@@ -31,6 +31,8 @@ const textTab: DocOpenResponse = {
   fast_fingerprint: 'fp-txt',
   canonical_key: null,
   last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
   open_ms: 4,
 };
 
@@ -51,6 +53,8 @@ const imageTab: DocOpenResponse = {
   fast_fingerprint: 'fp-img',
   canonical_key: null,
   last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
   open_ms: 7,
 };
 
@@ -474,6 +478,8 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       fast_fingerprint: 'fp-a',
       canonical_key: null,
       last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
       open_ms: 1,
     };
     const webpTab = {

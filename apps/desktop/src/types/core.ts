@@ -1,44 +1,12 @@
 export type ContentWidthMode = 'standard' | 'wide' | 'full';
 
-export type AnchorCoordinate =
-  | { kind: 'text_byte_range'; start_byte: number; end_byte: number; line_hint?: number | null }
-  | { kind: 'pdf_page_rect'; page_index: number; x: number; y: number; w: number; h: number }
-  | { kind: 'epub_cfi'; spine_index: number; cfi: string }
-  | { kind: 'spreadsheet_cell'; sheet: string; row: number; col: number }
-  | { kind: 'office_paragraph'; section_id: string; paragraph_index: number }
-  | { kind: 'media_timestamp'; start_ms: number; end_ms?: number | null }
-  | { kind: 'web_selection'; css_selector: string; text_quote: string; url_fragment?: string | null }
-  | { kind: 'custom'; format: string; payload: Record<string, unknown> };
+import type { AnchorCoordinate, DocOpenResponse as DocOpenWireResponse } from '../generated/core';
+export type { AnchorCoordinate, DocumentCapabilities, DocumentMetadata, JsonValue } from '../generated/core';
 
-export interface DocumentCapabilities {
-  read: boolean;
-  search: boolean;
-  outline: boolean;
-  text_extract: boolean;
-  edit: boolean;
-  export: boolean;
-}
-
-export interface DocumentMetadata {
-  title: string;
-  mime_or_ext: string;
-  size_bytes: number | null;
-}
-
-export interface DocOpenResponse {
-  doc_id: number;
-  file_id: string;
-  uri: string;
-  viewer_kind: string;
-  capabilities: DocumentCapabilities;
-  metadata: DocumentMetadata;
-  fast_fingerprint: string;
-  canonical_key: string | null;
-  last_anchor: AnchorCoordinate | null;
-  zoom_scale?: number;
-  view_state?: Record<string, unknown> | null;
-  open_ms: number;
-}
+/** UI model after docClient explicitly narrows the wire's arbitrary JSON reading state. */
+export type DocOpenResponse = Omit<DocOpenWireResponse, 'view_state'> & {
+  view_state: Record<string, unknown> | null;
+};
 
 export interface WorkspaceSessionState {
   open_uris: string[];

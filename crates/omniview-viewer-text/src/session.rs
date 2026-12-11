@@ -33,6 +33,7 @@ pub struct TextDocumentInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextViewportResponse {
     pub start_line: u64,
     pub total_lines: u64,
@@ -102,6 +103,18 @@ pub struct TextViewerSession {
 }
 
 impl TextViewerSession {
+    pub fn read_viewport_args(
+        &self,
+        args: ReadViewportArgs,
+    ) -> Result<TextViewportResponse, AppError> {
+        self.read_viewport(
+            args.start_line,
+            args.line_count,
+            args.col_start,
+            args.max_cols,
+        )
+    }
+
     pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn VfsAccessor>) {
         self.vfs = Some(vfs);
     }
@@ -929,14 +942,19 @@ fn read_range_from_handle(
     Ok(buf)
 }
 
-#[derive(Deserialize)]
-struct ReadViewportArgs {
-    start_line: u64,
-    line_count: usize,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ReadViewportArgs {
+    pub start_line: u64,
+    pub line_count: usize,
     #[serde(default)]
-    col_start: usize,
+    pub col_start: usize,
     #[serde(default = "default_max_cols")]
-    max_cols: usize,
+    pub max_cols: usize,
+}
+
+impl ReadViewportArgs {
+    pub const ACTION: &'static str = "text.read_viewport";
 }
 
 fn default_max_cols() -> usize {
@@ -1292,15 +1310,10 @@ impl DocumentSession for TextViewerSession {
         };
         match action {
             "text.get_info" => to_json(serde_json::to_value(self.info())),
-            "text.read_viewport" => {
+            ReadViewportArgs::ACTION => {
                 let args: ReadViewportArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.read_viewport: {e}")))?;
-                to_json(serde_json::to_value(self.read_viewport(
-                    args.start_line,
-                    args.line_count,
-                    args.col_start,
-                    args.max_cols,
-                )?))
+                to_json(serde_json::to_value(self.read_viewport_args(args)?))
             }
             "text.set_encoding" => {
                 let args: SetEncodingArgs = serde_json::from_value(payload)

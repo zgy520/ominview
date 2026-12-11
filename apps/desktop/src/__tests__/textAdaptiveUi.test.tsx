@@ -39,6 +39,8 @@ function makeTab(docId: number, title: string, ext: string): DocOpenResponse {
     fast_fingerprint: `fp-${docId}`,
     canonical_key: null,
     last_anchor: null,
+    zoom_scale: 1,
+    view_state: null,
     open_ms: 2,
   };
 }

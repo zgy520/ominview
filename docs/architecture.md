@@ -430,6 +430,8 @@ pub struct AppError {
 
 ### 3.1 单一核心门面 + 双轨分发 + 多壳映射原则（ADR-001）
 
+**IPC 类型来源与回归（[ADR-005](adr/005-rust-owned-ipc-contracts.md)）**：`doc_open` / `text.read_viewport` 首批采用 Rust DTO 单一来源，经默认关闭的 `ipc-contract` 开发 feature 导出 TypeScript 与动作映射。生成结果入库，CI 只读检查漂移；真实客户端请求经开发用 Rust runner 执行实际引擎并序列化响应，覆盖运输边界而非 mock 业务方法。Tauri 外层 camelCase、格式 payload snake_case 与既有响应保持兼容。JSON 大整数仍为 `number`，精确往返限定 JavaScript 安全整数范围；不在本切片改用字符串或 bigint。
+
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
     - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`

@@ -63,6 +63,18 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
+      - name: Check IPC generator code
+        run: cargo clippy -p omniview-wiring --all-targets --features ipc-contract -- -D warnings
+
+      - name: Test IPC generation guard
+        run: cargo test -p omniview-wiring --features ipc-contract --example ipc_contract
+
+      - name: Keep IPC generator out of desktop dependencies
+        run: |
+          $tree = cargo tree --locked -p omniview-desktop -e normal --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($tree -match '^ts-rs(?:-macros)? v') { throw 'IPC generator entered desktop dependencies' }
+
       - name: Install desktop frontend dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
 

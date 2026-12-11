@@ -39,6 +39,7 @@ impl PluginResolver for PluginHostResolverBridge {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocOpenResponse {
     pub doc_id: u64,
     pub file_id: String,
@@ -52,6 +53,31 @@ pub struct DocOpenResponse {
     pub zoom_scale: f64,
     pub view_state: Option<serde_json::Value>,
     pub open_ms: u64,
+}
+
+/// JSON arguments at the document-command boundary. Shared by the shell and contract runner.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct DocOpenArgs {
+    pub uri: String,
+}
+
+impl DocOpenArgs {
+    pub const COMMAND: &'static str = "doc_open";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocInvokeArgs {
+    pub doc_id: u64,
+    pub action: String,
+    pub payload: Option<serde_json::Value>,
+    pub request_id: Option<u64>,
+}
+
+impl DocInvokeArgs {
+    pub const COMMAND: &'static str = "doc_invoke";
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,6 +317,19 @@ impl Drop for OmniViewEngine {
 }
 
 impl OmniViewEngine {
+    pub fn doc_open_args(&self, args: DocOpenArgs) -> Result<DocOpenResponse, AppError> {
+        self.doc_open(&args.uri)
+    }
+
+    pub fn doc_invoke_args(&self, args: DocInvokeArgs) -> Result<serde_json::Value, AppError> {
+        self.doc_invoke(
+            args.doc_id,
+            &args.action,
+            args.payload.unwrap_or_default(),
+            args.request_id.unwrap_or(0),
+        )
+    }
+
     /// Creates an engine builder with zero built-in viewers; call `register_provider` before `build()`.
     pub fn builder(
         host: Arc<dyn PlatformHost>,

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Cross-phase universal coordinate protocol shared by reading progress, annotations, and RAG citations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AnchorCoordinate {
     TextByteRange {

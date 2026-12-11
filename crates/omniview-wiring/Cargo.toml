@@ -4,7 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+ipc-contract = ["dep:ts-rs", "omniview-engine/ipc-contract", "omniview-viewer-text/ipc-contract"]
+
+[[example]]
+name = "ipc_contract"
+required-features = ["ipc-contract"]
+test = true
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 omniview-core.workspace = true
 omniview-engine.workspace = true
 omniview-viewer-text.workspace = true

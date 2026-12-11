@@ -14,6 +14,7 @@ const INITIAL_SCAN_LINES: usize = 2000;
 const MAX_COL_BYTES_PER_LINE: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextLineSlice {
     pub line_number: u64,
     pub byte_offset: u64,

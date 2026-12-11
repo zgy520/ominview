@@ -4,6 +4,7 @@ use std::fmt;
 
 /// Machine-readable error codes mapped to i18n keys (`errors.{CODE}`) on the UI shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     FileNotFound,
@@ -21,6 +22,7 @@ pub enum ErrorCode {
 
 /// Structured error envelope exposed across engine boundaries; never exposes raw panics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct AppError {
     pub code: ErrorCode,
     pub params: serde_json::Value,

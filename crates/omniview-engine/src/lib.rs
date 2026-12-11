@@ -4,8 +4,8 @@ pub mod logger;
 pub mod sniff;
 
 pub use engine::{
-    parse_asset_uri_path, parse_epub_resource_route, DocBookmarkItem, DocOpenResponse,
-    DomainEventBus, EngineBuilder, OmniViewEngine, ProviderRegistry,
+    parse_asset_uri_path, parse_epub_resource_route, DocBookmarkItem, DocInvokeArgs, DocOpenArgs,
+    DocOpenResponse, DomainEventBus, EngineBuilder, OmniViewEngine, ProviderRegistry,
 };
 pub use logger::{LogLevel, SanitizedLogRecord, SanitizedLogger};
 pub use omniview_plugin_host::{PluginStatus, PDFIUM_PLUGIN_ID};

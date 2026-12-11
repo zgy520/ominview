@@ -13,5 +13,6 @@ pub use insights_port::{TextInsightsFactory, TextInsightsPort, TextSessionBridge
 pub use matcher::{FilterCombineMode, SearchMatcher};
 pub use provider::TextViewerProvider;
 pub use session::{
-    TailPollKind, TextDocumentInfo, TextTailPollResponse, TextViewerSession, TextViewportResponse,
+    ReadViewportArgs, TailPollKind, TextDocumentInfo, TextTailPollResponse, TextViewerSession,
+    TextViewportResponse,
 };

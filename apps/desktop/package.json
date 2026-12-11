@@ -7,7 +7,9 @@
     "dev": "vite --port 1420 --strictPort",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "pnpm ipc:check && vitest run",
+    "ipc:generate": "cargo run --manifest-path ../../Cargo.toml -p omniview-wiring --features ipc-contract --example ipc_contract -- --write",
+    "ipc:check": "cargo run --manifest-path ../../Cargo.toml -p omniview-wiring --features ipc-contract --example ipc_contract -- --check",
     "tauri": "tauri"
   },
   "dependencies": {

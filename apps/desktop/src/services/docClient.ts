@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { CORE_COMMANDS, type DocOpenArgs, type DocOpenResponse as DocOpenWireResponse } from '../generated/core';
 import type {
   AnchorCoordinate,
   DocBookmarkItem,
@@ -12,7 +13,13 @@ export const docClient = {
     if (!isTauriRuntime()) {
       throw new Error('UNSUPPORTED_URI_SCHEME');
     }
-    return invoke<DocOpenResponse>('doc_open', { uri });
+    const args: DocOpenArgs = { uri };
+    const response = await invoke<DocOpenWireResponse>(CORE_COMMANDS.docOpen, args);
+    const state = response.view_state;
+    return {
+      ...response,
+      view_state: state !== null && typeof state === 'object' && !Array.isArray(state) ? state : null,
+    };
   },
 
   async docClose(docId: number): Promise<void> {
@@ -26,7 +33,7 @@ export const docClient = {
     payload: unknown = null,
     requestId = 0,
   ): Promise<T> {
-    return invoke<T>('doc_invoke', {
+    return invoke<T>(CORE_COMMANDS.docInvoke, {
       docId,
       action,
       payload,

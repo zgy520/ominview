@@ -24,6 +24,8 @@ const logTab: DocOpenResponse = {
   fast_fingerprint: 'fp-log-1',
   canonical_key: null,
   last_anchor: null,
+  zoom_scale: 1,
+  view_state: null,
   open_ms: 3,
 };
 
