@@ -675,7 +675,10 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
           evt.viewer_kind === 'pdf' &&
           evt.topic === 'search_progress'
         ) {
-          const p = evt.payload;
+          const payload = evt.payload;
+          if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return;
+          // Keep the existing PDF-specific adapter until its contract slice is migrated.
+          const p: Record<string, unknown> = payload;
           handleSearchProgressEvent({
             doc_id: evt.doc_id,
             request_id: evt.request_id ?? 0,

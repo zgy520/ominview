@@ -18,6 +18,7 @@ const ZOOM_MARGIN_BYTES: u64 = 512 * 1024;
 const DAY_MS: i64 = 86_400_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextTimestampJumpResponse {
     pub found: bool,
     pub line_number: u64,
@@ -26,6 +27,7 @@ pub struct TextTimestampJumpResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct MinimapBucket {
     pub start_line: u64,
     pub error_count: u32,
@@ -34,6 +36,7 @@ pub struct MinimapBucket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextMinimapResponse {
     pub total_lines: u64,
     pub buckets: Vec<MinimapBucket>,
@@ -47,6 +50,7 @@ pub struct TextMinimapResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TimeHistogramBucket {
     pub start_ms: i64,
     pub end_ms: i64,
@@ -58,6 +62,7 @@ pub struct TimeHistogramBucket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextTimeHistogramResponse {
     pub has_timestamps: bool,
     pub min_ms: Option<i64>,
@@ -91,6 +96,7 @@ pub struct TimeHistogramOptions<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TextExcerptSource {
     Filtered,
@@ -99,6 +105,7 @@ pub enum TextExcerptSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TextExcerptFormat {
     #[default]
@@ -107,25 +114,35 @@ pub enum TextExcerptFormat {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct ExcerptBookmarkMeta {
     pub line_number: u64,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub note: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub delta_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct TextExcerptOptions {
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub context_radius: u32,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub include_line_numbers: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub format: TextExcerptFormat,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub title: Option<String>,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub bookmark_meta: Vec<ExcerptBookmarkMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextExportExcerptResponse {
     pub content: String,
     pub line_count: usize,

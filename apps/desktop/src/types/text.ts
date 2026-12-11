@@ -1,6 +1,13 @@
 import type { ContentWidthMode } from './core';
-import type { TextLineSlice } from '../generated/text';
 export type { TextDocumentInfo, TailPollKind, TextTailPollResponse, TextLineSlice, TextViewportResponse } from '../generated/text';
+export type { FilterCombineMode } from '../generated/text';
+export type {
+  LogLevelCounts, TextFilterQuery, TextFilterSummary, TextFilteredViewportResponse,
+  TextTimestampJumpResponse, MinimapBucket, TextMinimapResponse, TimeHistogramBucket,
+  TextTimeHistogramResponse, TextExcerptSource, TextExcerptFormat, ExcerptBookmarkMeta,
+  TextExcerptOptions, TextExportExcerptResponse, JsonLazyKind, JsonLazyChild,
+  TextJsonChildrenResponse, TextJsonNodeSliceResponse,
+} from '../generated/insights';
 
 export type TextViewMode =
   | 'source'
@@ -62,157 +69,9 @@ export interface TabViewState {
   };
 }
 
-export interface LogLevelCounts {
-  error: number;
-  warn: number;
-  info: number;
-  debug: number;
-  other: number;
-}
-
-export type FilterCombineMode = 'all' | 'any';
-
-export interface TextFilterQuery {
-  include: string;
-  exclude: string;
-  include_terms?: string[];
-  exclude_terms?: string[];
-  include_mode?: FilterCombineMode;
-  case_sensitive: boolean;
-  use_regex: boolean;
-  levels: string[];
-  start_ts_ms?: number | null;
-  end_ts_ms?: number | null;
-  include_stack_traces?: boolean;
-}
-
-export interface TextFilterSummary {
-  active: boolean;
-  matched_lines: number;
-  scanned_lines: number;
-  level_counts: LogLevelCounts;
-  truncated: boolean;
-  attached_stack_lines?: number;
-  scanning?: boolean;
-}
-
-export interface TextFilteredViewportResponse {
-  start_index: number;
-  total_matched: number;
-  total_lines: number;
-  lines: TextLineSlice[];
-}
-
-export interface TextTimestampJumpResponse {
-  found: boolean;
-  line_number: number;
-  matched_timestamp: string | null;
-  exact: boolean;
-}
-
-export interface MinimapBucket {
-  start_line: number;
-  error_count: number;
-  warn_count: number;
-  match_count: number;
-}
-
-export interface TextMinimapResponse {
-  total_lines: number;
-  buckets: MinimapBucket[];
-  sampled: boolean;
-  level_counts?: LogLevelCounts;
-  has_timestamps?: boolean;
-  has_stack_traces?: boolean;
-}
-
-export interface TimeHistogramBucket {
-  start_ms: number;
-  end_ms: number;
-  label: string;
-  start_line: number;
-  total_count: number;
-  error_count: number;
-  warn_count: number;
-}
-
-export interface TextTimeHistogramResponse {
-  has_timestamps: boolean;
-  min_ms: number | null;
-  max_ms: number | null;
-  buckets: TimeHistogramBucket[];
-  sampled: boolean;
-  total_matched?: number;
-  total_errors?: number;
-  total_warns?: number;
-  filtered?: boolean;
-  peak_error_bucket_idx?: number | null;
-  peak_total_bucket_idx?: number | null;
-  largest_gap_start_idx?: number | null;
-  largest_gap_end_idx?: number | null;
-}
-
-export type TextExcerptSource = 'filtered' | 'bookmarks' | 'bookmark_span';
-
-export type TextExcerptFormat = 'plain' | 'markdown';
-
-export interface ExcerptBookmarkMeta {
-  line_number: number;
-  note?: string | null;
-  delta_label?: string | null;
-}
-
-export interface TextExcerptOptions {
-  context_radius?: number;
-  include_line_numbers?: boolean;
-  format?: TextExcerptFormat;
-  title?: string | null;
-  bookmark_meta?: ExcerptBookmarkMeta[];
-}
-
-export interface TextExportExcerptResponse {
-  content: string;
-  line_count: number;
-  redacted_count: number;
-  truncated: boolean;
-}
-
 export interface TextSaveExcerptResponse {
   saved: boolean;
   line_count: number;
   redacted_count: number;
-  truncated: boolean;
-}
-
-export type JsonLazyKind = 'object' | 'array' | 'string' | 'number' | 'boolean' | 'null';
-
-export interface JsonLazyChild {
-  key: string | null;
-  index: number;
-  kind: JsonLazyKind;
-  start_byte: number;
-  end_byte: number;
-  preview: string;
-  /**
-   * Present only when the request passed `preview_chars`: `true` when `preview` is a strict
-   * prefix of the value. Legacy responses omit it and mark cuts with a trailing `…` instead.
-   */
-  preview_truncated?: boolean | null;
-}
-
-export interface TextJsonChildrenResponse {
-  container_kind: JsonLazyKind;
-  start_byte: number;
-  end_byte: number;
-  offset: number;
-  children: JsonLazyChild[];
-  has_more: boolean;
-  is_jsonl: boolean;
-  error: string | null;
-}
-
-export interface TextJsonNodeSliceResponse {
-  content: string;
-  byte_len: number;
   truncated: boolean;
 }

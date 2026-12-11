@@ -50,3 +50,22 @@ export function checkTextBaseContractTypes(info: TextDocumentInfo): void {
   void getInfo; void encoding; void context; void lines; void tail; void kinds;
   void fullNonNull; void findNonNull; void optionalDetected;
 }
+
+export function checkInsightsContractTypes(): void {
+  const search: Promise<null> = invokeDocumentAction(1, 'text.search', {});
+  invokeDocumentAction(1, 'text.filter_apply', { query: { include: 'x', exclude: '', levels: [], case_sensitive: false, use_regex: false } });
+  invokeDocumentAction(1, 'text.get_time_histogram', { bucket_count: 8, start_ts_ms: null });
+  invokeDocumentAction(1, 'text.json_inspect_children', { start_byte: 0, end_byte: 0, preview_chars: null });
+  invokeDocumentAction(1, 'text.build_excerpt', { source: 'bookmarks', max_lines: 10, options: { format: 'markdown' } });
+  // @ts-expect-error default booleans may be omitted, but explicit null is not accepted by serde
+  invokeDocumentAction(1, 'text.search', { use_regex: null });
+  // @ts-expect-error filter include/exclude and flags are required
+  invokeDocumentAction(1, 'text.filter_apply', { query: { include: 'x' } });
+  // @ts-expect-error preview budget is numeric
+  invokeDocumentAction(1, 'text.json_inspect_children', { start_byte: 0, end_byte: 0, preview_chars: '16' });
+  // @ts-expect-error excerpt formats are generated enum variants
+  invokeDocumentAction(1, 'text.build_excerpt', { source: 'bookmarks', max_lines: 10, options: { format: 'html' } });
+  // @ts-expect-error search acknowledges null; results are delivered in events
+  const hits: Promise<TextLineSlice[]> = search;
+  void hits;
+}

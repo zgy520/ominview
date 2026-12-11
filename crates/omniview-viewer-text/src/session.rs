@@ -65,6 +65,16 @@ pub struct TextTailPollResponse {
 pub const GET_INFO_ACTION: &str = "text.get_info";
 pub const POLL_TAIL_ACTION: &str = "text.poll_tail";
 
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct TextIndexCompleted {
+    pub total_lines: u64,
+}
+
+impl TextIndexCompleted {
+    pub const TOPIC: &'static str = "index_completed";
+}
+
 enum TextStorage {
     Small(SmallTextStorage),
     Large(LargeTextStorage),
@@ -109,6 +119,49 @@ pub struct TextViewerSession {
 }
 
 impl TextViewerSession {
+    /// Starts the existing background search; matches arrive in batches, the ack has no payload.
+    pub fn search_args(
+        self: Arc<Self>,
+        args: TextSearchArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<(), AppError> {
+        Self::validate_search_multi(
+            &args.query,
+            &args.include_terms,
+            &args.exclude,
+            &args.exclude_terms,
+            args.include_mode,
+            args.case_sensitive,
+            args.use_regex,
+        )?;
+        let doc_id = ctx.doc_id;
+        let request_id = ctx.request_id;
+        let cancel = ctx.cancel.clone();
+        let sink = Arc::clone(&ctx.sink);
+        let sched = self.scheduler.clone();
+        let job = move || {
+            let _ = self.search_multi(
+                &args.query,
+                &args.include_terms,
+                &args.exclude,
+                &args.exclude_terms,
+                args.include_mode,
+                args.case_sensitive,
+                args.use_regex,
+                doc_id,
+                request_id,
+                &cancel,
+                sink.as_ref(),
+            );
+        };
+        if let Some(s) = sched {
+            s.submit(WorkPriority::Normal, job);
+        } else {
+            std::thread::spawn(job);
+        }
+        Ok(())
+    }
+
     pub fn set_encoding_args(&self, args: SetEncodingArgs) -> Result<TextDocumentInfo, AppError> {
         self.set_encoding(&args.encoding_name)
     }
@@ -1014,22 +1067,34 @@ impl SetEncodingArgs {
     pub const ACTION: &'static str = "text.set_encoding";
 }
 
-#[derive(Deserialize)]
-struct TextSearchArgs {
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct TextSearchArgs {
     #[serde(default)]
-    query: String,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub query: String,
     #[serde(default)]
-    include_terms: Vec<String>,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub include_terms: Vec<String>,
     #[serde(default)]
-    exclude: String,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub exclude: String,
     #[serde(default)]
-    exclude_terms: Vec<String>,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub exclude_terms: Vec<String>,
     #[serde(default)]
-    include_mode: FilterCombineMode,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub include_mode: FilterCombineMode,
     #[serde(default)]
-    case_sensitive: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub case_sensitive: bool,
     #[serde(default)]
-    use_regex: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub use_regex: bool,
+}
+
+impl TextSearchArgs {
+    pub const ACTION: &'static str = "text.search";
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1353,9 +1418,10 @@ impl DocumentSession for TextViewerSession {
                     sink.emit(EngineEvent::viewer_event(
                         doc_id,
                         "text",
-                        "index_completed",
+                        TextIndexCompleted::TOPIC,
                         None,
-                        serde_json::json!({ "total_lines": total_lines }),
+                        serde_json::to_value(TextIndexCompleted { total_lines })
+                            .expect("index event serialization"),
                     ));
                 }
             };
@@ -1388,43 +1454,10 @@ impl DocumentSession for TextViewerSession {
                     .map_err(|e| AppError::internal(format!("invalid text.set_encoding: {e}")))?;
                 to_json(serde_json::to_value(self.set_encoding_args(args)?))
             }
-            "text.search" => {
+            TextSearchArgs::ACTION => {
                 let args: TextSearchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.search: {e}")))?;
-                Self::validate_search_multi(
-                    &args.query,
-                    &args.include_terms,
-                    &args.exclude,
-                    &args.exclude_terms,
-                    args.include_mode,
-                    args.case_sensitive,
-                    args.use_regex,
-                )?;
-                let doc_id = ctx.doc_id;
-                let request_id = ctx.request_id;
-                let cancel = ctx.cancel.clone();
-                let sink = Arc::clone(&ctx.sink);
-                let sched = self.scheduler.clone();
-                let job = move || {
-                    let _ = self.search_multi(
-                        &args.query,
-                        &args.include_terms,
-                        &args.exclude,
-                        &args.exclude_terms,
-                        args.include_mode,
-                        args.case_sensitive,
-                        args.use_regex,
-                        doc_id,
-                        request_id,
-                        &cancel,
-                        sink.as_ref(),
-                    );
-                };
-                if let Some(s) = sched {
-                    s.submit(WorkPriority::Normal, job);
-                } else {
-                    std::thread::spawn(job);
-                }
+                self.search_args(args, ctx)?;
                 Ok(serde_json::Value::Null)
             }
             ReadContextLinesArgs::ACTION => {

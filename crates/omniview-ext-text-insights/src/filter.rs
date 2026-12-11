@@ -43,6 +43,7 @@ impl LogLevel {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct LogLevelCounts {
     pub error: u64,
     pub warn: u64,
@@ -64,23 +65,30 @@ impl LogLevelCounts {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilterQuery {
     pub include: String,
     pub exclude: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub include_terms: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub exclude_terms: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub include_mode: FilterCombineMode,
     pub case_sensitive: bool,
     pub use_regex: bool,
     pub levels: Vec<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub start_ts_ms: Option<i64>,
     #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
     pub end_ts_ms: Option<i64>,
     #[serde(default = "default_true")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub include_stack_traces: bool,
 }
 
@@ -117,6 +125,7 @@ impl TextFilterQuery {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilterSummary {
     pub active: bool,
     pub matched_lines: u64,
@@ -130,6 +139,7 @@ pub struct TextFilterSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextFilteredViewportResponse {
     pub start_index: u64,
     pub total_matched: u64,

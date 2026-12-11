@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { decodeTextIndexCompleted } from '../services/textClient';
 import { engineClient } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import type {
@@ -858,10 +859,11 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
         if (
           evt.event === 'viewer_event' &&
           evt.viewer_kind === 'text' &&
-          evt.topic === 'index_completed' &&
           evt.doc_id === tab.doc_id
         ) {
-          const totalLines = Number(evt.payload.total_lines ?? 0);
+          const completed = decodeTextIndexCompleted(evt);
+          if (!completed) return;
+          const totalLines = completed.total_lines;
           if (latestStateRef.current.startLine > 0) {
             needsScrollSyncRef.current = true;
           }

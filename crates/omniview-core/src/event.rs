@@ -85,6 +85,7 @@ impl CancelToken {
 
 /// Asynchronous engine events pushed to any host shell via `EventSink`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum EngineEvent {
     SearchHitBatch {
@@ -111,6 +112,8 @@ pub enum EngineEvent {
     },
     DocumentExternalModified {
         doc_id: u64,
+        // ResourceUri serializes through String; keep its parser and representation unchanged.
+        #[cfg_attr(feature = "ipc-contract", ts(type = "string"))]
         uri: ResourceUri,
     },
     /// Generic format/plugin event envelope preventing format-specific variants from leaking into `omniview-core`.

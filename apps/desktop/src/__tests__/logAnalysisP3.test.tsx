@@ -37,6 +37,8 @@ function mockBaseLogDoc() {
     total_lines: 40,
     buckets: [],
     sampled: false,
+    level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 0 },
+    has_timestamps: false, has_stack_traces: false,
   });
   vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
     encoding: 'UTF-8',
@@ -89,6 +91,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
         level_counts: { error: 2, warn: 1, info: 35, debug: 2, other: 0 },
         truncated: false,
         attached_stack_lines: 14,
+        scanning: false,
       })
       .mockResolvedValueOnce({
         active: true,
@@ -97,6 +100,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
         level_counts: { error: 2, warn: 1, info: 35, debug: 2, other: 0 },
         truncated: false,
         attached_stack_lines: 0,
+        scanning: false,
       });
 
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
@@ -243,6 +247,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
       level_counts: { error: 3, warn: 0, info: 37, debug: 0, other: 0 },
       truncated: false,
       attached_stack_lines: 0,
+      scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -329,6 +334,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
       level_counts: { error: 1, warn: 0, info: 39, debug: 0, other: 0 },
       truncated: false,
       attached_stack_lines: 0,
+      scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -414,6 +420,7 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
       level_counts: { error: 0, warn: 0, info: 40, debug: 0, other: 0 },
       truncated: false,
       attached_stack_lines: 0,
+      scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -448,6 +455,8 @@ describe('Slice P3: Stack-preserving filter, streaming results drawer, debounce 
       total_lines: 40,
       buckets: [],
       sampled: false,
+      level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 0 },
+      has_timestamps: false, has_stack_traces: false,
     });
 
     vi.spyOn(engineClient, 'textFilterApply').mockResolvedValue({

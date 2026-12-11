@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 const SEARCH_REGEX_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum FilterCombineMode {
     #[default]

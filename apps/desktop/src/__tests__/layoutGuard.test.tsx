@@ -899,6 +899,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       scanned_lines: lines.length,
       level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: lines.length },
       truncated: false,
+      attached_stack_lines: 0, scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,

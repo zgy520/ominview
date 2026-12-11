@@ -18,4 +18,6 @@ export type DocInvokeArgs = { docId: number, action: string, payload: JsonValue 
 
 export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, viewer_kind: string, capabilities: DocumentCapabilities, metadata: DocumentMetadata, fast_fingerprint: string, canonical_key: string | null, last_anchor: AnchorCoordinate | null, zoom_scale: number, view_state: JsonValue | null, open_ms: number, };
 
+export type EngineEvent = { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", file_id: string, canonical_key: string, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
+
 export const CORE_COMMANDS = { docOpen: "doc_open", docInvoke: "doc_invoke" } as const;

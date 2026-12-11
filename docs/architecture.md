@@ -434,6 +434,8 @@ pub struct AppError {
 
 **文本基础接口存量迁移**：同一机制现覆盖 `text.get_info`、`text.set_encoding`、`text.read_context_lines`、`text.read_lines`、`text.read_full_line`、`text.poll_tail`、`text.find_next`。请求与响应 DTO、action 名及处理方法继续属于文本查看器；保留既有默认参数、行数／字节预算、nullable 返回值、Tail 状态和客户端非 Tauri 短路行为。`detected_encoding` 是必返字段；编码名仍是数据字符串。迁移进度与测试说明见 [ipc-contracts.md](ipc-contracts.md)。
 
+**搜索与洞察扩展迁移**：`text.search` 的参数和索引完成 payload 属于文本查看器，通用 `SearchHitBatch` 属于 core 事件信封；过滤、直方图、Minimap、时间跳转、JSON 惰性读取和摘录的 DTO 留在 `omniview-ext-text-insights`，生成独立 `insights.ts`。请求默认字段按 serde 输入语义导出为可省略，响应默认字段仍必返，`preview_truncated` 保留原有条件省略。搜索继续推送命中批次（无新增完成事件），过滤继续轮询 `filter_status`；取消沿用 `request_cancel` 与原有请求 ID 关联。
+
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
     - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`

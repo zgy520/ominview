@@ -18,7 +18,7 @@ use crate::json_tree::{
 use omniview_core::{AppError, CancelToken, InvokeContext, WorkPriority, WorkScheduler};
 use omniview_viewer_text::index::is_utf16_encoding;
 use omniview_viewer_text::{TextInsightsFactory, TextInsightsPort, TextSessionBridge};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1131,74 +1131,120 @@ fn default_json_limit() -> usize {
     200
 }
 
-#[derive(Deserialize)]
-struct FilterApplyArgs {
-    query: TextFilterQuery,
+pub const FILTER_STATUS_ACTION: &str = "text.filter_status";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct FilterApplyArgs {
+    pub query: TextFilterQuery,
+}
+impl FilterApplyArgs {
+    pub const ACTION: &'static str = "text.filter_apply";
 }
 
-#[derive(Deserialize)]
-struct ReadFilteredViewportArgs {
-    start_index: u64,
-    line_count: usize,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ReadFilteredViewportArgs {
+    pub start_index: u64,
+    pub line_count: usize,
     #[serde(default)]
-    col_start: usize,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub col_start: usize,
     #[serde(default = "default_max_cols")]
-    max_cols: usize,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub max_cols: usize,
+}
+impl ReadFilteredViewportArgs {
+    pub const ACTION: &'static str = "text.read_filtered_viewport";
 }
 
-#[derive(Deserialize)]
-struct JsonInspectChildrenArgs {
-    start_byte: u64,
-    end_byte: u64,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct JsonInspectChildrenArgs {
+    pub start_byte: u64,
+    pub end_byte: u64,
     #[serde(default)]
-    offset: u64,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub offset: u64,
     #[serde(default = "default_json_limit")]
-    limit: usize,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub limit: usize,
     /// Optional per-child preview budget in characters. Omitted = legacy previews
     /// (200-byte strings, `{…}` / `[…]` containers).
     #[serde(default)]
-    preview_chars: Option<usize>,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub preview_chars: Option<usize>,
+}
+impl JsonInspectChildrenArgs {
+    pub const ACTION: &'static str = "text.json_inspect_children";
 }
 
-#[derive(Deserialize)]
-struct JsonReadNodeArgs {
-    start_byte: u64,
-    end_byte: u64,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct JsonReadNodeArgs {
+    pub start_byte: u64,
+    pub end_byte: u64,
     #[serde(default = "default_max_bytes")]
-    max_bytes: usize,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub max_bytes: usize,
+}
+impl JsonReadNodeArgs {
+    pub const ACTION: &'static str = "text.json_read_node";
 }
 
-#[derive(Deserialize)]
-struct JumpTimestampArgs {
-    query: String,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct JumpTimestampArgs {
+    pub query: String,
+}
+impl JumpTimestampArgs {
+    pub const ACTION: &'static str = "text.jump_timestamp";
 }
 
-#[derive(Deserialize)]
-struct MinimapArgs {
-    bucket_count: usize,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct MinimapArgs {
+    pub bucket_count: usize,
+}
+impl MinimapArgs {
+    pub const ACTION: &'static str = "text.get_minimap";
 }
 
-#[derive(Deserialize)]
-struct TimeHistogramArgs {
-    bucket_count: usize,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct TimeHistogramArgs {
+    pub bucket_count: usize,
     #[serde(default)]
-    start_ts_ms: Option<i64>,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub start_ts_ms: Option<i64>,
     #[serde(default)]
-    end_ts_ms: Option<i64>,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub end_ts_ms: Option<i64>,
     #[serde(default)]
-    use_active_filter: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub use_active_filter: bool,
+}
+impl TimeHistogramArgs {
+    pub const ACTION: &'static str = "text.get_time_histogram";
 }
 
-#[derive(Deserialize)]
-struct BuildExcerptArgs {
-    source: TextExcerptSource,
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct BuildExcerptArgs {
+    pub source: TextExcerptSource,
     #[serde(default)]
-    bookmark_lines: Vec<u64>,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub bookmark_lines: Vec<u64>,
     #[serde(default)]
-    sanitize: bool,
-    max_lines: usize,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub sanitize: bool,
+    pub max_lines: usize,
     #[serde(default)]
-    options: TextExcerptOptions,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub options: TextExcerptOptions,
+}
+impl BuildExcerptArgs {
+    pub const ACTION: &'static str = "text.build_excerpt";
 }
 
 impl TextInsightsPort for TextInsightsSession {
@@ -1234,7 +1280,7 @@ impl TextInsightsPort for TextInsightsSession {
             val.map_err(|e| AppError::internal(format!("serialize insights response: {e}")))
         };
         match action {
-            "text.filter_apply" => {
+            FilterApplyArgs::ACTION => {
                 let args: FilterApplyArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.filter_apply: {e}")))?;
                 let cancel = ctx.cancel.clone();
@@ -1257,10 +1303,10 @@ impl TextInsightsPort for TextInsightsSession {
                 }
                 to_json(serde_json::to_value(summary))
             }
-            "text.filter_status" => {
+            FILTER_STATUS_ACTION => {
                 to_json(serde_json::to_value(self.filter_status(bridge.as_ref())))
             }
-            "text.read_filtered_viewport" => {
+            ReadFilteredViewportArgs::ACTION => {
                 let args: ReadFilteredViewportArgs =
                     serde_json::from_value(payload).map_err(|e| {
                         AppError::internal(format!("invalid text.read_filtered_viewport: {e}"))
@@ -1273,7 +1319,7 @@ impl TextInsightsPort for TextInsightsSession {
                     args.max_cols,
                 )?))
             }
-            "text.json_inspect_children" => {
+            JsonInspectChildrenArgs::ACTION => {
                 let args: JsonInspectChildrenArgs =
                     serde_json::from_value(payload).map_err(|e| {
                         AppError::internal(format!("invalid text.json_inspect_children: {e}"))
@@ -1287,7 +1333,7 @@ impl TextInsightsPort for TextInsightsSession {
                     args.preview_chars,
                 )?))
             }
-            "text.json_read_node" => {
+            JsonReadNodeArgs::ACTION => {
                 let args: JsonReadNodeArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.json_read_node: {e}")))?;
                 to_json(serde_json::to_value(self.read_json_node(
@@ -1297,14 +1343,14 @@ impl TextInsightsPort for TextInsightsSession {
                     args.max_bytes,
                 )?))
             }
-            "text.jump_timestamp" => {
+            JumpTimestampArgs::ACTION => {
                 let args: JumpTimestampArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.jump_timestamp: {e}")))?;
                 to_json(serde_json::to_value(
                     self.jump_to_timestamp(bridge.as_ref(), &args.query)?,
                 ))
             }
-            "text.get_minimap" => {
+            MinimapArgs::ACTION => {
                 let args: MinimapArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.get_minimap: {e}")))?;
                 to_json(serde_json::to_value(self.compute_minimap(
@@ -1313,7 +1359,7 @@ impl TextInsightsPort for TextInsightsSession {
                     &ctx.cancel,
                 )?))
             }
-            "text.get_time_histogram" => {
+            TimeHistogramArgs::ACTION => {
                 let args: TimeHistogramArgs = serde_json::from_value(payload).map_err(|e| {
                     AppError::internal(format!("invalid text.get_time_histogram: {e}"))
                 })?;
@@ -1328,7 +1374,7 @@ impl TextInsightsPort for TextInsightsSession {
                     )?,
                 ))
             }
-            "text.build_excerpt" => {
+            BuildExcerptArgs::ACTION => {
                 let args: BuildExcerptArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid text.build_excerpt: {e}")))?;
                 to_json(serde_json::to_value(self.build_excerpt_with_options(

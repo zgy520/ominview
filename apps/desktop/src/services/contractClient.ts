@@ -1,12 +1,15 @@
 import type { TextActionMap } from '../generated/text';
+import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
 
+type DocumentActionMap = TextActionMap & TextInsightsActionMap;
+
 /** Actions migrated to the Rust-owned contract. The action selects both payload and result. */
-export function invokeDocumentAction<K extends keyof TextActionMap>(
+export function invokeDocumentAction<K extends keyof DocumentActionMap>(
   docId: number,
   action: K,
-  payload: TextActionMap[K]['request'],
+  payload: DocumentActionMap[K]['request'],
   requestId = 0,
-): Promise<TextActionMap[K]['response']> {
-  return docClient.docInvoke<TextActionMap[K]['response']>(docId, action, payload, requestId);
+): Promise<DocumentActionMap[K]['response']> {
+  return docClient.docInvoke<DocumentActionMap[K]['response']>(docId, action, payload, requestId);
 }

@@ -69,18 +69,4 @@ export interface PluginStatus {
   sha256: string | null;
 }
 
-export type EngineEventPayload =
-  | { event: 'hash_computed'; file_id: string; canonical_key: string }
-  | { event: 'plugin_download_progress'; plugin_id: string; received_bytes: number; total_bytes: number | null }
-  | { event: 'search_hit_batch'; request_id: number; doc_id: number; anchors: AnchorCoordinate[] }
-  | { event: 'sync_handoff_received'; file_id: string; source_device: string }
-  | { event: 'plugin_crashed'; plugin_id: string; doc_id: number }
-  | { event: 'document_external_modified'; doc_id: number; uri: string }
-  | {
-      event: 'viewer_event';
-      doc_id: number;
-      viewer_kind: string;
-      topic: string;
-      request_id: number | null;
-      payload: Record<string, unknown>;
-    };
+export type { EngineEvent as EngineEventPayload } from '../generated/core';

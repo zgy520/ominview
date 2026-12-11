@@ -82,6 +82,7 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
       scanned_lines: 2,
       level_counts: { error: 1, warn: 0, info: 1, debug: 0, other: 0 },
       truncated: false,
+      attached_stack_lines: 0, scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -228,6 +229,7 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
       scanned_lines: 2,
       level_counts: { error: 1, warn: 0, info: 1, debug: 0, other: 0 },
       truncated: false,
+      attached_stack_lines: 0, scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -328,6 +330,8 @@ describe('Slice P1: Multi-highlight, JSON/logfmt inspector, Ctrl+G jump, stack f
     vi.spyOn(engineClient, 'textGetMinimap').mockResolvedValue({
       total_lines: 200,
       sampled: false,
+      level_counts: { error: 1, warn: 1, info: 198, debug: 0, other: 0 },
+      has_timestamps: true, has_stack_traces: false,
       buckets: Array.from({ length: 16 }, (_, idx) => ({
         start_line: idx * 12,
         error_count: idx === 0 ? 1 : 0,

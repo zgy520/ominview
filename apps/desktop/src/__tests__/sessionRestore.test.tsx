@@ -157,6 +157,8 @@ describe('Full workspace session & per-file view state restoration', () => {
       total_lines: 20,
       buckets: [],
       sampled: false,
+      level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 0 },
+      has_timestamps: false, has_stack_traces: false,
     });
     vi.spyOn(engineClient, 'textGetTimeHistogram').mockResolvedValue({
       has_timestamps: true,
@@ -168,6 +170,8 @@ describe('Full workspace session & per-file view state restoration', () => {
       total_errors: 1,
       total_warns: 0,
       filtered: true,
+      peak_error_bucket_idx: null, peak_total_bucket_idx: null,
+      largest_gap_start_idx: null, largest_gap_end_idx: null,
     });
 
     render(

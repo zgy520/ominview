@@ -13,6 +13,7 @@ const MAX_NUMBER_PREVIEW_BYTES: usize = 128;
 const MAX_WORD_PREVIEW_BYTES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum JsonLazyKind {
     Object,
@@ -24,6 +25,7 @@ pub enum JsonLazyKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct JsonLazyChild {
     pub key: Option<String>,
     pub index: u64,
@@ -39,6 +41,7 @@ pub struct JsonLazyChild {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextJsonChildrenResponse {
     pub container_kind: JsonLazyKind,
     pub start_byte: u64,
@@ -51,6 +54,7 @@ pub struct TextJsonChildrenResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct TextJsonNodeSliceResponse {
     pub content: String,
     pub byte_len: u64,

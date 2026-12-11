@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-ipc-contract = ["dep:ts-rs", "omniview-engine/ipc-contract", "omniview-viewer-text/ipc-contract"]
+ipc-contract = ["dep:ts-rs", "omniview-engine/ipc-contract", "omniview-viewer-text/ipc-contract", "omniview-ext-text-insights/ipc-contract"]
 
 [[example]]
 name = "ipc_contract"

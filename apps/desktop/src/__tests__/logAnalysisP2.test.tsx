@@ -84,6 +84,9 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
       min_ms: 1733306400000,
       max_ms: 1733306460000,
       sampled: false,
+      total_matched: 4, total_errors: 1, total_warns: 0, filtered: false,
+      peak_error_bucket_idx: 0, peak_total_bucket_idx: 0,
+      largest_gap_start_idx: null, largest_gap_end_idx: null,
       buckets: [
         {
           start_ms: 1733306400000,
@@ -111,6 +114,7 @@ describe('Slice P2: Time histogram, F2 bookmarks with time delta, and sanitized 
       scanned_lines: 4,
       level_counts: { error: 1, warn: 0, info: 1, debug: 0, other: 0 },
       truncated: false,
+      attached_stack_lines: 0, scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,

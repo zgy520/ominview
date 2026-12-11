@@ -60,6 +60,8 @@ function setupCommonLogMocks(opts?: { indexingComplete?: boolean }) {
     total_lines: 6000,
     buckets: [],
     sampled: false,
+    level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 0 },
+    has_timestamps: false, has_stack_traces: false,
   });
   vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
     encoding: 'UTF-8',
@@ -116,6 +118,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
       level_counts: { error: 1, warn: 0, info: 5999, debug: 0, other: 0 },
       truncated: false,
       attached_stack_lines: 1,
+      scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -179,6 +182,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
       level_counts: { error: 1, warn: 0, info: 5999, debug: 0, other: 0 },
       truncated: false,
       attached_stack_lines: 0,
+      scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,
@@ -250,6 +254,9 @@ describe('E2E User Journeys across all log & viewer controls', () => {
       min_ms: 1_700_000_000_000,
       max_ms: 1_700_000_600_000,
       sampled: false,
+      total_matched: 10, total_errors: 2, total_warns: 1, filtered: false,
+      peak_error_bucket_idx: 0, peak_total_bucket_idx: 0,
+      largest_gap_start_idx: null, largest_gap_end_idx: null,
       buckets: [
         {
           start_ms: 1_700_000_000_000,
@@ -269,6 +276,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
       level_counts: { error: 2, warn: 1, info: 7, debug: 0, other: 0 },
       truncated: false,
       attached_stack_lines: 0,
+      scanning: false,
     });
     vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,

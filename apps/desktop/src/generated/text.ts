@@ -22,7 +22,14 @@ export type ReadFullLineArgs = { line_number: number, max_bytes: number, };
 
 export type FindNextArgs = { query: string, from_line: number, backward: boolean, case_sensitive: boolean, };
 
+export type FilterCombineMode = "all" | "any";
+
+export type TextSearchArgs = { query?: string, include_terms?: Array<string>, exclude?: string, exclude_terms?: Array<string>, include_mode?: FilterCombineMode, case_sensitive?: boolean, use_regex?: boolean, };
+
+export type TextIndexCompleted = { total_lines: number, };
+
 export type TextActionMap = {
+  "text.search": { request: TextSearchArgs; response: null };
   "text.get_info": { request: null; response: TextDocumentInfo };
   "text.read_viewport": { request: ReadViewportArgs; response: TextViewportResponse };
   "text.set_encoding": { request: SetEncodingArgs; response: TextDocumentInfo };
@@ -32,3 +39,4 @@ export type TextActionMap = {
   "text.poll_tail": { request: null; response: TextTailPollResponse };
   "text.find_next": { request: FindNextArgs; response: number | null };
 };
+export const TEXT_EVENT_TOPICS = { indexCompleted: "index_completed" } as const;

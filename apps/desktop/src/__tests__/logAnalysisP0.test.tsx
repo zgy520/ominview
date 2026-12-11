@@ -83,6 +83,7 @@ describe('Slice P0: Log filter view, context expansion, level facets, and Smart 
       scanned_lines: 6,
       level_counts: { error: 1, warn: 1, info: 3, debug: 1, other: 0 },
       truncated: false,
+      attached_stack_lines: 0, scanning: false,
     });
     const filteredVpSpy = vi.spyOn(engineClient, 'textReadFilteredViewport').mockResolvedValue({
       start_index: 0,

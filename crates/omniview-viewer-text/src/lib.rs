@@ -14,6 +14,7 @@ pub use matcher::{FilterCombineMode, SearchMatcher};
 pub use provider::TextViewerProvider;
 pub use session::{
     FindNextArgs, ReadContextLinesArgs, ReadFullLineArgs, ReadLinesArgs, ReadViewportArgs,
-    SetEncodingArgs, TailPollKind, TextDocumentInfo, TextTailPollResponse, TextViewerSession,
-    TextViewportResponse, GET_INFO_ACTION, POLL_TAIL_ACTION,
+    SetEncodingArgs, TailPollKind, TextDocumentInfo, TextIndexCompleted, TextSearchArgs,
+    TextTailPollResponse, TextViewerSession, TextViewportResponse, GET_INFO_ACTION,
+    POLL_TAIL_ACTION,
 };

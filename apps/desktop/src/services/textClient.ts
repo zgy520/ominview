@@ -19,9 +19,18 @@ import type {
   TextViewportResponse,
 } from '../types/text';
 import { buildMarkdownHtmlUrl } from './assets';
-import { docClient } from './docClient';
 import { invokeDocumentAction } from './contractClient';
 import { isTauriRuntime } from './transport';
+import { TEXT_EVENT_TOPICS, type TextIndexCompleted } from '../generated/text';
+import type { EngineEvent } from '../generated/core';
+
+export function decodeTextIndexCompleted(event: EngineEvent): TextIndexCompleted | null {
+  if (event.event !== 'viewer_event' || event.viewer_kind !== 'text' || event.topic !== TEXT_EVENT_TOPICS.indexCompleted) return null;
+  const payload = event.payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const total = payload.total_lines;
+  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? { total_lines: total } : null;
+}
 
 /** The engine answered the rendered-Markdown request without content (cancelled or failed). */
 export class MarkdownRenderUnavailableError extends Error {
@@ -92,7 +101,7 @@ export const textClient = {
       includeMode?: FilterCombineMode;
     },
   ): Promise<void> {
-    await docClient.docInvoke(
+    await invokeDocumentAction(
       docId,
       'text.search',
       {
@@ -113,7 +122,7 @@ export const textClient = {
     query: TextFilterQuery,
     requestId: number,
   ): Promise<TextFilterSummary> {
-    return docClient.docInvoke<TextFilterSummary>(
+    return invokeDocumentAction(
       docId,
       'text.filter_apply',
       { query },
@@ -133,7 +142,7 @@ export const textClient = {
         scanning: false,
       };
     }
-    return docClient.docInvoke<TextFilterSummary>(docId, 'text.filter_status');
+    return invokeDocumentAction(docId, 'text.filter_status', null);
   },
 
   async textReadFilteredViewport(
@@ -143,7 +152,7 @@ export const textClient = {
     colStart = 0,
     maxCols = 240,
   ): Promise<TextFilteredViewportResponse> {
-    return docClient.docInvoke<TextFilteredViewportResponse>(docId, 'text.read_filtered_viewport', {
+    return invokeDocumentAction(docId, 'text.read_filtered_viewport', {
       start_index: startIndex,
       line_count: lineCount,
       col_start: colStart,
@@ -207,7 +216,7 @@ export const textClient = {
     limit = 200,
     previewChars?: number,
   ): Promise<TextJsonChildrenResponse> {
-    return docClient.docInvoke<TextJsonChildrenResponse>(docId, 'text.json_inspect_children', {
+    return invokeDocumentAction(docId, 'text.json_inspect_children', {
       start_byte: startByte,
       end_byte: endByte,
       offset,
@@ -222,7 +231,7 @@ export const textClient = {
     endByte: number,
     maxBytes = 512 * 1024,
   ): Promise<TextJsonNodeSliceResponse> {
-    return docClient.docInvoke<TextJsonNodeSliceResponse>(docId, 'text.json_read_node', {
+    return invokeDocumentAction(docId, 'text.json_read_node', {
       start_byte: startByte,
       end_byte: endByte,
       max_bytes: maxBytes,
@@ -237,7 +246,7 @@ export const textClient = {
     if (!isTauriRuntime()) {
       return { found: false, line_number: 0, matched_timestamp: null, exact: false };
     }
-    return docClient.docInvoke<TextTimestampJumpResponse>(docId, 'text.jump_timestamp', { query });
+    return invokeDocumentAction(docId, 'text.jump_timestamp', { query });
   },
 
   async textGetMinimap(
@@ -246,9 +255,10 @@ export const textClient = {
     requestId = 1,
   ): Promise<TextMinimapResponse> {
     if (!isTauriRuntime()) {
-      return { total_lines: 0, buckets: [], sampled: false };
+      return { total_lines: 0, buckets: [], sampled: false,
+        level_counts: { error: 0, warn: 0, info: 0, debug: 0, other: 0 }, has_timestamps: false, has_stack_traces: false };
     }
-    return docClient.docInvoke<TextMinimapResponse>(
+    return invokeDocumentAction(
       docId,
       'text.get_minimap',
       { bucket_count: bucketCount },
@@ -283,7 +293,7 @@ export const textClient = {
         largest_gap_end_idx: null,
       };
     }
-    return docClient.docInvoke<TextTimeHistogramResponse>(
+    return invokeDocumentAction(
       docId,
       'text.get_time_histogram',
       {
@@ -307,7 +317,7 @@ export const textClient = {
     if (!isTauriRuntime()) {
       return { content: '', line_count: 0, redacted_count: 0, truncated: false };
     }
-    return docClient.docInvoke<TextExportExcerptResponse>(docId, 'text.build_excerpt', {
+    return invokeDocumentAction(docId, 'text.build_excerpt', {
       source,
       bookmark_lines: bookmarkLines,
       sanitize,

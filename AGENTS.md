@@ -46,7 +46,7 @@
 - **桌面外壳**：Tauri v2（复用 Windows 系统 WebView2；启用 `tray-icon` feature，插件为 `tauri-plugin-dialog` 与 `tauri-plugin-single-instance`）
 - **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
 - **包管理器**：前端 `pnpm`，Rust `cargo`
-- **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已覆盖 `doc_open` 及文本基础 8 个动作（信息、编码、视口、上下文、批量行、整行、Tail、下一处查找）；异步搜索与洞察扩展待后续切片迁移。生成类型、迁移进度与契约测试说明见 [`docs/ipc-contracts.md`](docs/ipc-contracts.md)。
+- **IPC 类型生成（ADR-005）**：Rust DTO 为唯一来源；`ts-rs = 12.0.1` 仅在默认关闭的 `ipc-contract` 开发 feature 下启用（`default-features = false`，仅 `serde-compat` + `serde-json-impl`），不进入桌面默认发布依赖。已覆盖 `doc_open`、文本基础 8 个动作、异步搜索 1 个动作与洞察扩展 9 个动作（合计文本 `doc_invoke` 18 个动作），以及通用事件信封和文本索引完成 payload；原生保存等壳命令及其他格式待迁移。生成类型、迁移进度与契约测试说明见 [`docs/ipc-contracts.md`](docs/ipc-contracts.md)。
 - **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；Rust 侧不读取词典，系统托盘与贴图菜单等原生文字由前端按当前语言渲染后经命令下发（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；新增语种零代码改动
 - **本地存储**：SQLite（`rusqlite`，features 为 `bundled` + `modern_sqlite`；FTS5 随内置 SQLite 编入，由存储层测试断言；WAL 模式），严格顺序递增 SQL 迁移
 - **身份、校验与权益**：`blake3`（内容指纹）、`uuid`（v7 文件 ID、v4 设备 ID）、`sha2` + `flate2`（插件包校验与解包）、`ed25519-dalek`（离线权益凭证）
