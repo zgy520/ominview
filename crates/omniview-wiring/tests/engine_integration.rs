@@ -5,7 +5,9 @@ use omniview_core::{
 use omniview_engine::{DocOpenResponse, OmniViewEngine};
 use omniview_plugin_host::{PluginManager, PDFIUM_PLUGIN_ID};
 use omniview_vfs::uri_from_local_path;
-use omniview_viewer_epub::{EpubBookInfo, EpubChapterContent, EpubResolvedLocation};
+use omniview_viewer_epub::{
+    EpubBookInfo, EpubChapterContent, EpubChapterMeta, EpubResolvedLocation,
+};
 use omniview_viewer_image::{ImageAssetKind, ImageDocumentInfo, ImageSiblingItem};
 use omniview_viewer_office::{OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse};
 use omniview_viewer_pdf::{
@@ -232,17 +234,43 @@ impl TestEngineExt for OmniViewEngine {
     fn epub_get_book_info(&self, doc_id: u64) -> Result<EpubBookInfo, AppError> {
         decode(self.doc_invoke(doc_id, "epub.get_book_info", serde_json::Value::Null, 0)?)
     }
+    /// Assembles a chapter the way the desktop client does (ADR-006): metadata over IPC, body
+    /// and publisher CSS over the `omniview-epub` protocol route.
     fn epub_read_chapter(
         &self,
         doc_id: u64,
         spine_index: usize,
     ) -> Result<EpubChapterContent, AppError> {
-        decode(self.doc_invoke(
+        let value = self.doc_invoke(
             doc_id,
             "epub.read_chapter",
             serde_json::json!({ "spine_index": spine_index }),
             0,
-        )?)
+        )?;
+        assert!(
+            value.get("html").is_none() && value.get("css").is_none(),
+            "chapter text must not travel over JSON IPC"
+        );
+        let meta: EpubChapterMeta = decode(value)?;
+        let part = |query: &str| -> Result<String, AppError> {
+            let asset = self
+                .read_epub_asset_path(&format!("/{doc_id}/{}", meta.href), Some(query))
+                .expect("epub route")?;
+            Ok(String::from_utf8(asset.bytes.to_vec()).expect("utf-8 chapter part"))
+        };
+        Ok(EpubChapterContent {
+            html: part("ov=body")?,
+            css: part("ov=css")?,
+            spine_index: meta.spine_index,
+            title: meta.title,
+            href: meta.href,
+            is_fixed_layout: meta.is_fixed_layout,
+            linear: meta.linear,
+            fixed_viewport: meta.fixed_viewport,
+            root: meta.root,
+            prev_index: meta.prev_index,
+            next_index: meta.next_index,
+        })
     }
     fn epub_resolve_cfi(&self, doc_id: u64, cfi: &str) -> Result<EpubResolvedLocation, AppError> {
         decode(self.doc_invoke(
@@ -886,6 +914,27 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         .expect("cover png");
     assert_eq!(mime, "image/png");
     assert!(cover_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // Chapter parts (ADR-006): only spine items, only known parts, never outside the archive;
+    // without `ov=` the same path is still the raw archive resource.
+    let route = |path: &str, query: Option<&str>| {
+        engine
+            .read_epub_asset_path(&format!("/{}/{path}", std_doc.doc_id), query)
+            .expect("epub route")
+    };
+    let body_part = route(&ch1.href, Some("ov=body")).expect("body part");
+    assert_eq!(body_part.mime, "text/html; charset=utf-8");
+    assert_eq!(&*body_part.bytes, ch1.html.as_bytes());
+    assert_eq!(
+        route(&ch1.href, Some("ov=css")).expect("css part").mime,
+        "text/css; charset=utf-8"
+    );
+    assert!(route("OEBPS/images/cover.png", Some("ov=body")).is_err());
+    assert!(route(&ch1.href, Some("ov=script")).is_err());
+    assert!(route("../../etc/passwd", Some("ov=body")).is_err());
+    let raw = route(&ch1.href, None).expect("raw chapter resource");
+    assert_eq!(raw.mime, "application/xhtml+xml");
+    assert_ne!(&*raw.bytes, ch1.html.as_bytes());
 
     let cfi = AnchorCoordinate::EpubCfi {
         spine_index: 2,

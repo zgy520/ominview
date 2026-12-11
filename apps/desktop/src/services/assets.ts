@@ -97,9 +97,28 @@ export function buildMarkdownLocalImageUrl(docId: number, relPath: string): stri
   return `omniview-asset://localhost/md-img/${docId}/${encodedPath}${query}`;
 }
 
-export function rewriteEpubResourceUrls(html: string, docId: number): string {
-  const targetPrefix = isWindowsWebViewOrigin()
+function epubOrigin(docId: number): string {
+  return isWindowsWebViewOrigin()
     ? `http://omniview-epub.localhost/${docId}/`
     : `omniview-epub://localhost/${docId}/`;
-  return html.replaceAll('omniview-epub://res/', targetPrefix);
+}
+
+export function rewriteEpubResourceUrls(html: string, docId: number): string {
+  return html.replaceAll('omniview-epub://res/', epubOrigin(docId));
+}
+
+export type EpubChapterPart = 'body' | 'css';
+
+/**
+ * Processed body HTML or publisher CSS of the chapter at `href` (its archive path), served as
+ * raw bytes by the engine instead of JSON IPC (ADR-006). Path segments are percent-encoded; the
+ * engine decodes them the same way as resource paths.
+ */
+export function buildEpubChapterPartUrl(docId: number, href: string, part: EpubChapterPart): string {
+  const encodedPath = href
+    .replace(/^\/+/, '')
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${epubOrigin(docId)}${encodedPath}?ov=${part}`;
 }

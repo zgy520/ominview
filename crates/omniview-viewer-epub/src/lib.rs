@@ -12,4 +12,7 @@ pub mod writing_mode;
 pub use opf::{EpubSpineItem, EpubTocItem};
 pub use provider::EpubViewerProvider;
 pub use search::{EpubSearchHit, EpubSearchResponse};
-pub use session::{EpubBookInfo, EpubChapterContent, EpubResolvedLocation, EpubViewerSession};
+pub use session::{
+    ChapterPart, EpubBookInfo, EpubChapterContent, EpubChapterMeta, EpubResolvedLocation,
+    EpubViewerSession,
+};

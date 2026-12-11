@@ -66,12 +66,24 @@ fn parse_byte_range(header_val: &str, total_len: usize) -> Option<(usize, usize)
     }
 }
 
+/// Chapter parts (`?ov=body` / `?ov=css`, ADR-006) are never cached: document ids restart at 1
+/// after a relaunch, so a cached part could belong to another book.
+fn epub_cache_control(query: Option<&str>) -> &'static str {
+    let is_chapter_part = query.is_some_and(|q| q.split('&').any(|pair| pair.starts_with("ov=")));
+    if is_chapter_part {
+        "no-store"
+    } else {
+        "private, max-age=300"
+    }
+}
+
 pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
     let path = request.uri().path().to_string();
+    let query = request.uri().query().map(ToString::to_string);
     let range_header = request
         .headers()
         .get("range")
@@ -79,7 +91,8 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
         .map(ToString::to_string);
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
-        let resp = match engine.read_epub_asset_path(&path) {
+        let cache_control = epub_cache_control(query.as_deref());
+        let resp = match engine.read_epub_asset_path(&path, query.as_deref()) {
             Some(Ok(asset)) => {
                 let total = asset.bytes.len();
                 if let Some(ref rh) = range_header {
@@ -96,7 +109,7 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
                                 "Content-Security-Policy",
                                 "default-src 'none'; script-src 'none';",
                             )
-                            .header("Cache-Control", "private, max-age=300")
+                            .header("Cache-Control", cache_control)
                             .body(slice)
                             .unwrap_or_else(|_| Response::new(Vec::new()))
                     } else {
@@ -117,7 +130,7 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
                             "Content-Security-Policy",
                             "default-src 'none'; script-src 'none';",
                         )
-                        .header("Cache-Control", "private, max-age=300")
+                        .header("Cache-Control", cache_control)
                         .body(asset.bytes.to_vec())
                         .unwrap_or_else(|_| Response::new(Vec::new()))
                 }
@@ -130,7 +143,15 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_byte_range;
+    use super::{epub_cache_control, parse_byte_range};
+
+    #[test]
+    fn never_caches_chapter_parts() {
+        assert_eq!(epub_cache_control(Some("ov=body")), "no-store");
+        assert_eq!(epub_cache_control(Some("v=1&ov=css")), "no-store");
+        assert_eq!(epub_cache_control(None), "private, max-age=300");
+        assert_eq!(epub_cache_control(Some("cov=1")), "private, max-age=300");
+    }
 
     #[test]
     fn parses_http_byte_ranges_for_media_seeking() {

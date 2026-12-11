@@ -86,7 +86,13 @@ impl OmniViewEngine {
         Some(res)
     }
 
-    pub fn read_epub_asset_path(&self, path: &str) -> Option<Result<AssetPayload, AppError>> {
+    /// Reads `omniview-epub://<doc_id>/<path>[?query]`. The query is passed to the EPUB session
+    /// untouched (e.g. `ov=body` / `ov=css` for chapter parts, ADR-006).
+    pub fn read_epub_asset_path(
+        &self,
+        path: &str,
+        query: Option<&str>,
+    ) -> Option<Result<AssetPayload, AppError>> {
         let (doc_id, internal_path) = parse_epub_resource_route(path)?;
         let res = (|| {
             let (session, doc_uri) = self.get_session_with_uri(doc_id)?;
@@ -97,7 +103,7 @@ impl OmniViewEngine {
                 .as_asset_provider()
                 .ok_or_else(AppError::unsupported_format)?;
             let ctx = self.make_invoke_context(doc_id, &doc_uri, 0);
-            provider.read_asset(&internal_path, None, &ctx)
+            provider.read_asset(&internal_path, query, &ctx)
         })();
         Some(res)
     }

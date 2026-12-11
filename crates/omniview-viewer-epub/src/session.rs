@@ -84,6 +84,68 @@ pub struct EpubChapterContent {
     pub next_index: Option<usize>,
 }
 
+/// What `epub.read_chapter` returns over IPC: everything about a chapter except its body HTML
+/// and publisher CSS, which travel as binary protocol responses (`?ov=body` / `?ov=css` on the
+/// chapter's archive path, see [`ChapterPart`]) instead of JSON text (ADR-006).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EpubChapterMeta {
+    pub spine_index: usize,
+    pub title: String,
+    pub href: String,
+    pub is_fixed_layout: bool,
+    #[serde(default = "default_true")]
+    pub linear: bool,
+    #[serde(default)]
+    pub fixed_viewport: Option<[u32; 2]>,
+    #[serde(default)]
+    pub root: EpubChapterRoot,
+    pub prev_index: Option<usize>,
+    pub next_index: Option<usize>,
+}
+
+impl EpubChapterContent {
+    pub fn meta(&self) -> EpubChapterMeta {
+        EpubChapterMeta {
+            spine_index: self.spine_index,
+            title: self.title.clone(),
+            href: self.href.clone(),
+            is_fixed_layout: self.is_fixed_layout,
+            linear: self.linear,
+            fixed_viewport: self.fixed_viewport,
+            root: self.root.clone(),
+            prev_index: self.prev_index,
+            next_index: self.next_index,
+        }
+    }
+}
+
+/// A processed part of a chapter served over the resource protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChapterPart {
+    /// Sanitized body HTML (`?ov=body`).
+    Body,
+    /// Scoped publisher CSS (`?ov=css`).
+    Css,
+}
+
+/// `Ok(None)` when the query does not ask for a chapter part (a plain archive resource);
+/// `Err` when it names a part that does not exist.
+fn parse_chapter_part(query: Option<&str>) -> Result<Option<ChapterPart>, AppError> {
+    let Some(query) = query else {
+        return Ok(None);
+    };
+    let Some(value) = query.split('&').find_map(|pair| pair.strip_prefix("ov=")) else {
+        return Ok(None);
+    };
+    match value {
+        "body" => Ok(Some(ChapterPart::Body)),
+        "css" => Ok(Some(ChapterPart::Css)),
+        other => Err(AppError::invalid_uri(&format!(
+            "epub chapter part: {other}"
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpubResolvedLocation {
     pub spine_index: usize,
@@ -388,16 +450,53 @@ impl EpubViewerSession {
         let mime = mime_for_path(&normalized);
         Ok((bytes, mime))
     }
+
+    /// Spine index of the chapter at `internal_path` (archive path, case-insensitive).
+    pub fn spine_index_for_path(&self, internal_path: &str) -> Option<usize> {
+        let normalized = normalize_archive_path(internal_path)?.to_ascii_lowercase();
+        self.package
+            .spine
+            .iter()
+            .position(|item| item.href.to_ascii_lowercase() == normalized)
+    }
+
+    /// The processed body HTML or publisher CSS of the chapter at `internal_path`, which must be
+    /// a spine item of this book.
+    pub fn read_chapter_part(
+        &self,
+        internal_path: &str,
+        part: ChapterPart,
+    ) -> Result<AssetPayload, AppError> {
+        let spine_index = self.spine_index_for_path(internal_path).ok_or_else(|| {
+            AppError::invalid_uri(&format!(
+                "epub chapter part outside the spine: {internal_path}"
+            ))
+        })?;
+        let content = self.read_chapter(spine_index)?;
+        Ok(match part {
+            ChapterPart::Body => {
+                AssetPayload::from_vec(content.html.into_bytes(), "text/html; charset=utf-8")
+            }
+            ChapterPart::Css => {
+                AssetPayload::from_vec(content.css.into_bytes(), "text/css; charset=utf-8")
+            }
+        })
+    }
 }
 
 impl AssetProvider for EpubViewerSession {
+    /// Archive resources by path; with `ov=body` / `ov=css` the processed parts of the chapter
+    /// at that path (ADR-006).
     fn read_asset(
         &self,
         sub_path: &str,
-        _query: Option<&str>,
+        query: Option<&str>,
         _ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
         let internal_path = sub_path.trim_start_matches('/');
+        if let Some(part) = parse_chapter_part(query)? {
+            return self.read_chapter_part(internal_path, part);
+        }
         let (bytes, mime) = self.read_resource_arc(internal_path)?;
         Ok(AssetPayload::from_arc(bytes, mime))
     }
@@ -562,7 +661,9 @@ impl DocumentSession for EpubViewerSession {
             "epub.read_chapter" => {
                 let args: ReadChapterArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.read_chapter: {e}")))?;
-                to_json(serde_json::to_value(self.read_chapter(args.spine_index)?))
+                to_json(serde_json::to_value(
+                    self.read_chapter(args.spine_index)?.meta(),
+                ))
             }
             "epub.resolve_cfi" => {
                 let args: ResolveCfiArgs = serde_json::from_value(payload)
@@ -595,7 +696,7 @@ impl DocumentSession for EpubViewerSession {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_heading_title;
+    use super::{extract_heading_title, parse_chapter_part, ChapterPart, EpubViewerSession};
 
     #[test]
     fn extracts_first_clean_heading_for_chapters_omitted_from_toc() {
@@ -607,8 +708,8 @@ mod tests {
         assert_eq!(extract_heading_title("<p>No heading</p>"), None);
     }
 
-    #[test]
-    fn sequential_chapter_links_skip_non_linear_spine_items() {
+    /// Three chapters (the middle one non-linear); `ch0.xhtml` links `style.css`.
+    fn linear_test_session() -> EpubViewerSession {
         use omniview_core::{ReadSeek, ResourceHandle};
         use std::io::{Cursor, Read, Write};
         struct Mem(Vec<u8>);
@@ -640,11 +741,11 @@ mod tests {
             w.start_file("META-INF/container.xml", opts).unwrap();
             w.write_all(br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#).unwrap();
             w.start_file("OEBPS/content.opf", opts).unwrap();
-            w.write_all(br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Linear Test</dc:title><meta property="rendition:spread">both</meta></metadata><manifest><item id="s0" href="ch0.xhtml" media-type="application/xhtml+xml"/><item id="s1" href="popup.xhtml" media-type="application/xhtml+xml"/><item id="s2" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="s0"/><itemref idref="s1" linear="no"/><itemref idref="s2"/></spine></package>"#).unwrap();
+            w.write_all(br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Linear Test</dc:title><meta property="rendition:spread">both</meta></metadata><manifest><item id="s0" href="ch0.xhtml" media-type="application/xhtml+xml"/><item id="s1" href="popup.xhtml" media-type="application/xhtml+xml"/><item id="s2" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="css" href="style.css" media-type="text/css"/></manifest><spine><itemref idref="s0"/><itemref idref="s1" linear="no"/><itemref idref="s2"/></spine></package>"#).unwrap();
             for (name, body) in [
                 (
                     "OEBPS/ch0.xhtml",
-                    b"<html><body><p>Ch0</p></body></html>".as_slice(),
+                    br#"<html><head><link rel="stylesheet" href="style.css"/></head><body><p>Ch0 &#x4E2D;&#x6587;</p></body></html>"#.as_slice(),
                 ),
                 (
                     "OEBPS/popup.xhtml",
@@ -654,14 +755,19 @@ mod tests {
                     "OEBPS/ch1.xhtml",
                     b"<html><body><p>Ch1</p></body></html>".as_slice(),
                 ),
+                ("OEBPS/style.css", b"p { text-indent: 1em; }".as_slice()),
             ] {
                 w.start_file(name, opts).unwrap();
                 w.write_all(body).unwrap();
             }
             w.finish().unwrap();
         }
+        EpubViewerSession::open(std::sync::Arc::new(Mem(buf))).unwrap()
+    }
 
-        let session = super::EpubViewerSession::open(std::sync::Arc::new(Mem(buf))).unwrap();
+    #[test]
+    fn sequential_chapter_links_skip_non_linear_spine_items() {
+        let session = linear_test_session();
         assert_eq!(session.book_info().rendition_spread, "both");
         let ch0 = session.read_chapter(0).unwrap();
         assert!(ch0.linear);
@@ -672,5 +778,53 @@ mod tests {
         assert!(!popup.linear);
         assert_eq!(popup.prev_index, Some(0));
         assert_eq!(popup.next_index, Some(2));
+    }
+
+    #[test]
+    fn serves_chapter_body_and_css_as_protocol_parts_and_keeps_them_out_of_the_meta() {
+        assert_eq!(parse_chapter_part(None).unwrap(), None);
+        assert_eq!(parse_chapter_part(Some("v=2")).unwrap(), None);
+        assert_eq!(
+            parse_chapter_part(Some("ov=body")).unwrap(),
+            Some(ChapterPart::Body)
+        );
+        assert_eq!(
+            parse_chapter_part(Some("x=1&ov=css")).unwrap(),
+            Some(ChapterPart::Css)
+        );
+        assert!(parse_chapter_part(Some("ov=script")).is_err());
+
+        let session = linear_test_session();
+        let full = session.read_chapter(0).unwrap();
+        let body = session
+            .read_chapter_part("OEBPS/ch0.xhtml", ChapterPart::Body)
+            .unwrap();
+        assert_eq!(&*body.bytes, full.html.as_bytes());
+        assert_eq!(body.mime, "text/html; charset=utf-8");
+        assert!(full.html.contains("Ch0 中文"));
+        let css = session
+            .read_chapter_part("OEBPS/ch0.xhtml", ChapterPart::Css)
+            .unwrap();
+        assert_eq!(&*css.bytes, full.css.as_bytes());
+        assert_eq!(css.mime, "text/css; charset=utf-8");
+        assert!(full.css.contains("text-indent: 1em;"));
+
+        // Paths match the spine case-insensitively and percent-decoded, like resources.
+        assert_eq!(session.spine_index_for_path("oebps/CH1.xhtml"), Some(2));
+        assert_eq!(session.spine_index_for_path("OEBPS/%63h1.xhtml"), Some(2));
+        // Only spine items have chapter parts.
+        assert!(session
+            .read_chapter_part("OEBPS/style.css", ChapterPart::Body)
+            .is_err());
+        assert!(session
+            .read_chapter_part("../OEBPS/ch0.xhtml", ChapterPart::Body)
+            .is_err());
+
+        // The IPC metadata carries everything but the body and the CSS.
+        let meta = serde_json::to_value(full.meta()).unwrap();
+        assert!(meta.get("html").is_none());
+        assert!(meta.get("css").is_none());
+        assert_eq!(meta["href"], "OEBPS/ch0.xhtml");
+        assert_eq!(meta["next_index"], 2);
     }
 }

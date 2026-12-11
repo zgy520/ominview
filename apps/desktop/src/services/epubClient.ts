@@ -1,20 +1,71 @@
 import type {
   EpubBookInfo,
   EpubChapterContent,
+  EpubChapterMeta,
   EpubResolvedLocation,
   EpubSearchResponse,
 } from '../types/epub';
+import { buildEpubChapterPartUrl, type EpubChapterPart } from './assets';
 import { docClient } from './docClient';
+
+/** A chapter part could not be read from the `omniview-epub` protocol. */
+export class EpubChapterPartUnavailableError extends Error {
+  constructor(
+    readonly part: EpubChapterPart,
+    readonly status: number,
+  ) {
+    super(`epub chapter ${part} unavailable (${status})`);
+    this.name = 'EpubChapterPartUnavailableError';
+  }
+}
+
+async function fetchChapterPart(
+  docId: number,
+  href: string,
+  part: EpubChapterPart,
+): Promise<string> {
+  const resp = await fetch(buildEpubChapterPartUrl(docId, href, part), { cache: 'no-store' });
+  if (!resp.ok) {
+    throw new EpubChapterPartUnavailableError(part, resp.status);
+  }
+  return resp.text();
+}
+
+/**
+ * Spine hrefs per open document, recorded from `epubGetBookInfo`, so a chapter's protocol
+ * requests can start together with its metadata request. Document ids are never reused within
+ * a run; a missing entry only costs one sequential round trip.
+ */
+const spineHrefsByDoc = new Map<number, string[]>();
 
 export const epubClient = {
   async epubGetBookInfo(docId: number): Promise<EpubBookInfo> {
-    return docClient.docInvoke<EpubBookInfo>(docId, 'epub.get_book_info');
+    const info = await docClient.docInvoke<EpubBookInfo>(docId, 'epub.get_book_info');
+    spineHrefsByDoc.set(
+      docId,
+      info.spine.map((item) => item.href),
+    );
+    return info;
   },
 
+  /**
+   * One chapter: metadata over IPC, body HTML and publisher CSS as raw bytes from the protocol
+   * (ADR-006). The result keeps the shape viewers use.
+   */
   async epubReadChapter(docId: number, spineIndex: number): Promise<EpubChapterContent> {
-    return docClient.docInvoke<EpubChapterContent>(docId, 'epub.read_chapter', {
+    const metaPromise = docClient.docInvoke<EpubChapterMeta>(docId, 'epub.read_chapter', {
       spine_index: spineIndex,
     });
+    const partsFor = (path: string) =>
+      Promise.all([fetchChapterPart(docId, path, 'body'), fetchChapterPart(docId, path, 'css')]);
+    const knownHref = spineHrefsByDoc.get(docId)?.[spineIndex];
+    if (knownHref) {
+      const [meta, [html, css]] = await Promise.all([metaPromise, partsFor(knownHref)]);
+      return { ...meta, html, css };
+    }
+    const meta = await metaPromise;
+    const [html, css] = await partsFor(meta.href);
+    return { ...meta, html, css };
   },
 
   async epubResolveCfi(docId: number, cfi: string): Promise<EpubResolvedLocation> {

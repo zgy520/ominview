@@ -118,6 +118,12 @@ export interface EpubChapterContent {
   next_index: number | null;
 }
 
+/**
+ * What `epub.read_chapter` returns over IPC (ADR-006): the chapter without its body and CSS,
+ * which the client fetches from the `omniview-epub` protocol.
+ */
+export type EpubChapterMeta = Omit<EpubChapterContent, 'html' | 'css'>;
+
 export interface EpubResolvedLocation {
   spine_index: number;
   block_index: number;
