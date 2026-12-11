@@ -11,8 +11,9 @@
 - **项目名称**：**OmniView**（极小、极快、丝滑的万能文件查看器 → 编辑器 → 效率增强器 → 本地 AI 知识库）
 - **跨端战略与首发优先级**：**Windows 10/11 (x64, WebView2) 优先**，架构从 Day 1 面向 **macOS、Linux、Android、iPadOS/iOS 及其他操作系统**（如 HarmonyOS 等）。
   - 核心原则：**「同一套无头 Rust 核心逻辑 + 各端最合适的独立外壳」**——桌面端优先 Tauri v2（必要时 macOS 可切换原生 SwiftUI 壳），移动端/平板端预留原生壳（iPadOS/iOS 用 SwiftUI，Android 用 Kotlin/Jetpack Compose，其他系统通过标准 C ABI/FFI 接入）。
-- **当前阶段**：**Pre-Phase 0（规划与契约冻结阶段）**。
-  > ⛔ **硬性门禁**：未经用户明确指令批准进入 Phase 0，严禁擅自创建 `Cargo.toml`、`package.json` 或任何应用源码。
+- **当前阶段**：**Phase 1（MVP）——按切片迭代中**。Phase 0 底座与五大只读查看器（文本/图片/PDF/EPUB/Office）均已落地；Phase 2 尚未启动（`EditableDocument`、`ExportableDocument`、`VfsWriter` 仅有契约，尚无实现）。
+  > ⛔ **硬性门禁**：未经用户明确指令批准进入 Phase 2，严禁提前实现 Phase 2+ 能力；下方「Phase 1 严禁事项」继续全部有效。
+- **桌面平台能力（ADR-002）**：Snapshot Studio（截图、标注、贴图、滚动截图）与托盘常驻已在桌面壳实现，不属于下表的四阶段文档管线；截图数据不经过文档引擎与 VFS，仅偏好复用 `prefs_get` / `prefs_set`。决策见 [`docs/adr/002-snapshot-studio-and-tray-residency.md`](docs/adr/002-snapshot-studio-and-tray-residency.md)，交互规格见 [`docs/snapshot-studio.md`](docs/snapshot-studio.md)。
 
 ### 四阶段演进路线与范围边界
 
@@ -40,20 +41,21 @@
 
 ## 2. 锁定技术栈与依赖策略 (Locked Tech Stack)
 
-- **核心引擎**：Rust（Edition 2021+，Cargo Workspace）
+- **核心引擎**：Rust（Edition 2021，Cargo Workspace；`crates/*` 的三方依赖版本统一登记在根 `Cargo.toml` 的 `[workspace.dependencies]`）；序列化统一用 `serde` + `serde_json`
 - **资源寻址与 VFS**：`url` crate（RFC 3986 / 8089 `ResourceUri` 规范化，统一抽象 `file://`、`disk://`、`https://`、`archive://`）
-- **桌面外壳**：Tauri v2（复用 Windows 系统 WebView2）
-- **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand
+- **桌面外壳**：Tauri v2（复用 Windows 系统 WebView2；启用 `tray-icon` feature，插件为 `tauri-plugin-dialog` 与 `tauri-plugin-single-instance`）
+- **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
 - **包管理器**：前端 `pnpm`，Rust `cargo`
-- **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/*.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`，Rust 侧读取同源词典处理系统托盘/原生菜单；新增语种零代码改动
-- **本地存储**：SQLite（`rusqlite` bundled + `fts5`，WAL 模式），严格顺序递增 SQL 迁移
+- **国际化引擎**：数据驱动多语种架构——`locales/manifest.json` + 单一词典源 `locales/{bcp47}/common.json`（ICU MessageFormat）；前端 `i18next` + `react-i18next` + `i18next-icu`；Rust 侧不读取词典，系统托盘与贴图菜单等原生文字由前端按当前语言渲染后经命令下发（`tray_set_labels`、`pin_snapshot`，见 ADR-002）；新增语种零代码改动
+- **本地存储**：SQLite（`rusqlite`，features 为 `bundled` + `modern_sqlite`；FTS5 随内置 SQLite 编入，由存储层测试断言；WAL 模式），严格顺序递增 SQL 迁移
+- **身份、校验与权益**：`blake3`（内容指纹）、`uuid`（v7 文件 ID、v4 设备 ID）、`sha2` + `flate2`（插件包校验与解包）、`ed25519-dalek`（离线权益凭证）
 - **QA 测试数据构造**：Python 3（仅用于开发/QA 测试脚本，**零运行时打包进安装包**；优先使用 Python 标准库确定性构造多编码/大文本、合法与畸形 PDF/EPUB/Office/图片样本，如需三方 Python 库仍须经依赖审批并隔离在开发依赖清单中）
-- **Phase 1 格式引擎路线**：
-  - **Text / Code / MD / CSV**：`memmap2` + `ropey`（Rope 结构）+ `chardetng` + `encoding_rs` + 虚拟滚动（Rust 管文件映射、编码、行索引与搜索，前端仅渲染可视区域）
-  - **Image**：`image` + `zune-jpeg` + `resvg` + EXIF 解析，Canvas/WebGL 硬件加速平移缩放；超大图采用瓦片金字塔
-  - **PDF**：`libloading` FFI 动态加载随桌面安装包默认内置的 `pdfium.dll`（BSD-3-Clause，开箱即用零下载；高保真 Office / OFD / 音视频 / 本地 AI 等重型扩展采用按需插件）
-  - **EPUB**：`zip` + `roxmltree` + `ammonia`（HTML 清洗）+ 自定义协议 `omniview-epub://` + CSS 分页与 CJK 竖排
-  - **Office (DOCX/XLSX/PPTX)**：`calamine`（XLSX/ODS 虚拟表格）+ 轻量 OOXML 解析转语义 HTML/SVG；复杂排版/旧版二进制格式归入后续可选高保真插件
+- **Phase 1 格式引擎路线（现行实现）**：
+  - **Text / Code / MD / CSV**：`chardetng` + `encoding_rs`（编码探测与转码）+ `memchr` + `regex`（行扫描与搜索）+ `pulldown-cmark` + `ammonia` + `math-core`（Markdown 渲染、白名单清洗与 MathML 公式）+ 虚拟滚动（Rust 管分层读取、编码、行索引与搜索，前端仅渲染可视区域）。大文件读取为自研实现：`open_seekable_reader()` + 64 KB 分块 LRU 缓存 + 每 4,096 行一个检查点的稀疏行索引；**未采用** `memmap2` 与 `ropey`
+  - **Image**：`image`（JPEG 解码经其传递依赖 `zune-jpeg`）+ `kamadak-exif`（EXIF 解析）+ `roxmltree`（SVG 清洗后以 `image/svg+xml` 交 WebView 原生矢量渲染）；前端以 `<img>` + CSS `transform` 合成层平移缩放；超大图采用瓦片金字塔。**未采用** `resvg` 与 WebGL
+  - **PDF**：`libloading` FFI 动态加载随桌面安装包默认内置的 `pdfium.dll`（BSD-3-Clause，开箱即用零下载；高保真 Office / OFD / 音视频 / 本地 AI 等重型扩展采用按需插件）；页面位图用 `image` 编码为 PNG/JPEG
+  - **EPUB**：`zip` + `roxmltree` + `ammonia`（HTML 清洗）+ `chardetng` + `encoding_rs`（XML/XHTML/CSS 文本解码）+ `memchr` + `regex`（搜索）+ 自定义协议 `omniview-epub://` + CSS 分页与 CJK 竖排
+  - **Office (DOCX/XLSX/PPTX)**：`calamine`（XLSX/XLS/ODS 虚拟表格）+ `zip` + `roxmltree` 轻量 OOXML 解析转语义 HTML，经 `ammonia` 清洗；复杂排版/旧版二进制格式归入后续可选高保真插件
 
 ### ⛔ 依赖引入硬性审批门禁（严控安装包体积）
 
@@ -64,45 +66,62 @@
   3. **体积与内存增量评估**：对 Windows Release 安装包（`< 15 MB` 红线）与空载 RSS 内存的预估影响。
   4. **替代方案对比**：说明是否已评估过更轻量的库或自研最小实现。
   5. **最小化裁剪方案**：Rust 默认优先 `default-features = false` 按需开启最小 `feature`；前端禁止全量引入重型 UI/工具库，严禁引入传递依赖臃肿的包。
-- **规划候选库声明**：本节上方所列格式引擎与工具库仅为技术路线候选；**首次写入 `Cargo.toml` 或 `package.json` 前，仍须向用户提交清单并获同意后方可执行。**
+- **已采用清单声明**：本节上方所列为现行依赖的主体，完整清单以根 `Cargo.toml` 的 `[workspace.dependencies]`、`apps/desktop/src-tauri/Cargo.toml` 与 `apps/desktop/package.json` 为准；早期候选中的 `memmap2`、`ropey`、`resvg` 未采用。**清单之外的任何库首次写入 `Cargo.toml` 或 `package.json` 前，仍须向用户提交清单并获同意后方可执行。**
 
 ---
 
-## 3. 规划目录结构与分层边界 (Directory Layout & Boundaries)
+## 3. 目录结构与分层边界 (Directory Layout & Boundaries)
+
+标注「预留，尚未创建」的条目当前不在仓库中。
 
 ```text
 OmniView/
 ├── AGENTS.md                        # 本工程契约
+├── Cargo.toml                       # Workspace 成员与 [workspace.dependencies] 统一版本表
+├── .github/workflows/               # ci.yml（Windows：格式、Clippy、测试、前端构建、架构校验）、release.yml（打 tag 时构建并发布 NSIS 安装包）
 ├── docs/
 │   ├── architecture.md              # 权威接口、Schema、IPC/FFI、插件与权益契约
 │   ├── phase1-design.md             # Phase 1（纯只读·极致体验）详细设计基线
-│   └── adr/                         # 架构决策记录 (NNN-short-title.md)
-├── locales/                         # 数据驱动 i18n 清单 (manifest.json) 与各语种词典包
+│   ├── snapshot-studio.md           # Snapshot Studio 交互规格与验收
+│   ├── reader-navigation-plan.md    # 阅读界面目录与工具栏规划
+│   └── adr/                         # 架构决策记录 (NNN-short-title.md)，现有 001~004
+├── locales/                         # 数据驱动 i18n 清单 (manifest.json) 与各语种词典 ({bcp47}/common.json)
+├── scripts/
+│   └── fetch_pdfium.py              # 下载并按固定 SHA-256 校验 pdfium.dll，放入 src-tauri/resources/（不入库）
 ├── tests/
 │   ├── generators/                  # Python 测试数据构造脚本（按需生成大文本与各格式样本）
-│   ├── fixtures/                    # 少量轻量脱敏静态样本（纳入版本管理）
+│   ├── scripts/                     # check_architecture.py（依赖方向与 i18n 守卫，CI 执行）、check_fitness.py（安装包体积检查，尚未接入 CI）
+│   ├── bench/                       # 开发用基准脚本（不进 CI）
+│   ├── fixtures/                    # [预留，尚未创建] 少量轻量脱敏静态样本（纳入版本管理）
 │   └── .generated/                  # 脚本产出的大文件/基准样本（强制 .gitignore，严禁入库或打包）
 ├── apps/
 │   ├── desktop/                     # 桌面壳（Windows 首发 Tauri v2 + React，兼顾 macOS/Linux）
-│   │   ├── src/                     # React UI（视图、标签页、状态、i18n）
-│   │   └── src-tauri/               # 极薄适配层（窗口、菜单、PlatformHost、Command 转发、协议）
-│   ├── apple/                       # [预留] macOS / iPadOS / iOS SwiftUI 原生壳（按需创建）
-│   └── android/                     # [预留] Android Kotlin / Jetpack Compose 原生壳（按需创建）
+│   │   ├── src/                     # React UI（外壳、查看器组件、IPC 客户端、状态、i18n、Vitest 测试）
+│   │   └── src-tauri/               # 极薄适配层（窗口、托盘、单实例、PlatformHost、Command 转发、自定义协议）+ 桌面平台能力（Snapshot Studio 与全局热键见 ADR-002；另有 Win32 原生打印、DPAPI 安全存储）
+│   ├── apple/                       # [预留，尚未创建] macOS / iPadOS / iOS SwiftUI 原生壳
+│   └── android/                     # [预留，尚未创建] Android Kotlin / Jetpack Compose 原生壳
 └── crates/
-    ├── omniview-core/               # PlatformHost、EventSink、CancelToken、ResourceUri、VfsProvider、DocumentProvider、AnchorCoordinate、AppError
-    ├── omniview-engine/             # 无头统一业务门面（编排 VFS、查看器、存储、插件与权益，零 UI/壳依赖）
-    ├── omniview-ffi/                # [预留] C ABI / UniFFI 跨端桥接层（接入移动端/原生壳时审批启用）
-    ├── omniview-vfs/                # 统一 URI 路由与 VFS（file://、disk://、content://、https://、archive://）
-    ├── omniview-storage/            # SQLite WAL、迁移器、HLC 墓碑预留、FTS5/向量演进底座
-    ├── omniview-sync/               # [预留] 跨设备同步引擎：HLC/OpLog 状态同步 + 内容寻址分块 + LAN/WAN 传输
-    ├── omniview-plugin-host/        # 插件清单校验、SHA-256 验签、动态加载与隔离
-    ├── omniview-entitlement/        # Ed25519 离线权益凭证、订阅等级与广告可见性状态机
-    └── omniview-viewer-{text,image,pdf,epub,office}/  # 相互独立的无头格式垂直切片
+    ├── omniview-core/               # 契约层：PlatformHost、EventSink、CancelToken、ResourceUri、VfsProvider、DocumentProvider、DocumentSession、AssetProvider、AnchorCoordinate、AppError、StoragePort、PluginHostPort、DomainEvent、WorkScheduler、HlcClock
+    ├── omniview-engine/             # 无头微内核门面（会话、Provider 注册表与四级探测、任务取消、领域事件总线、脱敏日志；编排 VFS、存储、插件与权益），零具体查看器依赖、零 UI/壳依赖
+    ├── omniview-wiring/             # 组装根：把内置查看器与扩展注册进 EngineBuilder（ADR-001）
+    ├── omniview-ffi/                # C ABI 桥接层（11 个导出函数，头文件 include/omniview_ffi.h）；尚无原生壳接入，接入移动端/原生壳仍须审批
+    ├── omniview-vfs/                # 统一 URI 路由与本地 file:// 适配器；disk://、content://、https://、archive:// 为预留 scheme
+    ├── omniview-storage/            # SQLite WAL（1 写连接 + 只读连接池）、顺序迁移（现有 V001、V002）、HLC 墓碑列；FTS5/向量表为后续演进
+    ├── omniview-sync/               # [预留，尚未创建] 跨设备同步引擎：HLC/OpLog 状态同步 + 内容寻址分块 + LAN/WAN 传输
+    ├── omniview-plugin-host/        # 插件描述符与清单、SHA-256 校验、in_process_ffi / worker_process 隔离
+    ├── omniview-entitlement/        # Ed25519 离线权益凭证与订阅等级（广告可见性判定在前端 policy/adSlot.ts，配置由引擎 ad_slot_config 提供）
+    ├── omniview-snapshot/           # 截图的无头字节处理（位图载荷、缩放、贴图、滚动拼接、PNG 与剪贴板位图编码），仅由桌面壳依赖（ADR-002）
+    ├── omniview-viewer-{text,image,pdf,epub,office}/  # 相互独立的无头格式垂直切片
+    └── omniview-ext-text-insights/  # 文本洞察扩展（日志过滤、时间直方图、Minimap、JSON 惰性树、摘录），经 omniview-wiring 挂载到文本查看器
 ```
 
 ### 强制依赖方向规则
 
-- **依赖倒置与极薄外壳**：任何 OS 外壳（`apps/desktop/src-tauri`、未来 Swift/Kotlin/其他 OS 壳）只能单向调用 `omniview-engine`（或 `omniview-ffi`），并通过注入 `PlatformHost` Trait 向内核提供平台能力（数据目录、安全凭据库、Android SAF `content://` / iPadOS 安全作用域文件流、系统语言等），**严禁**在外壳中编写文件解析、SQL 语句或核心业务逻辑。
+其中 crate 之间的依赖方向由 `tests/scripts/check_architecture.py` 校验（CI 每次执行）；「可交叉编译」一条目前没有自动检查。
+
+- **依赖倒置与极薄外壳**：任何 OS 外壳只能单向调用无头核心——桌面壳 `apps/desktop/src-tauri` 经组装根 `omniview-wiring` 取得 `omniview-engine`，未来 Swift/Kotlin/其他 OS 壳经 `omniview-ffi`——并通过注入 `PlatformHost` Trait 向内核提供平台能力（数据目录、安全凭据库、Android SAF `content://` / iPadOS 安全作用域文件流、系统语言等），**严禁**在外壳中编写文件解析、SQL 语句或核心业务逻辑。
+- **微内核与组装根（ADR-001）**：`omniview-engine` 严禁依赖任何 `omniview-viewer-*` 或 `omniview-ext-*` crate，也不直接依赖 `rusqlite`（经 `omniview-core::StoragePort`）；查看器与扩展只在 `omniview-wiring` 注册。桌面壳不得直接依赖 `omniview-viewer-*` 或 `omniview-ffi`。
+- **截图例外（ADR-002）**：截图是平台能力，不涉及文档、VFS 与存储；桌面壳直接依赖 `omniview-snapshot`，不经过 `omniview-engine`，也不进入 `omniview-ffi`。
 - **核心层无头且可交叉编译**：所有 `crates/*` 必须保持纯 Rust 无头可交叉编译（兼容桌面与移动端 `x86_64/aarch64`）；OS 原生 `PathBuf` 与 `file://` URI 的转换仅允许发生在 `crates/omniview-vfs` 本地适配器边界；业务层禁止假设所有资源均可 `mmap`（`try_local_path()` 返回 `None` 时必须通过 `open_seekable_reader()` 降级）。
 - 各 `crates/omniview-viewer-*` **严禁互相依赖**，只能依赖 `omniview-core`（通过 `ResourceHandle` 读取）与基础工具库，**禁止直接依赖 `omniview-vfs` 具体实现**；格式解析错误必须收敛为 `omniview-core::AppError`。
 
@@ -207,12 +226,17 @@ OmniView/
      4. **体积/性能基线与遗留风险**：安装包体积与内存/耗时变化。
    - **未获用户代码组织与 QA 确认前，严禁擅自开启下一个功能切片。**
 
-### 标准验证命令（Phase 0 初始化后生效，Windows PowerShell）
+### 标准验证命令（Windows PowerShell）
 
+CI（`.github/workflows/ci.yml`）执行下列除 `tauri build` 与 `check_fitness.py` 之外的各项。前两条是前置准备：缺少 `pdfium.dll` 或生成样本时，依赖它们的部分 Rust 测试会提前返回并计为通过。
+
+- `python scripts/fetch_pdfium.py`（下载并校验 `pdfium.dll`；`tauri build` 打包也需要它）
 - `python tests/generators/generate_all.py --out tests/.generated --profile smoke`（完整性能压测改用 `--profile bench`）
 - `cargo fmt --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
 - `pnpm --dir apps/desktop typecheck`
 - `pnpm --dir apps/desktop test`
+- `python tests/scripts/check_architecture.py`
 - `pnpm --dir apps/desktop tauri build`
+- `python tests/scripts/check_fitness.py`（须在 `tauri build` 之后运行，核对安装包 `< 15 MB`）
