@@ -5,7 +5,8 @@ import { placeShortcutPanel } from '../model/placement';
 import { SHORTCUT_PANEL } from '../tokens';
 import { StageWidget } from './StageWidget';
 
-export type ShortcutStage = 'framing' | 'selected';
+/** `framing`: aiming; `selected`: a selection stands; `tool`: a drawing tool is active. */
+export type ShortcutStage = 'framing' | 'selected' | 'tool';
 
 interface ShortcutRow {
   id: string;
@@ -13,17 +14,38 @@ interface ShortcutRow {
   keys: string[];
   /** Pressed together (joined by a plus sign) rather than alternatives. */
   combo: boolean;
-  /** The combination ends with dragging the mouse, shown as a pictogram. */
-  drag?: boolean;
+  /** What the mouse does after the keys, shown as a pictogram: drag with the left button, or turn the wheel. */
+  mouse?: 'drag' | 'wheel';
   /** Dictionary key of the description. */
   labelKey: string;
 }
 
 /** The rows of the panel, top to bottom. */
 export function shortcutRows(stage: ShortcutStage): ShortcutRow[] {
-  const rows: ShortcutRow[] = [
-    { id: 'pointer', keys: ['W', 'A', 'S', 'D'], combo: false, labelKey: 'snapshot.hint_move_pointer' },
-  ];
+  const pointer: ShortcutRow = {
+    id: 'pointer',
+    keys: ['W', 'A', 'S', 'D'],
+    combo: false,
+    labelKey: 'snapshot.hint_move_pointer',
+  };
+  const constrain: ShortcutRow = {
+    id: 'constrain',
+    keys: ['Shift'],
+    combo: true,
+    mouse: 'drag',
+    labelKey: 'snapshot.hint_constrain',
+  };
+  if (stage === 'tool') {
+    return [
+      pointer,
+      { id: 'undo', keys: ['Ctrl', 'Z'], combo: true, labelKey: 'snapshot.hint_undo' },
+      { id: 'delete', keys: ['Delete'], combo: false, labelKey: 'snapshot.hint_delete' },
+      { id: 'force', keys: ['Ctrl'], combo: true, mouse: 'drag', labelKey: 'snapshot.hint_force_draw' },
+      constrain,
+      { id: 'wheel', keys: [], combo: false, mouse: 'wheel', labelKey: 'snapshot.hint_wheel' },
+    ];
+  }
+  const rows: ShortcutRow[] = [pointer];
   if (stage === 'selected') {
     rows.push({
       id: 'selection',
@@ -37,7 +59,7 @@ export function shortcutRows(stage: ShortcutStage): ShortcutRow[] {
     { id: 'copy', keys: ['Ctrl', 'C'], combo: true, labelKey: 'snapshot.hint_copy' },
     { id: 'save', keys: ['Ctrl', 'S'], combo: true, labelKey: 'snapshot.hint_save' },
     { id: 'pin', keys: ['Ctrl', 'T'], combo: true, labelKey: 'snapshot.hint_pin' },
-    { id: 'constrain', keys: ['Shift'], combo: true, drag: true, labelKey: 'snapshot.hint_constrain' },
+    constrain,
   );
   return rows;
 }
@@ -77,8 +99,8 @@ function Plus() {
   );
 }
 
-/** A mouse with its left button filled in. */
-function MouseGlyph({ label }: { label: string }) {
+/** A mouse: with its left button filled in for a drag, or with its wheel marked. */
+function MouseGlyph({ kind, label }: { kind: 'drag' | 'wheel'; label: string }) {
   return (
     <svg
       role="img"
@@ -91,9 +113,15 @@ function MouseGlyph({ label }: { label: string }) {
       // One opacity for the whole drawing, so that overlapping strokes do not add up.
       style={{ opacity: 0.4 }}
     >
-      <path d="M9.5 0.75A8.75 8.75 0 0 0 0.75 9.5V10H9.5z" fill="currentColor" />
+      {kind === 'drag' && (
+        <path d="M9.5 0.75A8.75 8.75 0 0 0 0.75 9.5V10H9.5z" fill="currentColor" />
+      )}
       <rect x="0.75" y="0.75" width="17.5" height="22.5" rx="8.75" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M0.75 10h17.5M9.5 0.75V10" stroke="currentColor" strokeWidth="1.5" />
+      {kind === 'drag' ? (
+        <path d="M0.75 10h17.5M9.5 0.75V10" stroke="currentColor" strokeWidth="1.5" />
+      ) : (
+        <path d="M9.5 5v2M9.5 9v2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      )}
     </svg>
   );
 }
@@ -153,10 +181,13 @@ export function ShortcutPanel({ stage, monitor }: ShortcutPanelProps) {
                   <KeyCap label={key} />
                 </Fragment>
               ))}
-              {row.drag && (
+              {row.mouse && (
                 <>
-                  <Plus />
-                  <MouseGlyph label={t('snapshot.key_drag')} />
+                  {row.keys.length > 0 && <Plus />}
+                  <MouseGlyph
+                    kind={row.mouse}
+                    label={t(row.mouse === 'drag' ? 'snapshot.key_drag' : 'snapshot.key_wheel')}
+                  />
                 </>
               )}
             </div>

@@ -33,16 +33,15 @@ import { crosshairCursor } from '../components/snapshot/tokens';
 import { decodeSnapshotFramePayload } from '../services/snapshotClient';
 
 /**
- * The numbers in here come from `docs/snapshot-dingtalk-reference.md`, section 16 unless
- * noted: window rectangles measured on a 1920x1080 monitor at 150 % next to a 2560x1440
- * monitor at 100 %. That desktop starts at (0, 0), so stage and desktop pixels coincide.
+ * Coordinate fixtures for `docs/snapshot-studio.md`: a 1920x1080 monitor at 150 % next to a
+ * 2560x1440 monitor at 100 %. The desktop starts at (0, 0), so stage and desktop pixels coincide.
  */
 
 function rect(left: number, top: number, right: number, bottom: number): PxRect {
   return { left, top, right, bottom };
 }
 
-/** A rectangle given by its first and last pixel on both axes, as the reference lists them. */
+/** A rectangle given by its first and last pixel on both axes. */
 function inclusive(x0: number, x1: number, y0: number, y1: number): PxRect {
   return rect(x0, y0, x1 + 1, y1 + 1);
 }
@@ -55,7 +54,7 @@ function box(left: number, top: number, width: number, height: number) {
   return expect.objectContaining({ left, top, width, height });
 }
 
-describe('snapshot placement rules measured on DingTalk', () => {
+describe('snapshot placement across monitor scales', () => {
   it('hangs the magnifier below-right of the pointer and flips it at the monitor edges', () => {
     const cases: [[number, number], [number, number]][] = [
       [[3820, 320], [3840, 340]],
@@ -197,7 +196,7 @@ describe('snapshot selection geometry', () => {
 });
 
 describe('snapshot window detection', () => {
-  // The test window of the reference with its nested child windows, in front of the desktop.
+  // A window with nested child windows in front of the desktop.
   const windows: StageWindow[] = [
     {
       rect: rect(2040, 90, 2822, 626),

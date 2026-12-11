@@ -7,17 +7,23 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
+import { Annotator, type AnnotatorHandle } from './Annotator';
 import { Magnifier } from './chrome/Magnifier';
+import { ModeBar } from './chrome/ModeBar';
+import { ScrollView } from './chrome/ScrollView';
+import { opacityLabelWidth } from './chrome/SecondaryBar';
 import { SelectionFrame } from './chrome/SelectionFrame';
 import { ShortcutPanel } from './chrome/ShortcutPanel';
 import { SizeLabel } from './chrome/SizeLabel';
-import { copySnapshot, saveSnapshot, type ExportOutcome } from './exportActions';
 import {
-  LegacyAnnotator,
-  type LegacyAnnotatorHandle,
-  type MosaicRegion,
-} from './LegacyAnnotator';
+  copySnapshot,
+  pinMenuLabels,
+  pinSnapshot,
+  saveSnapshot,
+  type ExportOutcome,
+} from './exportActions';
 import { formatColor, pixelAt, type ColorFormat } from './model/color';
 import { frameBounds, monitorAt, type SnapshotFrame } from './model/frame';
 import {
@@ -25,28 +31,17 @@ import {
   handleAnchor,
   moveRect,
   rectFromDrag,
-  rectHeight,
-  rectWidth,
   resizeRect,
   resizeRectTo,
   type HandleId,
   type PxPoint,
   type PxRect,
 } from './model/geometry';
-import { placeSizeLabel } from './model/placement';
+import { placeSecondaryBar, placeToolbar, type WidgetBox } from './model/placement';
+import { secondaryBarLayout, type ToolId } from './model/toolbar';
 import { detectTarget, detectionShowsHandles } from './model/windows';
-import {
-  applyMosaicToImageData,
-  type SnapshotRect,
-  type SnapshotTool,
-} from './snapshotCanvas';
-import {
-  crosshairCursor,
-  DIM_COLOR,
-  DRAG_THRESHOLD,
-  SELECTION_NUDGE_FAST,
-  SIZE_LABEL,
-} from './tokens';
+import { composeRaster, regionsBounds, type MosaicRegion } from './render/raster';
+import { crosshairCursor, DIM_COLOR, DRAG_THRESHOLD, SELECTION_NUDGE_FAST } from './tokens';
 
 export interface SnapshotStudioProps {
   /** The frozen desktop; `null` while none is on screen. */
@@ -64,7 +59,7 @@ export interface SnapshotStudioProps {
  * `selecting`: a selection is being dragged out.
  * `selected`: the selection stands and can be moved, resized, annotated and exported.
  */
-type Phase = 'framing' | 'selecting' | 'selected';
+type Phase = 'framing' | 'selecting' | 'selected' | 'scroll';
 
 type DragState =
   /** Pressed, but not yet moved far enough to count as a drag. */
@@ -72,9 +67,19 @@ type DragState =
   | { kind: 'create'; start: PxPoint }
   | { kind: 'move'; start: PxPoint; origin: PxRect }
   /** `offset`: where the handle was grabbed, relative to the pixel it drags. */
-  | { kind: 'resize'; handle: HandleId; offset: PxPoint };
+  | { kind: 'resize'; handle: HandleId; offset: PxPoint }
+  /** The toolbar dragged by its handle; `origin`: how far it had been moved before. */
+  | { kind: 'toolbar'; start: PxPoint; origin: PxPoint };
+
+/** The pixelated regions, and the frame they were drawn on. */
+interface MosaicState {
+  frame: SnapshotFrame | null;
+  regions: MosaicRegion[];
+}
 
 const COPIED_FLASH_MS = 1500;
+const NO_OFFSET: PxPoint = { x: 0, y: 0 };
+const NO_REGIONS: MosaicRegion[] = [];
 
 /**
  * CSS pixels per stage pixel. The overlay window is exactly as large as the frame, so this is
@@ -95,14 +100,55 @@ function isTextInput(target: EventTarget | null): boolean {
   return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
 }
 
+/** A focused slider is moved by the arrow keys itself. */
+function sliderTakesKey(e: KeyboardEvent): boolean {
+  return (
+    e.target instanceof HTMLElement &&
+    e.target.getAttribute('role') === 'slider' &&
+    (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End')
+  );
+}
+
 /** Whether a key event is the letter key `letter`, whatever Shift or Caps Lock did to it. */
 function isLetterKey(e: KeyboardEvent, letter: string): boolean {
   if (e.key.length === 1) return e.key.toLowerCase() === letter;
   return e.code === `Key${letter.toUpperCase()}`;
 }
 
-function toLegacyRect(rect: PxRect): SnapshotRect {
-  return { x: rect.left, y: rect.top, w: rectWidth(rect), h: rectHeight(rect) };
+/** A changed line is a new object, so comparing the lines themselves is enough. */
+function sameRegion(a: MosaicRegion, b: MosaicRegion): boolean {
+  return (
+    a.x === b.x &&
+    a.y === b.y &&
+    a.w === b.w &&
+    a.h === b.h &&
+    a.block === b.block &&
+    a.stroke === b.stroke
+  );
+}
+
+function sameRegions(a: readonly MosaicRegion[], b: readonly MosaicRegion[]): boolean {
+  return a.length === b.length && a.every((region, idx) => sameRegion(region, b[idx]));
+}
+
+/** The regions that are in only one of two lists: where the picture has to be painted anew. */
+function changedRegions(
+  before: readonly MosaicRegion[],
+  after: readonly MosaicRegion[],
+): MosaicRegion[] {
+  return [
+    ...before.filter((region) => !after.some((other) => sameRegion(region, other))),
+    ...after.filter((region) => !before.some((other) => sameRegion(region, other))),
+  ];
+}
+
+/** A widget moved by `offset`, as far as it stays on the stage. */
+function shiftBox(box: WidgetBox, offset: PxPoint, stage: PxRect): WidgetBox {
+  return {
+    ...box,
+    left: Math.max(stage.left, Math.min(box.left + offset.x, stage.right - box.width)),
+    top: Math.max(stage.top, Math.min(box.top + offset.y, stage.bottom - box.height)),
+  };
 }
 
 /**
@@ -118,38 +164,53 @@ export function SnapshotStudio({
   onError,
 }: SnapshotStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const annotatorRef = useRef<LegacyAnnotatorHandle | null>(null);
+  const annotatorRef = useRef<AnnotatorHandle | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const pointerRef = useRef<PxPoint | null>(null);
   const exportingRef = useRef(false);
   const copiedTimerRef = useRef<number | null>(null);
+  /** The regions currently painted onto the canvas. */
+  const paintedRegionsRef = useRef<MosaicRegion[]>(NO_REGIONS);
 
   const [phase, setPhase] = useState<Phase>('framing');
+  const [scrollMode, setScrollMode] = useState(false);
+  const [scrollLocked, setScrollLocked] = useState(false);
   const [selection, setSelection] = useState<PxRect | null>(null);
   const [pointer, setPointer] = useState<PxPoint | null>(null);
   const [magnifierOn, setMagnifierOn] = useState(true);
   const [colorFormat, setColorFormat] = useState<ColorFormat>('rgb');
   const [copiedColor, setCopiedColor] = useState<string | null>(null);
-  const [tool, setTool] = useState<SnapshotTool>('select');
-  const [mosaics, setMosaics] = useState<MosaicRegion[]>([]);
+  const [tool, setTool] = useState<ToolId | null>(null);
+  const [mosaicState, setMosaicState] = useState<MosaicState>({ frame: null, regions: NO_REGIONS });
+  const [toolbarOffset, setToolbarOffset] = useState<PxPoint>(NO_OFFSET);
   const [stageScale, setStageScale] = useState(1);
   const [session, setSession] = useState(0);
 
   const phaseRef = useRef<Phase>(phase);
   phaseRef.current = phase;
 
+  // The word in front of an opacity slider differs in length from language to language.
+  const { t } = useTranslation();
+  const opacityLabel = t('snapshot.opacity');
+  const labelWidth = useMemo(() => opacityLabelWidth(opacityLabel), [opacityLabel]);
+
+  // Regions drawn on an earlier frame do not belong on this one.
+  const mosaics = mosaicState.frame === frame ? mosaicState.regions : NO_REGIONS;
+
   // A new frame starts a new session: nothing carries over from the previous capture.
   useEffect(() => {
     dragRef.current = null;
     pointerRef.current = frame?.cursor ?? null;
     setPhase('framing');
+    setScrollMode(false);
+    setScrollLocked(false);
     setSelection(null);
     setPointer(frame?.cursor ?? null);
     setMagnifierOn(true);
     setColorFormat('rgb');
     setCopiedColor(null);
-    setTool('select');
-    setMosaics([]);
+    setTool(null);
+    setToolbarOffset(NO_OFFSET);
     setSession((n) => n + 1);
   }, [frame]);
 
@@ -175,22 +236,33 @@ export function SnapshotStudio({
     if (!canvas) return;
     if (canvas.width !== frame.width) canvas.width = frame.width;
     if (canvas.height !== frame.height) canvas.height = frame.height;
+    paintedRegionsRef.current = NO_REGIONS;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    let pixels = frame.rgba;
-    if (mosaics.length > 0) {
-      pixels = new Uint8ClampedArray(frame.rgba);
-      for (const region of mosaics) {
-        applyMosaicToImageData(pixels, frame.width, frame.height, region, region.blockSize);
-      }
-    }
     // Wrapping the pixels instead of copying them into a fresh ImageData saves a full frame.
     const image = new ImageData(
-      pixels as Uint8ClampedArray<ArrayBuffer>,
+      frame.rgba as Uint8ClampedArray<ArrayBuffer>,
       frame.width,
       frame.height,
     );
     ctx.putImageData(image, 0, 0);
+  }, [frame]);
+
+  // Pixelated regions are painted over it: only the part where regions came, went or changed.
+  useLayoutEffect(() => {
+    if (!frame || paintedRegionsRef.current === mosaics) return;
+    const dirty = regionsBounds(changedRegions(paintedRegionsRef.current, mosaics));
+    paintedRegionsRef.current = mosaics;
+    const ctx = canvasRef.current?.getContext('2d');
+    if (!ctx || !dirty) return;
+    const part = composeRaster(frame, mosaics, dirty);
+    if (part.width === 0 || part.height === 0) return;
+    const image = new ImageData(
+      part.rgba as Uint8ClampedArray<ArrayBuffer>,
+      part.width,
+      part.height,
+    );
+    ctx.putImageData(image, part.rect.left, part.rect.top);
   }, [frame, mosaics]);
 
   const onFramePaintedRef = useRef(onFramePainted);
@@ -208,6 +280,14 @@ export function SnapshotStudio({
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
   }, [frame]);
+
+  // A selection that moved takes the toolbar back to its place beside it.
+  const selectionKey = selection
+    ? `${selection.left},${selection.top},${selection.right},${selection.bottom}`
+    : '';
+  useEffect(() => {
+    setToolbarOffset((offset) => (offset.x === 0 && offset.y === 0 ? offset : NO_OFFSET));
+  }, [selectionKey]);
 
   const toStage = useCallback(
     (clientX: number, clientY: number): PxPoint => {
@@ -253,13 +333,18 @@ export function SnapshotStudio({
       } else if (drag?.kind === 'resize') {
         const target = { x: p.x - drag.offset.x, y: p.y - drag.offset.y };
         setSelection((prev) => (prev ? resizeRect(prev, drag.handle, target, bounds) : prev));
+      } else if (drag?.kind === 'toolbar') {
+        setToolbarOffset({
+          x: drag.origin.x + p.x - drag.start.x,
+          y: drag.origin.y + p.y - drag.start.y,
+        });
       }
 
       const previous = pointerRef.current;
       pointerRef.current = p;
       // Once a selection stands, only the monitor under the pointer still matters.
       if (
-        phaseRef.current !== 'selected' ||
+        (phaseRef.current !== 'selected' && phaseRef.current !== 'scroll') ||
         !previous ||
         monitorAt(frame.monitors, previous) !== monitorAt(frame.monitors, p)
       ) {
@@ -272,11 +357,11 @@ export function SnapshotStudio({
       if (!drag) return;
       dragRef.current = null;
       if (drag.kind === 'create') {
-        setPhase('selected');
+        setPhase(scrollMode ? 'scroll' : 'selected');
       } else if (drag.kind === 'press' && phaseRef.current === 'framing') {
         // A click without a drag takes the window under the pointer.
         setSelection(detectTarget(frame, drag.start));
-        setPhase('selected');
+        setPhase(scrollMode ? 'scroll' : 'selected');
       }
     };
 
@@ -286,7 +371,7 @@ export function SnapshotStudio({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [frame, toStage]);
+  }, [frame, toStage, scrollMode]);
 
   // Keyboard, ahead of everything else in the window.
   useEffect(() => {
@@ -302,21 +387,25 @@ export function SnapshotStudio({
       }, COPIED_FLASH_MS);
     };
 
-    const exportDetected = (kind: 'copy' | 'save') => {
+    const exportDetected = (kind: 'copy' | 'save' | 'pin') => {
       const at = pointerRef.current;
       if (!at || exportingRef.current) return;
       exportingRef.current = true;
-      const crop = toLegacyRect(detectTarget(frame, at));
+      const crop = detectTarget(frame, at);
       if (kind === 'copy') {
         void copySnapshot(frame, crop, []).then((outcome) => finishExport(outcome, onCopied));
-      } else {
+      } else if (kind === 'save') {
         void saveSnapshot(frame, crop, []).then((outcome) => finishExport(outcome, onSaved));
+      } else {
+        void pinSnapshot(frame, crop, [], pinMenuLabels(t)).then((outcome) =>
+          finishExport(outcome, () => {}),
+        );
       }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      // The size label and the text tool handle the keys typed into them.
-      if (isTextInput(e.target)) return;
+      // The size label, a text being written and a focused slider handle their own keys.
+      if (isTextInput(e.target) || sliderTakesKey(e)) return;
       const current = phaseRef.current;
       if (current === 'selected' && annotatorRef.current?.handleKeyDown(e)) return;
 
@@ -325,6 +414,7 @@ export function SnapshotStudio({
         onClose();
         return;
       }
+      if (current === 'scroll') return;
       if (e.key === 'Alt') {
         // Also keeps the window from entering its menu mode.
         e.preventDefault();
@@ -379,6 +469,11 @@ export function SnapshotStudio({
         exportDetected('save');
         return;
       }
+      if (command && isLetterKey(e, 't')) {
+        e.preventDefault();
+        exportDetected('pin');
+        return;
+      }
       if (plain && isLetterKey(e, 'c')) {
         const at = pointerRef.current;
         const color = at ? pixelAt(frame, at) : null;
@@ -396,28 +491,32 @@ export function SnapshotStudio({
       if (e.key === 'Alt') e.preventDefault();
     };
 
+    // The wheel turns the slider of the active tool: a line width, a block size, an opacity.
+    const onWheel = (e: WheelEvent) => {
+      if (phaseRef.current !== 'selected' || isTextInput(e.target)) return;
+      if (annotatorRef.current?.handleWheel(e)) e.preventDefault();
+    };
+
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('wheel', onWheel);
     };
-  }, [frame, colorFormat, finishExport, onClose, onCopied, onSaved]);
+  }, [frame, colorFormat, finishExport, onClose, onCopied, onSaved, t]);
 
-  const legacySelection = useMemo(() => (selection ? toLegacyRect(selection) : null), [selection]);
-
-  const handleMosaicChange = useCallback((regions: MosaicRegion[]) => {
-    setMosaics((prev) => (prev.length === 0 && regions.length === 0 ? prev : regions));
-  }, []);
-
-  const handleLegacySelectionChange = useCallback((rect: SnapshotRect) => {
-    setSelection({
-      left: Math.round(rect.x),
-      top: Math.round(rect.y),
-      right: Math.round(rect.x + rect.w),
-      bottom: Math.round(rect.y + rect.h),
-    });
-  }, []);
+  const handleMosaicChange = useCallback(
+    (regions: MosaicRegion[]) => {
+      setMosaicState((prev) => {
+        const before = prev.frame === frame ? prev.regions : NO_REGIONS;
+        if (sameRegions(before, regions)) return prev.frame === frame ? prev : { frame, regions: before };
+        return { frame, regions };
+      });
+    },
+    [frame],
+  );
 
   if (!frame) return null;
 
@@ -428,9 +527,23 @@ export function SnapshotStudio({
   const rectMonitor = activeRect
     ? monitorAt(frame.monitors, { x: activeRect.left, y: activeRect.top })
     : pointerMonitor;
-  const drawing = tool !== 'select';
+
+  // The bars that go with a selection: the toolbar, and the settings of the active tool.
+  const toolbarPlacement = selection ? placeToolbar(selection, frame.monitors) : null;
+  const toolbarBox = toolbarPlacement ? shiftBox(toolbarPlacement.box, toolbarOffset, bounds) : null;
+  const secondaryLayout = tool ? secondaryBarLayout(tool, labelWidth) : null;
+  const secondaryBox =
+    toolbarPlacement && toolbarBox && secondaryLayout
+      ? placeSecondaryBar({ ...toolbarPlacement, box: toolbarBox }, secondaryLayout.width)
+      : null;
+  const bars: WidgetBox[] = [];
+  if (phase === 'selected') {
+    if (toolbarBox) bars.push(toolbarBox);
+    if (secondaryBox) bars.push(secondaryBox);
+  }
 
   const handleStagePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (phase === 'scroll') return;
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (e.button === 2) {
       // Right-click backs out while nothing is selected yet.
@@ -441,7 +554,7 @@ export function SnapshotStudio({
     if (phase === 'selected') {
       if (annotatorRef.current?.handleOutsidePress()) return;
       // With a drawing tool active the area around the selection is inert.
-      if (drawing) return;
+      if (tool) return;
     }
     dragRef.current = { kind: 'press', start: toStage(e.clientX, e.clientY) };
   };
@@ -464,8 +577,16 @@ export function SnapshotStudio({
     dragRef.current = { kind: 'resize', handle, offset: { x: p.x - anchor.x, y: p.y - anchor.y } };
   };
 
-  const labelInside = activeRect ? placeSizeLabel(activeRect, rectMonitor).inside : false;
-  const annotatorScale = rectMonitor.scale;
+  const handleToolbarGripPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    e.preventDefault();
+    dragRef.current = {
+      kind: 'toolbar',
+      start: toStage(e.clientX, e.clientY),
+      origin: toolbarOffset,
+    };
+  };
+
   // A cursor image is sized in CSS pixels; this makes it as large as on the pointer's monitor.
   const aimCursor = crosshairCursor(pointerMonitor.scale * stageScale);
 
@@ -479,7 +600,7 @@ export function SnapshotStudio({
         height: frame.height,
         transform: `scale(${stageScale})`,
         transformOrigin: '0 0',
-        cursor: phase === 'selected' && drawing ? 'not-allowed' : aimCursor,
+        cursor: phase === 'selected' && tool ? 'not-allowed' : aimCursor,
       }}
       onPointerDown={handleStagePointerDown}
       onContextMenu={(e) => e.preventDefault()}
@@ -496,8 +617,8 @@ export function SnapshotStudio({
           rect={activeRect}
           stageWidth={frame.width}
           stageHeight={frame.height}
-          showHandles={phase === 'framing' ? detectionShowsHandles(activeRect) : true}
-          onHandlePointerDown={phase === 'selected' ? handleHandlePointerDown : undefined}
+          showHandles={phase === 'framing' ? detectionShowsHandles(activeRect) : !scrollLocked}
+          onHandlePointerDown={phase === 'selected' || (phase === 'scroll' && !scrollLocked) ? handleHandlePointerDown : undefined}
         />
       ) : (
         <div
@@ -508,51 +629,48 @@ export function SnapshotStudio({
       )}
 
       {/* Below the tools and the handles: where they overlap, the hint gives way. */}
-      <ShortcutPanel stage={phase === 'selected' ? 'selected' : 'framing'} monitor={pointerMonitor} />
+      {phase !== 'scroll' && <ShortcutPanel
+        stage={phase !== 'selected' ? 'framing' : tool ? 'tool' : 'selected'}
+        monitor={pointerMonitor}
+      />}
 
-      {selection && legacySelection && (
-        <div
-          data-testid="snapshot-annotator-space"
-          className="pointer-events-none absolute left-0 top-0"
-          style={{
-            width: frame.width / annotatorScale,
-            height: frame.height / annotatorScale,
-            transform: `scale(${annotatorScale})`,
-            transformOrigin: '0 0',
-          }}
-        >
-          <LegacyAnnotator
-            key={session}
-            ref={annotatorRef}
-            capture={frame}
-            selection={legacySelection}
-            scale={annotatorScale}
-            bounds={{
-              left: rectMonitor.rect.left / annotatorScale,
-              top: rectMonitor.rect.top / annotatorScale,
-              right: rectMonitor.rect.right / annotatorScale,
-              bottom: rectMonitor.rect.bottom / annotatorScale,
-            }}
-            reservedAbove={labelInside ? 0 : SIZE_LABEL.gap + SIZE_LABEL.height}
-            interactive={phase === 'selected'}
-            aimCursor={aimCursor}
-            clientToSource={toStage}
-            onToolChange={setTool}
-            onMoveRequest={handleMoveRequest}
-            onMosaicChange={handleMosaicChange}
-            onSelectionChange={handleLegacySelectionChange}
-            onClose={onClose}
-            onCopied={onCopied}
-            onSaved={onSaved}
-            onError={onError}
-          />
-        </div>
+      {phase !== 'scroll' && selection && toolbarPlacement && toolbarBox && (
+        <Annotator
+          key={session}
+          ref={annotatorRef}
+          frame={frame}
+          selection={selection}
+          tool={tool}
+          onToolChange={setTool}
+          interactive={phase === 'selected'}
+          toolbarBox={toolbarBox}
+          secondaryBox={secondaryBox}
+          secondaryLayout={secondaryLayout}
+          barMonitor={toolbarPlacement.monitor}
+          aimCursor={aimCursor}
+          clientToStage={toStage}
+          onMoveRequest={handleMoveRequest}
+          onScroll={() => { setTool(null); setMosaicState({frame, regions:NO_REGIONS}); setPhase('scroll'); }}
+          onMosaicChange={handleMosaicChange}
+          onToolbarGripPointerDown={handleToolbarGripPointerDown}
+          onClose={onClose}
+          onCopied={onCopied}
+          onSaved={onSaved}
+          onError={onError}
+        />
       )}
+
+      {phase === 'scroll' && selection && <>
+        {!scrollLocked && <div className="absolute cursor-move" style={{left:selection.left,top:selection.top,width:selection.right-selection.left,height:selection.bottom-selection.top}}
+          onPointerDown={e => { if (e.button === 0) { e.stopPropagation(); handleMoveRequest(e); } }} />}
+        <ScrollView key={session} frame={frame} selection={selection} setLocked={setScrollLocked} onClose={onClose} onSaved={onSaved} onCopied={onCopied}/>
+      </>}
 
       {activeRect && (
         <SizeLabel
           rect={activeRect}
           monitor={rectMonitor}
+          avoid={bars}
           onResize={
             phase === 'selected'
               ? (width, height) =>
@@ -562,7 +680,7 @@ export function SnapshotStudio({
         />
       )}
 
-      {phase !== 'selected' && magnifierOn && pointer && (
+      {(phase === 'framing' || phase === 'selecting') && magnifierOn && pointer && (
         <Magnifier
           frame={frame}
           point={pointer}
@@ -571,6 +689,7 @@ export function SnapshotStudio({
           copied={copiedColor}
         />
       )}
+      {phase === 'framing' && <ModeBar key={frame.monitors.indexOf(pointerMonitor)} monitor={pointerMonitor} scroll={scrollMode} onChange={setScrollMode} />}
     </div>
   );
 }

@@ -119,6 +119,7 @@ pub fn run() {
                 snapshot_overlay_bounds: Mutex::new(None),
                 snapshot_overlay_active: AtomicBool::new(false),
                 snapshot_seq: AtomicU64::new(0),
+                snapshot_scroll: Mutex::new(None),
                 hotkey_manager,
             });
             Ok(())
@@ -165,7 +166,13 @@ pub fn run() {
             commands::snapshot::snapshot_hotkey_status,
             commands::snapshot::snapshot_set_hotkey,
             commands::snapshot::copy_snapshot_to_clipboard,
-            commands::snapshot::save_snapshot_png
+            commands::snapshot::save_snapshot_png,
+            commands::snapshot::pin_snapshot,
+            commands::snapshot::snapshot_scroll_start,
+            commands::snapshot::snapshot_scroll_notice,
+            commands::snapshot::snapshot_scroll_run,
+            commands::snapshot::snapshot_scroll_preview,
+            commands::snapshot::snapshot_scroll_finish
         ])
         .run(tauri::generate_context!())
         .expect("error while running OmniView desktop shell");

@@ -1,8 +1,7 @@
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
-/// Used until the user picks another shortcut. The previous default, `Ctrl+Shift+A`, is also
-/// DingTalk's, and only one running app can hold a system-wide hotkey.
+/// Used when the user has not saved a snapshot shortcut.
 pub const DEFAULT_SNAPSHOT_HOTKEY: &str = "Alt+Shift+S";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

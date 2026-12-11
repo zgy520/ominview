@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 omniview-core.workspace = true
+# PNG encoding only (ADR 002). The workspace already builds this crate for the image viewer.
+image.workspace = true

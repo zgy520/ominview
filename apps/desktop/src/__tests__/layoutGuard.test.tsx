@@ -982,6 +982,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     };
 
     // Aiming: the longest descriptions of the panel and both magnifier hints.
+    expect(screen.getByTestId('snapshot-mode-bar')).toHaveTextContent('Scrollender Screenshot');
     const panel = await screen.findByTestId('snapshot-shortcut-panel');
     expect(panel).toHaveTextContent('Quadrat, Kreis oder gerade Linie zeichnen');
     expect(panel).toHaveTextContent('An den Bildschirm anheften');
@@ -1002,7 +1003,138 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     await dispatch('pointerup', window, 1300, 500);
     expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveTextContent('Auswahl verschieben');
     expect(screen.getByLabelText('Breite')).toHaveValue('581');
-    expect(screen.getByTestId('snapshot-toolbar')).toBeInTheDocument();
+    expect(screen.getByRole('toolbar', { name: 'Screenshot-Werkzeugleiste' })).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    // The longest tooltip of the toolbar.
+    const pin = screen.getByRole('button', { name: 'An den Bildschirm anheften' });
+    fireEvent.pointerOver(pin);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('An den Bildschirm anheften (Ctrl+T)');
+    assertNoLayoutViolations();
+    fireEvent.pointerOut(pin);
+
+    // A drawing tool: its settings bar with an open list, and the panel's longest row.
+    fireEvent.click(screen.getByRole('button', { name: 'Pfeil' }));
+    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveTextContent(
+      'Zeichnen, ohne vorhandene Elemente auszuwählen',
+    );
+    expect(screen.getByRole('group', { name: 'Werkzeugeinstellungen' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Pfeilstil' }));
+    expect(screen.getByRole('option', { name: 'Wellenlinie' })).toBeInTheDocument();
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByRole('option', { name: 'Breiter Pfeil' }));
+
+    // Text: the size list, and a box holding one long word that cannot be broken.
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Schriftgröße' }));
+    expect(screen.getAllByRole('option')).toHaveLength(8);
+    fireEvent.click(screen.getByRole('option', { name: '72' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Text mit Füllung' }));
+    const selBox = screen.getByTestId('snapshot-selection-box');
+    await dispatch('pointerdown', selBox, 800, 300);
+    await dispatch('pointerup', window, 800, 300);
+    const longWord = 'Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen'.repeat(4);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Text' }), { target: { value: longWord } });
+    assertNoLayoutViolations();
+    // Written: the text stands on the capture, drawn rather than laid out.
+    await dispatch('pointerdown', selBox, 760, 460);
+    await dispatch('pointerup', window, 760, 460);
+    expect(screen.getByTestId('snapshot-element-text')).toHaveTextContent(longWord);
+    assertNoLayoutViolations();
+    vi.spyOn(engineClient,'startScroll').mockResolvedValue({state:'paused',manual:false,width:581,height:0,revision:0});
+    vi.spyOn(engineClient,'scrollNotice').mockResolvedValue();
+    fireEvent.click(screen.getByTestId('snapshot-action-scroll'));
+    expect(screen.getByTestId('scroll-toolbar')).toHaveTextContent('Scrollen starten');
+    fireEvent.click(screen.getByText('Scrollen starten'));
+    expect(await screen.findByRole('status')).toHaveTextContent('Zum automatischen Scrollen den Mauszeiger in den ausgewählten Bereich bewegen');
+    assertNoLayoutViolations();
+  });
+
+  it('snapshot effect tools: pixelation, highlight and watermark bars and the menu with German labels', async () => {
+    const frame: SnapshotFrame = {
+      width: 1400,
+      height: 600,
+      rgba: new Uint8ClampedArray(1400 * 600 * 4),
+      origin: { x: 0, y: 0 },
+      monitors: [
+        { rect: { left: 0, top: 0, right: 600, bottom: 400 }, scale: 1.5, primary: true },
+        { rect: { left: 600, top: 0, right: 1400, bottom: 600 }, scale: 1, primary: false },
+      ],
+      windows: [],
+      cursor: { x: 710, y: 110 },
+    };
+    const i18n = await initI18nWithManifest(undefined, undefined, 'de');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <SnapshotStudio frame={frame} onClose={() => {}} onCopied={() => {}} onSaved={() => {}} />
+      </I18nextProvider>,
+    );
+    const dispatch = async (type: string, target: EventTarget, x: number, y: number) => {
+      await act(async () => {
+        target.dispatchEvent(
+          new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }),
+        );
+      });
+    };
+    const overlay = await screen.findByTestId('snapshot-studio-overlay');
+    await dispatch('pointerdown', overlay, 720, 100);
+    await dispatch('pointermove', window, 1300, 400);
+    await dispatch('pointerup', window, 1300, 400);
+    const bar = () => screen.getByRole('group', { name: 'Werkzeugeinstellungen' });
+    /** Where a slider starts in its bar: the left edge of its track. */
+    const sliderLeft = (name: string) =>
+      Number.parseFloat(screen.getByRole('slider', { name }).parentElement?.style.left ?? '');
+
+    // Pixelation: the block size and the two ways to apply it. The panel's row about the wheel.
+    fireEvent.click(screen.getByRole('button', { name: 'Mosaik' }));
+    expect(screen.getByRole('slider', { name: 'Blockgröße' })).toBeInTheDocument();
+    const modes = screen.getByRole('group', { name: 'Mosaik-Modus' });
+    expect(within(modes).getByRole('button', { name: 'Verwischen' })).toBeInTheDocument();
+    expect(within(modes).getByRole('button', { name: 'Bereich aufziehen' })).toBeInTheDocument();
+    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveTextContent(
+      'Linienstärke/Deckkraft anpassen',
+    );
+    expect(bar().style.width).toBe('242px');
+    assertNoLayoutViolations();
+
+    // Highlight: "Deckkraft" is longer than the word the bar was measured with. The slider
+    // moves right by the difference and the bar grows, instead of the word running into it.
+    fireEvent.click(screen.getByRole('button', { name: 'Hervorheben' }));
+    const shapes = screen.getByRole('group', { name: 'Form der Hervorhebung' });
+    expect(within(shapes).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Rechteck',
+      'Ellipse',
+    ]);
+    expect(bar()).toHaveTextContent('Deckkraft');
+    expect(sliderLeft('Deckkraft')).toBe(196);
+    expect(bar().style.width).toBe('282px');
+    assertNoLayoutViolations();
+
+    // Watermark: the field with the widest sixteen characters there are, its clear button,
+    // the slider behind the longer word, the colors behind the slider.
+    fireEvent.click(screen.getByRole('button', { name: 'Wasserzeichen' }));
+    const field = screen.getByRole('textbox', { name: 'Text des Wasserzeichens' });
+    fireEvent.change(field, { target: { value: 'W'.repeat(40) } });
+    expect(field).toHaveValue('W'.repeat(16));
+    expect(screen.getByRole('button', { name: 'Leeren' })).toBeInTheDocument();
+    expect(screen.getByTestId('snapshot-element-watermark')).toHaveTextContent('W'.repeat(16));
+    expect(sliderLeft('Deckkraft')).toBe(328);
+    expect(screen.getByTestId('snapshot-color-0').style.left).toBe('420px');
+    expect(bar().style.width).toBe('680px');
+    assertNoLayoutViolations();
+
+    // The menu: as wide as its longest entry needs, and still on the monitor at its edge.
+    const selBox = screen.getByTestId('snapshot-selection-box');
+    fireEvent.contextMenu(selBox, { clientX: 1295, clientY: 200 });
+    const menu = screen.getByRole('menu', { name: 'Screenshot-Menü' });
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'Kopieren',
+      'Speichern unter...',
+      'An den Bildschirm anheften',
+      'Beenden',
+    ]);
+    expect((menu.parentElement as HTMLElement).style.width).toBe('265px');
+    expect(screen.getByTestId('snapshot-context-menu').style.left).toBe('1135px');
     assertNoLayoutViolations();
   });
 

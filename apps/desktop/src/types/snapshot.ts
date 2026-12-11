@@ -9,6 +9,14 @@ export interface GlobalHotkeyStatus {
 /** `[left, top, right, bottom]` in physical pixels; right and bottom are exclusive. */
 export type RectTuple = [number, number, number, number];
 
+export interface ScrollProgress {
+  state: 'running' | 'paused' | 'at_end' | 'full';
+  manual: boolean;
+  width: number;
+  height: number;
+  revision: number;
+}
+
 export interface SnapshotMonitorMeta {
   rect: RectTuple;
   /** Display scaling: 1 at 100 %, 1.5 at 150 %. */
@@ -42,4 +50,24 @@ export interface SnapshotFramePayload {
   rgba: Uint8ClampedArray;
   /** `null` when the frame came without usable metadata. */
   meta: SnapshotCaptureMeta | null;
+}
+
+/** The entries of a pinned image's menu, in the user's language. */
+export interface SnapshotPinMenuLabels {
+  copy: string;
+  saveAs: string;
+  close: string;
+  closeAll: string;
+  restoreSize: string;
+}
+
+/**
+ * Where a pinned image goes: `x`, `y` is the desktop pixel its top-left pixel lands on, so
+ * that it lies exactly over what it was cut from. The shell has no dictionary of its own; the
+ * words of the pin's menu travel with it.
+ */
+export interface SnapshotPinPlacement {
+  x: number;
+  y: number;
+  labels: SnapshotPinMenuLabels;
 }

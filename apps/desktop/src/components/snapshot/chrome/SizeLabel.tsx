@@ -6,7 +6,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { StageMonitor } from '../model/frame';
 import { rectHeight, rectWidth, type PxRect } from '../model/geometry';
-import { placeSizeLabel } from '../model/placement';
+import { placeSizeLabel, type WidgetBox } from '../model/placement';
 import { ACCENT, SIZE_LABEL } from '../tokens';
 import { StageWidget } from './StageWidget';
 
@@ -15,6 +15,8 @@ interface SizeLabelProps {
   rect: PxRect;
   /** The monitor the rectangle starts on. */
   monitor: StageMonitor;
+  /** Bars the label must not lie under; it moves into the rectangle instead. */
+  avoid?: readonly WidgetBox[];
   /** Given once a selection exists: a typed size is applied with Enter. */
   onResize?: (width: number, height: number) => void;
 }
@@ -41,12 +43,12 @@ function numberBoxWidth(text: string): number {
  * `width × height` of the rectangle, shown above its top-left corner. With `onResize` the two
  * numbers are editable: Enter applies them, Esc or leaving the label drops the edit.
  */
-export function SizeLabel({ rect, monitor, onResize }: SizeLabelProps) {
+export function SizeLabel({ rect, monitor, avoid, onResize }: SizeLabelProps) {
   const { t } = useTranslation();
   const width = rectWidth(rect);
   const height = rectHeight(rect);
   const [draft, setDraft] = useState<Record<Field, string> | null>(null);
-  const box = placeSizeLabel(rect, monitor);
+  const box = placeSizeLabel(rect, monitor, avoid);
   const shown: Record<Field, string> = draft ?? { width: String(width), height: String(height) };
 
   const commit = () => {

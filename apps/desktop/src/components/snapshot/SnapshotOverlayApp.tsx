@@ -101,8 +101,8 @@ export function SnapshotOverlayApp() {
         frame={frame}
         onFramePainted={handleFramePainted}
         onClose={dismissOverlay}
-        onCopied={dismissOverlay}
-        onSaved={dismissOverlay}
+        onCopied={() => {}}
+        onSaved={() => {}}
         onError={dismissOverlay}
       />
     </div>

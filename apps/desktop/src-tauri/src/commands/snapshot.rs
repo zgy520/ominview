@@ -1,16 +1,32 @@
 use crate::hotkey::GlobalHotkeyStatus;
-use crate::snapshot;
+use crate::snapshot::{self, DesktopRect, OverlayScroll, ScrollProgress};
 use crate::state::{
     AppState, PendingScreenSnapshot, SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
 };
 use omniview_core::AppError;
-use omniview_snapshot::payload::decode_bitmap_payload;
+use omniview_snapshot::payload::{
+    decode_bitmap_payload, frame_pixels_mut, new_frame_payload, split_frame_payload,
+};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+/// Ends a scrolling capture, if one is under way, and makes the overlay window whole again.
+pub(crate) fn end_scroll(state: &AppState) {
+    let ended = state
+        .snapshot_scroll
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    // Dropped outside the lock: it waits for the capture's thread.
+    drop(ended);
+}
+
 /// Frees the frozen frame and marks the overlay as closed.
 pub(crate) fn release_snapshot(state: &AppState) {
+    end_scroll(state);
     *state
         .pending_screen_snapshot
         .lock()
@@ -93,6 +109,8 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
                 // frozen frame, so no blank window flashes up.
                 #[cfg(target_os = "windows")]
                 if let Ok(hwnd) = win.hwnd() {
+                    // Whole, whatever an earlier scrolling capture left behind.
+                    snapshot::close_hole(hwnd.0);
                     snapshot::place_overlay(hwnd.0, bounds, false);
                 }
                 let _ = app_for_ui.emit_to(
@@ -258,6 +276,71 @@ pub(crate) fn copy_snapshot_to_clipboard(request: tauri::ipc::Request<'_>) -> Re
     snapshot::write_rgba_to_clipboard(width, height, rgba)
 }
 
+/// How long the UI thread may take to bring up a pinned image before the command gives up.
+const PIN_CREATE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Pins a picture to the screen as a small window that stays on top. The request is the
+/// bitmap `[u32 w][u32 h][RGBA]` followed by JSON: `{ "x", "y", "labels" }`, where `x`, `y` is
+/// the desktop pixel the picture's top-left pixel lands on and `labels` are the entries of the
+/// pin's menu in the user's language. The clipboard is left alone.
+#[tauri::command]
+pub(crate) fn pin_snapshot(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), AppError> {
+    let bytes = extract_binary_request_body(request.body())?;
+    let frame = split_frame_payload(&bytes)?;
+    let placement = snapshot::parse_pin_request(frame.meta)?;
+    let (width, height) = (frame.width, frame.height);
+    let rgba = frame.rgba.to_vec();
+
+    // A window lives on the thread that creates it. This runs at once when the command is
+    // already on the UI thread, and is queued for it otherwise.
+    let (done, created) = std::sync::mpsc::channel();
+    let app_for_ui = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = done.send(snapshot::create_pin(
+            &app_for_ui,
+            width,
+            height,
+            rgba,
+            placement,
+        ));
+    })
+    .map_err(|_| AppError::internal("failed to schedule the pinned image on the main thread"))?;
+    created
+        .recv_timeout(PIN_CREATE_TIMEOUT)
+        .map_err(|_| AppError::internal("the pinned image was not created in time"))?
+}
+
+/// Asks where to save a PNG file. The overlay stays on top of everything, so it steps back
+/// while the dialog is open; when the user backs out, it comes forward again.
+fn pick_png_path(app: &tauri::AppHandle) -> Result<Option<PathBuf>, AppError> {
+    let overlay = app
+        .get_webview_window(SNAPSHOT_OVERLAY_LABEL)
+        .filter(|win| win.is_visible().unwrap_or(false));
+    if let Some(win) = &overlay {
+        let _ = win.set_always_on_top(false);
+    }
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(snapshot::default_file_name())
+        .add_filter("PNG", &["png"])
+        .blocking_save_file();
+    let Some(file_path) = picked else {
+        if let Some(win) = &overlay {
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_focus();
+        }
+        return Ok(None);
+    };
+    file_path
+        .into_path()
+        .map(Some)
+        .map_err(|e| AppError::internal(format!("save snapshot path: {e}")))
+}
+
 /// Opens a native OS Save dialog and writes raw PNG bytes for an annotated snapshot.
 #[tauri::command]
 pub(crate) async fn save_snapshot_png(
@@ -269,41 +352,175 @@ pub(crate) async fn save_snapshot_png(
         return Err(AppError::internal("invalid PNG payload"));
     }
     tauri::async_runtime::spawn_blocking(move || {
-        // Temporarily drop always-on-top on the snapshot overlay so the native OS Save dialog
-        // never opens behind it.
-        let overlay_was_visible = app
-            .get_webview_window(SNAPSHOT_OVERLAY_LABEL)
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false);
-        if overlay_was_visible {
-            if let Some(win) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
-                let _ = win.set_always_on_top(false);
-            }
-        }
-        let picked = app
-            .dialog()
-            .file()
-            .set_file_name("omniview-snapshot.png")
-            .add_filter("PNG", &["png"])
-            .blocking_save_file();
-        let Some(file_path) = picked else {
-            if overlay_was_visible {
-                if let Some(win) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
-                    let _ = win.set_always_on_top(true);
-                    let _ = win.set_focus();
-                }
-            }
+        let Some(os_path) = pick_png_path(&app)? else {
             return Ok(false);
         };
-        let os_path = file_path
-            .into_path()
-            .map_err(|e| AppError::internal(format!("save snapshot path: {e}")))?;
         std::fs::write(&os_path, &png_bytes)
             .map_err(|e| AppError::internal(format!("write snapshot png: {e}")))?;
         Ok(true)
     })
     .await
     .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+fn desktop_rect(rect: [i32; 4]) -> DesktopRect {
+    DesktopRect {
+        left: rect[0],
+        top: rect[1],
+        right: rect[2],
+        bottom: rect[3],
+    }
+}
+
+/// Runs `job` with the scrolling capture that is under way.
+fn with_scroll<T>(
+    state: &AppState,
+    job: impl FnOnce(&OverlayScroll) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let guard = state
+        .snapshot_scroll
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let scroll = guard
+        .as_ref()
+        .ok_or_else(|| AppError::internal("no scroll capture is under way"))?;
+    job(scroll)
+}
+
+/// Prepares a scrolling capture of `rect` (`[left, top, right, bottom]` in desktop pixels):
+/// the overlay window gets a hole there, so that what lies behind shows through and can be
+/// scrolled. Nothing is captured until `snapshot_scroll_run(true)`.
+#[tauri::command]
+pub(crate) fn snapshot_scroll_start(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    rect: [i32; 4],
+    controls: Option<[i32; 4]>,
+) -> Result<ScrollProgress, AppError> {
+    if window.label() != SNAPSHOT_OVERLAY_LABEL
+        || !state.snapshot_overlay_active.load(Ordering::SeqCst)
+    {
+        return Err(AppError::internal("no capture is open"));
+    }
+    let bounds = (*state
+        .snapshot_overlay_bounds
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()))
+    .ok_or_else(|| AppError::internal("no capture is open"))?;
+    let win = app
+        .get_webview_window(SNAPSHOT_OVERLAY_LABEL)
+        .ok_or_else(|| AppError::internal("the capture window is gone"))?;
+    #[cfg(target_os = "windows")]
+    let hwnd = win
+        .hwnd()
+        .map_err(|e| AppError::internal(format!("capture window handle: {e}")))?
+        .0 as isize;
+    #[cfg(not(target_os = "windows"))]
+    let hwnd = {
+        let _ = win;
+        0isize
+    };
+
+    end_scroll(&state);
+    let scroll = OverlayScroll::open(
+        &app,
+        hwnd,
+        bounds,
+        desktop_rect(rect),
+        controls.map(desktop_rect),
+    )?;
+    let progress = scroll.progress()?;
+    *state
+        .snapshot_scroll
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(scroll);
+    Ok(progress)
+}
+
+/// Keeps a part of the scrolled area covered by the overlay window, so that the UI can show
+/// a message there; without `rect` the whole area is uncovered again.
+#[tauri::command]
+pub(crate) fn snapshot_scroll_notice(
+    state: State<'_, AppState>,
+    rect: Option<[i32; 4]>,
+) -> Result<(), AppError> {
+    with_scroll(&state, |scroll| scroll.set_notice(rect.map(desktop_rect)))
+}
+
+/// Starts, continues (`running`) or stops a scrolling capture.
+#[tauri::command]
+pub(crate) fn snapshot_scroll_run(
+    state: State<'_, AppState>,
+    running: bool,
+) -> Result<ScrollProgress, AppError> {
+    with_scroll(&state, |scroll| scroll.set_running(running))
+}
+
+/// The long picture so far, made smaller to fit `max_width` by `max_height`, as raw
+/// `[u32 w][u32 h][RGBA]` bytes; empty while there is none.
+#[tauri::command]
+pub(crate) async fn snapshot_scroll_preview(
+    app: tauri::AppHandle,
+    max_width: u32,
+    max_height: u32,
+) -> Result<tauri::ipc::Response, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let preview = with_scroll(&state, |scroll| {
+            scroll.preview(max_width.min(1024), max_height.min(4096))
+        })?;
+        let Some((width, height, rgba)) = preview else {
+            return Ok(tauri::ipc::Response::new(Vec::new()));
+        };
+        let mut payload = new_frame_payload(width, height, &[])?;
+        frame_pixels_mut(&mut payload)?.copy_from_slice(&rgba);
+        Ok(tauri::ipc::Response::new(payload))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+fn finish_scroll(app: &tauri::AppHandle, action: &str) -> Result<bool, AppError> {
+    let state = app.state::<AppState>();
+    match action {
+        "cancel" => {
+            end_scroll(&state);
+            Ok(true)
+        }
+        "copy" => {
+            with_scroll(&state, |s| {
+                s.set_running(false)?;
+                s.export(None)
+            })?;
+            end_scroll(&state);
+            Ok(true)
+        }
+        "save" => {
+            // Stopped first: the dialog may cover the area.
+            with_scroll(&state, |scroll| scroll.set_running(false))?;
+            let Some(os_path) = pick_png_path(app)? else {
+                return Ok(false);
+            };
+            with_scroll(&state, |s| s.export(Some(&os_path)))?;
+            end_scroll(&state);
+            Ok(true)
+        }
+        _ => Err(AppError::internal("unknown way to finish a scroll capture")),
+    }
+}
+
+/// Ends a scrolling capture. `action`: `copy` puts the long picture on the clipboard, `save`
+/// asks for a PNG file to write it to, `cancel` throws it away. Returns `false` when the user
+/// backed out of the save dialog; the capture is then still there, stopped.
+#[tauri::command]
+pub(crate) async fn snapshot_scroll_finish(
+    app: tauri::AppHandle,
+    action: String,
+) -> Result<bool, AppError> {
+    tauri::async_runtime::spawn_blocking(move || finish_scroll(&app, &action))
+        .await
+        .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 /**
- * Sizes and colors of the capture UI, taken from `docs/snapshot-dingtalk-reference.md`.
+ * Sizes and colors of the capture UI; see `docs/snapshot-studio.md`.
  *
  * Unless noted, lengths are logical pixels of a 100 % monitor: a widget is drawn that size
  * times the scaling of the monitor it sits on. The selection border and its handles are the
@@ -110,6 +110,145 @@ export const SHORTCUT_PANEL = {
 
 /** Arrow keys move the selection by one pixel, or by this many with Shift held. */
 export const SELECTION_NUDGE_FAST = 10;
+
+/** The annotation colors, in the order of the swatches. */
+export const PALETTE = [
+  '#EB4025',
+  '#FFCC00',
+  '#4099F7',
+  '#34C759',
+  '#FFFFFF',
+  '#999999',
+  '#000000',
+] as const;
+
+/** Line width of the stroke tools, in image pixels. */
+export const STROKE_WIDTH = { min: 1, max: 24, initial: 4 } as const;
+
+/** Text sizes in points; a point is 4/3 of an image pixel. */
+export const TEXT_SIZES_PT = [8, 12, 16, 24, 36, 48, 60, 72] as const;
+export const TEXT_SIZE_INITIAL_PT = 16;
+
+/** Pixelation: the side of a block in image pixels; a smeared line is `brushBlocks` blocks wide. */
+export const MOSAIC = { min: 6, max: 36, initial: 16, brushBlocks: 2.5 } as const;
+
+/**
+ * How dark the surroundings of a highlighted area get, and how opaque a watermark is: the whole
+ * range, in steps of one percent. A notch of the wheel is one step.
+ */
+export const OPACITY = { min: 0, max: 1, initial: 0.5, step: 0.01 } as const;
+
+/** The watermark: the same words tiled over the whole selection. Image pixels. */
+export const WATERMARK = {
+  maxChars: 16,
+  fontPx: 24,
+  /** The lines rise to the right by 30 degrees. */
+  angle: Math.PI / 6,
+  /** Height of the box around one copy before it is turned; its width is that of the words. */
+  lineHeight: 30,
+  /**
+   * Free space between the upright boxes around two neighboring turned copies. Three Chinese
+   * characters repeat every 237 pixels across and every 222 down, six every 300 and 258, as
+   * measured.
+   */
+  gap: 160,
+  /**
+   * Every copy sits at the bottom of a square as wide as its upright box. The first square
+   * starts this far from the top-left corner of the selection.
+   */
+  marginX: 20,
+  marginY: 10.5,
+} as const;
+
+/** Corner radius of a drawn rectangle, measured on the middle of its line. Image pixels. */
+export const RECT_CORNER_RADIUS = 5;
+
+/** Handles of a selected annotation: white dots outlined in its color. Physical pixels. */
+export const ELEMENT_HANDLE = {
+  diameter: 12,
+  /** A press this close to a handle's middle grabs it. */
+  grabRadius: 8,
+  /** A press this close to an annotation's line counts as on it. */
+  lineTolerance: 4,
+} as const;
+
+/** The white floating bars: the toolbar and the bar with a tool's settings below it. */
+export const BAR = {
+  height: 40,
+  radius: 8,
+  /** The visible shape is this much smaller than the bar's box on every side. */
+  inset: 1,
+  background: '#FFFFFF',
+  shadow: '0 6px 16px rgba(0, 0, 0, 0.15), 0 24px 48px rgba(0, 0, 0, 0.3)',
+  ink: '#171A1D',
+  /** Disabled icons, separators, outlines and the background of a hovered or active button. */
+  muted: '#E0E2E4',
+} as const;
+
+export const TOOLBAR = {
+  width: 620,
+  /** Space between the selection and a toolbar below it / above it. */
+  gapBelow: 5,
+  gapAbove: 6,
+  /** The toolbar ends this many physical pixels before the selection's right edge. */
+  rightInset: 1,
+  /** Middle of the drag handle and of the first button, from the toolbar's left edge. */
+  gripCenter: 15.5,
+  firstCenter: 45.5,
+  /** Distance between the middles of two neighboring buttons. */
+  pitch: 40,
+  /** Extra distance where a separator stands between two buttons. */
+  separatorSpace: 14,
+  separatorHeight: 20,
+  /** Background of a hovered or active button. */
+  buttonSize: 28,
+  buttonRadius: 4,
+  exitColor: '#FF5219',
+  copyColor: '#00B042',
+} as const;
+
+export const SECONDARY_BAR = {
+  /** Space between the toolbar and the settings bar. */
+  gap: 6,
+  /** Space between the last control and the bar's right edge. */
+  paddingRight: 24,
+  separatorHeight: 16,
+  swatchSize: 20,
+  swatchPitch: 36,
+  swatchRadius: 4,
+  dropdownWidth: 66,
+  dropdownHeight: 24,
+  /** Height of one entry in the list of arrow styles / of text sizes. */
+  arrowItemHeight: 30,
+  textItemHeight: 29,
+} as const;
+
+export const TOOLTIP = {
+  /** Hovering this long shows the tooltip; moving on to another button shows its tooltip at once. */
+  delayMs: 700,
+  height: 30,
+  paddingX: 12,
+  fontSize: 12,
+  background: '#3C4046',
+  /** Its top-left corner, from the pointer. */
+  offsetX: 2,
+  offsetY: 11,
+} as const;
+
+/** The menu a right-click inside the selection opens, the corner of its box at the pointer. */
+export const CONTEXT_MENU = {
+  /** Width of the box with short labels; longer ones widen it. */
+  width: 148,
+  /** The white surface is this much smaller than the box on every side: room for its shadow. */
+  inset: 6,
+  rowHeight: 32,
+  paddingY: 4,
+  /** From the edge of the surface to the labels. */
+  paddingX: 12,
+  radius: 8,
+  fontSize: 16,
+  shadow: '0 0 3px rgba(0, 0, 0, 0.45)',
+} as const;
 
 /** Design size of the aiming cursor; browsers refuse cursor images beyond 128 px. */
 const CROSSHAIR_SIZE = 24;

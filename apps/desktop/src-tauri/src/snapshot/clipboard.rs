@@ -24,7 +24,7 @@ pub(crate) fn write_rgba_to_clipboard(
 #[cfg(target_os = "windows")]
 mod win32 {
     use super::*;
-    use omniview_snapshot::dib::rgba_to_cf_dib;
+    use omniview_snapshot::dib::{cf_dib_len, write_cf_dib};
     use std::ffi::c_void;
 
     const CF_DIB: u32 = 8;
@@ -51,8 +51,9 @@ mod win32 {
         height: u32,
         rgba: &[u8],
     ) -> Result<(), AppError> {
-        let dib = rgba_to_cf_dib(width, height, rgba)?;
-        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, dib.len()) };
+        let len = cf_dib_len(width, height)?;
+        // The encoder receives an initialized Rust byte slice (GMEM_ZEROINIT).
+        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE | 0x0040, len) };
         if hmem.is_null() {
             return Err(AppError::internal("GlobalAlloc failed"));
         }
@@ -63,9 +64,21 @@ mod win32 {
             }
             return Err(AppError::internal("GlobalLock failed"));
         }
+        // The bitmap is written straight into the memory the clipboard takes over: a long
+        // picture is not held a second time on the way.
+        // SAFETY: `dst` points to the `len` bytes just allocated and locked; nothing else
+        // has the handle yet.
+        let written = write_cf_dib(width, height, rgba, unsafe {
+            std::slice::from_raw_parts_mut(dst.cast::<u8>(), len)
+        });
         unsafe {
-            std::ptr::copy_nonoverlapping(dib.as_ptr(), dst.cast::<u8>(), dib.len());
             GlobalUnlock(hmem);
+        }
+        if let Err(err) = written {
+            unsafe {
+                GlobalFree(hmem);
+            }
+            return Err(err);
         }
 
         if unsafe { OpenClipboard(std::ptr::null_mut()) } == 0 {

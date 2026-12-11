@@ -3,9 +3,11 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   GlobalHotkeyStatus,
   RectTuple,
+  ScrollProgress,
   SnapshotCaptureMeta,
   SnapshotFramePayload,
   SnapshotMonitorMeta,
+  SnapshotPinPlacement,
   SnapshotWindowMeta,
 } from '../types/snapshot';
 import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
@@ -93,6 +95,26 @@ export function decodeSnapshotFramePayload(
 }
 
 export const snapshotClient = {
+  startScroll(rect: RectTuple, controls: RectTuple | null): Promise<ScrollProgress> {
+    return invoke('snapshot_scroll_start', { rect, controls });
+  },
+  runScroll(running: boolean): Promise<ScrollProgress> {
+    return invoke('snapshot_scroll_run', { running });
+  },
+  scrollNotice(rect: RectTuple | null): Promise<void> {
+    return invoke('snapshot_scroll_notice', { rect });
+  },
+  finishScroll(action: 'copy' | 'save' | 'cancel'): Promise<boolean> {
+    return invoke('snapshot_scroll_finish', { action });
+  },
+  async scrollPreview(maxWidth: number, maxHeight: number) {
+    const raw = await invoke<ArrayBuffer>('snapshot_scroll_preview', { maxWidth, maxHeight });
+    return decodeSnapshotFramePayload(raw);
+  },
+  async onScrollProgress(handler: (progress: ScrollProgress) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<ScrollProgress>('omniview://snapshot-scroll-progress', ({ payload }) => handler(payload));
+  },
   async triggerSystemSnapshot(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     await invoke('trigger_system_snapshot');
@@ -175,5 +197,27 @@ export const snapshotClient = {
   async saveSnapshotPng(pngBytes: Uint8Array): Promise<boolean | null> {
     if (!isTauriRuntime()) return null;
     return invoke<boolean>('save_snapshot_png', pngBytes);
+  },
+
+  /**
+   * Pins a picture to the screen as a small window of its own. The request is the bitmap
+   * followed by where it goes and what its menu says, as JSON; see `SnapshotPinPlacement`.
+   */
+  async pinSnapshot(
+    width: number,
+    height: number,
+    rgba: Uint8ClampedArray,
+    placement: SnapshotPinPlacement,
+  ): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    const meta = new TextEncoder().encode(JSON.stringify(placement));
+    const payload = new Uint8Array(FRAME_HEADER_BYTES + rgba.byteLength + meta.byteLength);
+    const view = new DataView(payload.buffer);
+    view.setUint32(0, width, true);
+    view.setUint32(4, height, true);
+    payload.set(rgba, FRAME_HEADER_BYTES);
+    payload.set(meta, FRAME_HEADER_BYTES + rgba.byteLength);
+    await invoke('pin_snapshot', payload);
+    return true;
   },
 };

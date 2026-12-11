@@ -1,5 +1,5 @@
 use crate::hotkey::GlobalHotkeyManager;
-use crate::snapshot::DesktopRect;
+use crate::snapshot::{DesktopRect, OverlayScroll};
 use omniview_core::AppError;
 use omniview_engine::OmniViewEngine;
 use std::collections::HashMap;
@@ -26,6 +26,8 @@ pub(crate) struct AppState {
     pub(crate) snapshot_overlay_bounds: Mutex<Option<DesktopRect>>,
     pub(crate) snapshot_overlay_active: AtomicBool,
     pub(crate) snapshot_seq: AtomicU64,
+    /// The scrolling capture under way in the overlay, if any.
+    pub(crate) snapshot_scroll: Mutex<Option<OverlayScroll>>,
     pub(crate) hotkey_manager: Arc<GlobalHotkeyManager>,
 }
 
@@ -46,12 +48,15 @@ pub(crate) fn cleanup_attachment_temp_dirs(state: &AppState, doc_id: Option<u64>
 }
 
 /// Releases what the shell holds before the process ends: attachment temp dirs, the system-wide
-/// hotkey and the snapshot overlay window. It also lets the main window close. Safe to repeat.
+/// hotkey, a scrolling capture, the snapshot overlay window and the pinned images. It also
+/// lets the main window close. Safe to repeat.
 pub(crate) fn release_shell_resources(app: &AppHandle) {
     let state = app.state::<AppState>();
     cleanup_attachment_temp_dirs(&state, None);
     state.allow_close.store(true, Ordering::SeqCst);
     state.hotkey_manager.shutdown();
+    crate::commands::snapshot::end_scroll(&state);
+    crate::snapshot::close_all_pins();
     if let Some(overlay) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
         let _ = overlay.destroy();
     }

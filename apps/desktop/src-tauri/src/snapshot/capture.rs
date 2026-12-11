@@ -19,6 +19,22 @@ pub(crate) fn capture_desktop() -> Result<CapturedDesktop, AppError> {
     }
 }
 
+/// Copies the screen area `area` into `pixels` as top-down opaque RGBA: what a scrolling
+/// capture looks at, again and again.
+pub(crate) fn capture_area(area: DesktopRect, pixels: &mut [u8]) -> Result<(), AppError> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::blit_screen(area, pixels)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (area, pixels);
+        Err(AppError::internal(
+            "native desktop capture not implemented on this platform",
+        ))
+    }
+}
+
 /// Decides what one frame covers: the bounding box of all monitors or, when that is over
 /// budget, the monitor holding the cursor (failing that the primary one).
 fn choose_scope(monitors: &[Monitor], cursor: [i32; 2]) -> Option<(DesktopRect, Vec<Monitor>)> {
@@ -258,7 +274,7 @@ mod win32 {
     }
 
     /// Copies the screen area `bounds` into `pixels` as top-down opaque RGBA.
-    fn blit_screen(bounds: DesktopRect, pixels: &mut [u8]) -> Result<(), AppError> {
+    pub(super) fn blit_screen(bounds: DesktopRect, pixels: &mut [u8]) -> Result<(), AppError> {
         let (width, height) = (bounds.width(), bounds.height());
         let expected = (width as usize)
             .checked_mul(height as usize)
@@ -331,7 +347,7 @@ mod win32 {
                 DIB_RGB_COLORS,
             )
         };
-        if lines == 0 {
+        if lines != height {
             return Err(AppError::internal("GetDIBits(desktop) failed"));
         }
         bgra_to_opaque_rgba(pixels);

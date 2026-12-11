@@ -1,17 +1,25 @@
 //! Platform side of the snapshot tool: freezing the desktop, describing what is on it, placing
-//! the overlay window and feeding the clipboard. The byte formats live in `omniview-snapshot`.
+//! the overlay window, feeding the clipboard, naming saved files, showing pinned images and
+//! running a scrolling capture. The byte formats, the picture of a pin and the stitching of a
+//! scrolling capture live in `omniview-snapshot`.
 
 // Only Windows has an implementation so far; elsewhere the shared pieces are test-only.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
 mod capture;
 mod clipboard;
+mod filename;
 mod overlay;
+mod pin;
+mod scroll;
 mod windows;
 
 pub(crate) use capture::capture_desktop;
 pub(crate) use clipboard::write_rgba_to_clipboard;
+pub(crate) use filename::default_file_name;
 pub(crate) use overlay::{nudge_cursor, place_overlay};
+pub(crate) use pin::{close_all_pins, create_pin, parse_pin_request};
+pub(crate) use scroll::{close_hole, OverlayScroll, ScrollProgress};
 
 use serde::{Serialize, Serializer};
 

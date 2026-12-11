@@ -7,7 +7,7 @@ function keyEvent(init: Partial<KeyboardEventInit>) {
 }
 
 describe('snapshot shortcut parsing and matching', () => {
-  it('uses Alt+Shift+S as the default, clear of the Ctrl+Shift+A that DingTalk registers', () => {
+  it('uses Alt+Shift+S as the default snapshot shortcut', () => {
     expect(DEFAULT_SNAPSHOT_SHORTCUT).toBe('Alt+Shift+S');
     expect(parseShortcut(DEFAULT_SNAPSHOT_SHORTCUT)).toEqual({
       ctrl: false,

@@ -2897,6 +2897,7 @@ dependencies = [
 name = "omniview-snapshot"
 version = "0.1.0"
 dependencies = [
+ "image",
  "omniview-core",
 ]
 

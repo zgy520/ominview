@@ -65,7 +65,7 @@ flowchart TD
 
 > **微内核依赖倒置说明（见 [ADR-001](adr/001-microkernel-decoupling-and-dual-track-dispatch.md)）**：`omniview-engine` 严禁依赖任何具体 `omniview-viewer-*` 或 `omniview-ext-*` crate；格式查看器与专业洞察扩展由极薄组装根（`omniview-wiring`）在启动时注册至 `EngineBuilder`。
 >
-> **截图说明（见 [ADR-002](adr/002-snapshot-dingtalk-parity-and-tray-residency.md)）**：截图不涉及文档、VFS 与存储，不经过引擎。截屏、窗口枚举、遮罩窗口、剪贴板等平台能力在桌面壳内；与平台无关的字节处理在 `omniview-snapshot`，由桌面壳直接依赖，命令清单见 3.2 节。
+> **截图说明（见 [ADR-002](adr/002-snapshot-studio-and-tray-residency.md)）**：截图不涉及文档、VFS 与存储，不经过引擎。截屏、窗口枚举、遮罩窗口、剪贴板等平台能力在桌面壳内；与平台无关的字节处理在 `omniview-snapshot`，由桌面壳直接依赖，命令清单见 3.2 节。
 
 ---
 
@@ -452,20 +452,42 @@ pub struct AppError {
 
 ### 3.2 桌面壳平台命令：窗口、托盘与截图（ADR-002）
 
-下列能力只在桌面壳 `apps/desktop/src-tauri` 内实现。它们是平台能力，不涉及文档、VFS 与存储，因此不经过 `omniview-engine`，也不进入 `omniview-ffi`；其中的偏好读写复用 3.1 节的 `prefs_get` / `prefs_set`。壳层不含自然语言文本，位图一律以原始字节传输。决策依据见 [ADR-002](adr/002-snapshot-dingtalk-parity-and-tray-residency.md)。
+下列能力只在桌面壳 `apps/desktop/src-tauri` 内实现。它们是平台能力，不涉及文档、VFS 与存储，因此不经过 `omniview-engine`，也不进入 `omniview-ffi`；其中的偏好读写复用 3.1 节的 `prefs_get` / `prefs_set`。壳层不含自然语言文本，位图一律以原始字节传输。决策依据见 [ADR-002](adr/002-snapshot-studio-and-tray-residency.md)。
 
 | 类别 | 命令 | 约定 |
 | :--- | :--- | :--- |
 | 窗口 | `window_minimize()` / `window_toggle_maximize()` | 无边框主窗口的标题栏按钮 |
 | 窗口 | `window_hide_to_tray() -> bool` | 把主窗口隐藏到托盘。没有托盘时返回 `false`，调用方须改为真正关闭 |
-| 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭主窗口 |
+| 窗口 | `window_close()` | 真正退出：清理临时目录、注销全局热键、销毁截图遮罩、关闭全部贴图、关闭主窗口 |
 | 托盘 | `tray_set_labels({ tooltip, open, snapshot, quit })` | 首次调用时创建托盘图标，之后每次调用重设菜单文字。文字由前端按当前语言渲染 |
 | 截图 | `trigger_system_snapshot()` | 冻结桌面并打开遮罩窗口 `snapshot-overlay`，遮罩铺满被冻结的区域 |
 | 截图 | `take_pending_screen_snapshot() -> bytes` | 取走待处理的冻结帧（格式见下），取后即释放 |
 | 截图 | `show_snapshot_overlay()` / `close_snapshot_overlay()` | 前端画好冻结帧后再显示遮罩；关闭时释放像素缓冲 |
 | 截图 | `snapshot_nudge_cursor(dx, dy)` | 把鼠标指针移动若干像素（W A S D 微移），只在遮罩打开时有效，指针不会离开冻结区域 |
 | 截图 | `snapshot_hotkey_status()` / `snapshot_set_hotkey(shortcut)` | 返回 `{ shortcut, enabled, registered, conflict, supported }` |
-| 截图 | `copy_snapshot_to_clipboard(bytes)` / `save_snapshot_png(bytes) -> bool` | 请求体为原始字节（位图为 `[u32 宽][u32 高][RGBA]`）；保存被取消时返回 `false` |
+| 截图 | `copy_snapshot_to_clipboard(bytes)` / `save_snapshot_png(bytes) -> bool` | 请求体为原始字节（位图为 `[u32 宽][u32 高][RGBA]`）；保存被取消时返回 `false`。保存对话框的默认文件名是 `OmniView_年月日_时分秒.png`（本地时间），不含需要翻译的词 |
+| 截图 | `pin_snapshot(bytes)` | 把一张图贴到屏幕上。请求体是位图 `[u32 宽][u32 高][RGBA]`，后接 UTF-8 JSON `{ "x", "y", "labels" }`（见下）。不改动剪贴板 |
+| 滚动截图 | `snapshot_scroll_start({ rect, controls }) -> ScrollProgress` | 遮罩窗口准备选区；矩形为桌面物理像素 `[左,上,右,下)`。`controls` 仅在工具栏与选区重叠时传入，否则传 `null`。初始暂停，尚未截取。 |
+| 滚动截图 | `snapshot_scroll_notice({ rect })` / `snapshot_scroll_run({ running }) -> ScrollProgress` | 暂停时在开洞处保留提示条；`null` 清除。开始或继续会先清除提示条；暂停时保留已拼长图。 |
+| 滚动截图 | `snapshot_scroll_preview({ maxWidth, maxHeight }) -> bytes` | 仅传缩略图 `[u32 宽][u32 高][RGBA]`，首帧前返回空字节。缩略图不放大，上限 1024×4096。 |
+| 滚动截图 | `snapshot_scroll_finish({ action }) -> bool` | `copy` 写入系统剪贴板，`save` 在 Rust 侧编码 PNG，`cancel` 丢弃。取消保存返回 `false` 并保留暂停的会话。关闭遮罩或退出时停止工作线程并恢复窗口区域。 |
+
+**滚动会话**：提示约 2 秒后才开始取帧。指针在选区内时约每 850 ms 滚动一格；两次发送后均未检测到位移则自动停下，可继续。对权限更高的目标窗口提示手动滚动。行指纹按八个列带匹配，固定页眉页脚只保留一次；无重叠时不能还原未见过的行。长图上限 4,000 万像素和 32,768 行，先到者为准。全尺寸像素不经过 WebView。
+
+**贴到屏幕**：贴图是壳层创建的原生分层窗口（置顶、不进任务栏、出现时不抢焦点），不占 WebView；外观与缩放规则在无头 crate `omniview-snapshot` 内（`pin`、`scale`）。
+
+```json
+{
+  "x": 2401,
+  "y": 821,
+  "labels": { "copy": "复制", "saveAs": "另存为...", "close": "关闭", "closeAll": "关闭全部", "restoreSize": "恢复原始尺寸" }
+}
+```
+
+- `x`、`y` 是图像左上角像素落在桌面上的位置（物理像素），即选区在桌面上的位置：图像与被截取的内容完全重合，窗口比图像每边多出 6 像素的柔光边框。
+- `labels` 是贴图右键菜单 5 项的文字，由前端按当前语言给出；壳层不读词典。
+- 贴图上的操作全部在壳层处理：拖动；滚轮每格把图像高度加减 40 像素并等比缩放（任一边不小于 40，高度不超过原图 5 倍、总像素不超过 1,600 万）；右上角关闭按钮；有焦点时按 Esc 关闭；右键菜单的复制（原图进剪贴板）、另存为（PNG，默认文件名规则同上）、关闭、关闭全部、恢复原始尺寸。
+- 主窗口隐藏到托盘不影响贴图；程序退出时全部关闭。
 
 **冻结帧**：`[u32 宽][u32 高][RGBA 行，自上而下][元信息 JSON（UTF-8）]`，整数为小端。编解码在无头 crate `omniview-snapshot` 内。
 
@@ -495,11 +517,34 @@ pub struct AppError {
 | `omniview://close-requested` | 壳 → 主窗口 | 系统要求关闭主窗口（Alt+F4、任务栏）。由前端决定隐藏到托盘还是退出 |
 | `omniview://quit-requested` | 壳 → 主窗口 | 托盘“退出”。前端保存阅读状态后调用 `window_close`；2 秒内未完成则壳层直接退出 |
 | `omniview://screen-snapshot-ready` | 壳 → 遮罩窗口 | 新的冻结帧已就绪，载荷为递增序号 |
+| `omniview://snapshot-scroll-progress` | 壳 → 遮罩窗口 | `ScrollProgress = {state, manual, width, height, revision}`；`state` 为 `paused / running / at_end / full`，`revision` 在一次会话内递增。 |
 
 | 偏好键 | 类型与默认值 | 含义 |
 | :--- | :--- | :--- |
 | `snapshot_global_hotkey` | 字符串，默认 `Alt+Shift+S` | 全局截图热键，如 `Ctrl+Alt+A`；`off` 表示关闭 |
 | `close_to_tray` | 布尔，默认 `true` | 点关闭按钮时隐藏到托盘，而不是退出 |
+| `snapshot_tool_settings` | 对象，结构见下 | 各标注工具上次使用的设置，跨截图会话保留 |
+
+`snapshot_tool_settings` 由前端读写，壳层不解析：
+
+```json
+{
+  "rect": { "color": "#EB4025", "width": 4 },
+  "ellipse": { "color": "#EB4025", "width": 4 },
+  "arrow": { "color": "#EB4025", "width": 4, "style": "arrow" },
+  "pen": { "color": "#EB4025", "width": 4 },
+  "mosaic": { "mode": "box", "block": 16 },
+  "text": { "color": "#EB4025", "fontPt": 16, "fill": false },
+  "highlight": { "shape": "rect", "dim": 0.5 },
+  "watermark": { "text": "", "color": "#EB4025", "opacity": 0.5 }
+}
+```
+
+- `color` 只能取 7 种预设色之一，`width` 是 1～24 的整数（图像像素），`style` 取 `line`、`wave`、`arrow`、`bold`，`fontPt` 取 8、12、16、24、36、48、60、72。
+- 马赛克：`mode` 取 `box`（框选）或 `smear`（涂抹），`block` 是像素块的边长，6～36 的整数（图像像素）。
+- 高亮：`shape` 取 `rect` 或 `ellipse`；`dim` 是高亮区域以外压暗的程度。水印：`text` 是一行文字，最多 16 个字符，空字符串表示没有水印；`opacity` 是文字的不透明度。`dim` 与 `opacity` 都在 0～1 之间，步长 0.01。
+- 读取时逐项校验：缺失、类型不符或越界的项各自回到默认值，其余项照常生效。后续切片给这个对象加新工具的字段时，旧版本写入的值仍然可读。
+- 上次选中的工具不保存，每次截图开始时没有工具处于选中状态。水印不会自动出现：选中水印工具且 `text` 非空时才铺上。
 
 后续截图切片新增的命令、事件与偏好键，在各切片交付时补入本节。
 

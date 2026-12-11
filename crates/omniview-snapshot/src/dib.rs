@@ -4,19 +4,45 @@ use omniview_core::AppError;
 
 pub const BITMAPINFOHEADER_SIZE: usize = 40;
 
-/// Converts top-down RGBA pixels into a bottom-up 32-bit `CF_DIB` buffer (`BITMAPINFOHEADER`
-/// followed by BGRA rows), the form chat apps, office suites, Paint and browsers all accept.
-pub fn rgba_to_cf_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, AppError> {
-    let expected = (width as usize)
+fn pixel_bytes(width: u32, height: u32) -> Result<usize, AppError> {
+    let bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
         .ok_or_else(|| AppError::internal("dib size overflow"))?;
+    // The header counts the pixel bytes in 32 bits.
+    u32::try_from(bytes).map_err(|_| AppError::internal("dib size overflow"))?;
+    Ok(bytes)
+}
+
+/// Size in bytes of the `CF_DIB` of a picture of `width` by `height` pixels.
+pub fn cf_dib_len(width: u32, height: u32) -> Result<usize, AppError> {
+    pixel_bytes(width, height)?
+        .checked_add(BITMAPINFOHEADER_SIZE)
+        .ok_or_else(|| AppError::internal("dib size overflow"))
+}
+
+/// Converts top-down RGBA pixels into a bottom-up 32-bit `CF_DIB` buffer (`BITMAPINFOHEADER`
+/// followed by BGRA rows), the form chat apps, office suites, Paint and browsers all accept.
+pub fn rgba_to_cf_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, AppError> {
+    if width == 0 || height == 0 || pixel_bytes(width, height)? != rgba.len() {
+        return Err(AppError::internal("invalid rgba dimensions for CF_DIB"));
+    }
+    let mut out = vec![0u8; cf_dib_len(width, height)?];
+    write_cf_dib(width, height, rgba, &mut out)?;
+    Ok(out)
+}
+
+/// As [`rgba_to_cf_dib`], written into `out`, which must be [`cf_dib_len`] bytes long: a long
+/// picture goes straight into the memory the clipboard takes over.
+pub fn write_cf_dib(width: u32, height: u32, rgba: &[u8], out: &mut [u8]) -> Result<(), AppError> {
+    let expected = pixel_bytes(width, height)?;
     if width == 0 || height == 0 || rgba.len() != expected {
         return Err(AppError::internal("invalid rgba dimensions for CF_DIB"));
     }
-    let size_image =
-        u32::try_from(expected).map_err(|_| AppError::internal("dib size overflow"))?;
-    let mut out = vec![0u8; BITMAPINFOHEADER_SIZE + expected];
+    if out.len() != BITMAPINFOHEADER_SIZE + expected {
+        return Err(AppError::internal("CF_DIB buffer has the wrong size"));
+    }
+    out[..BITMAPINFOHEADER_SIZE].fill(0);
     // BITMAPINFOHEADER (40 bytes, little-endian)
     out[0..4].copy_from_slice(&(BITMAPINFOHEADER_SIZE as u32).to_le_bytes()); // biSize
     out[4..8].copy_from_slice(&(width as i32).to_le_bytes()); // biWidth
@@ -24,7 +50,7 @@ pub fn rgba_to_cf_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, A
     out[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
     out[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
     out[16..20].copy_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
-    out[20..24].copy_from_slice(&size_image.to_le_bytes()); // biSizeImage
+    out[20..24].copy_from_slice(&(expected as u32).to_le_bytes()); // biSizeImage
 
     let row_bytes = (width as usize) * 4;
     for y in 0..(height as usize) {
@@ -45,7 +71,7 @@ pub fn rgba_to_cf_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, A
             dst_px[3] = 255;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -73,5 +99,13 @@ mod tests {
 
         assert!(rgba_to_cf_dib(2, 2, &rgba[..12]).is_err());
         assert!(rgba_to_cf_dib(0, 2, &[]).is_err());
+
+        // Written into memory handed in: the same bytes, whatever was there before.
+        assert_eq!(cf_dib_len(2, 2).expect("len"), dib.len());
+        let mut out = vec![0xAAu8; dib.len()];
+        write_cf_dib(2, 2, &rgba, &mut out).expect("write cf_dib");
+        assert_eq!(out, dib);
+        assert!(write_cf_dib(2, 2, &rgba, &mut out[1..]).is_err());
+        assert!(cf_dib_len(u32::MAX, u32::MAX).is_err());
     }
 }
