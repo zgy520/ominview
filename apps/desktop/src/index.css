@@ -1,5 +1,18 @@
 @import "tailwindcss";
 
+/* EPUB reading cascade. For normal declarations later layers win: reader defaults
+   (ov-epub-base) < publisher CSS (ov-epub-pub). `!important` reverses the order, so the
+   reader's explicit settings, written as `!important` in ov-epub-reader, beat publisher
+   `!important` as well. Must stay ahead of every other use of these layers. */
+@layer ov-epub-reader, ov-epub-base, ov-epub-pub;
+
+/* `1rem` of a book: computed once on its `<ov-html>` wrapper, then inherited as a length. */
+@property --ov-epub-rem {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 16px;
+}
+
 :root {
   color-scheme: light;
   --ov-bg: #ffffff;
@@ -1172,7 +1185,8 @@ body,
   [data-testid="prose-progress-bar"],
   .ov-md-code-header button,
   .ov-epub-code-copy,
-  [data-testid="epub-footnote-popover"] {
+  [data-testid="epub-footnote-popover"],
+  [data-testid="epub-xref-popover"] {
     display: none !important;
   }
   .ov-markdown {
@@ -1281,54 +1295,154 @@ body,
   display: none;
 }
 
-/* Book font when the reader leaves the family to the publisher: a generic family that the WebView
-   resolves per content language (`lang`), never the app UI stack with its Simplified Chinese
-   fonts. Layered so publisher CSS (`@layer ov-epub-pub`, declared later in the document) wins. */
+/* ---------- EPUB reader ----------
+   Three tiers (see the layer order at the top of this file):
+   - ov-epub-base: presentation defaults for books that do not style an element; publisher CSS
+     overrides them. Restores what Tailwind's preflight strips (list markers, heading sizes, …).
+   - ov-epub-reader: explicit reader settings and wrapper geometry, all `!important`.
+   - unlayered: layout guarantees (pagination, overflow, media sizing) that beat normal
+     publisher declarations.
+   Chapters render as article.ov-epub-content > ov-html > ov-body > content. */
 @layer ov-epub-base {
-  article.ov-epub-content {
-    font-family: serif;
+  /* A generic family resolves per content language (`lang`), never the app UI stack. */
+  article.ov-epub-content { font-family: serif; }
+  .ov-epub-content h1 { font-size: 1.5em; font-weight: 700; margin-block: 0.75em; line-height: 1.35; }
+  .ov-epub-content h2 { font-size: 1.25em; font-weight: 600; margin-block: 0.65em; line-height: 1.35; }
+  .ov-epub-content h3 { font-size: 1.08em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content h4 { font-size: 1em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content h5 { font-size: 0.9em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content h6 { font-size: 0.85em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content p { margin-block: 0.65em; orphans: 2; widows: 2; }
+  .ov-epub-content :is(ul, ol, menu) { margin-block: 0.65em; padding-inline-start: 2em; }
+  .ov-epub-content :is(ul, menu) { list-style: disc outside; }
+  .ov-epub-content ol { list-style: decimal outside; }
+  .ov-epub-content :is(ul, ol) :is(ul, ol) { margin-block: 0; }
+  .ov-epub-content :is(ul, ol) ul { list-style-type: circle; }
+  .ov-epub-content :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+  .ov-epub-content dl { margin-block: 0.65em; }
+  .ov-epub-content dt { font-weight: 600; }
+  .ov-epub-content dd { margin-inline-start: 2em; }
+  .ov-epub-content hr { margin-block: 1em; border: 0; border-block-start: 1px solid var(--ov-border); }
+  .ov-epub-content :is(sup, sub) { line-height: 0; }
+  .ov-epub-content pre {
+    white-space: pre-wrap;
+    padding: 0.65em 0.85em;
+    border-radius: 0.375rem;
+    background: var(--ov-surface);
+    font-size: 0.88em;
+  }
+  .ov-epub-content code {
+    font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    font-size: 0.9em;
+  }
+  .ov-epub-content figure { margin-block: 0.85em; text-align: center; }
+  .ov-epub-paginated figure { margin-block: 0.5em; }
+  .ov-epub-content figcaption { font-size: 0.85em; color: var(--ov-muted); margin-block-start: 0.25em; }
+  .ov-epub-content img { height: auto; display: inline-block; border-radius: 0.25rem; }
+  .ov-epub-content blockquote { border-inline-start: 3px solid var(--ov-accent); padding-inline-start: 0.85em; color: var(--ov-muted); margin-block: 0.65em; }
+  .ov-epub-content table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 0.75em; font-size: 0.9em; }
+  .ov-epub-content :is(th, td) { border: 1px solid var(--ov-border); padding: 0.4rem 0.6rem; text-align: start; }
+  .ov-epub-content th { background: var(--ov-surface); font-weight: 600; }
+  .ov-epub-content a { color: var(--ov-accent); text-decoration: underline; }
+  .ov-epub-content ruby { ruby-position: over; }
+  .ov-epub-content rt { font-size: 0.56em; color: var(--ov-muted); }
+  .ov-epub-content math { font-family: math, "Cambria Math", "STIX Two Math", "Latin Modern Math", serif; }
+  .ov-epub-content math[display="block"] { display: block math; margin-block: 0.65em; padding-block: 0.25em; }
+}
+
+@layer ov-epub-reader {
+  /* Root wrappers: their geometry and writing direction always follow the reader. */
+  .ov-epub-content > ov-html,
+  .ov-epub-content > ov-html > ov-body {
+    display: block !important;
+    position: static !important;
+    float: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    inline-size: auto !important;
+    block-size: auto !important;
+    min-inline-size: 0 !important;
+    min-block-size: 0 !important;
+    max-inline-size: none !important;
+    max-block-size: none !important;
+    overflow: visible !important;
+    columns: auto !important;
+    transform: none !important;
+    background: transparent !important;
+    /* Root text colour belongs to the reader theme, as for `body` rules (root protections). */
+    color: inherit !important;
+    writing-mode: inherit !important;
+    direction: inherit !important;
+  }
+  .ov-epub-content > ov-html {
+    --ov-epub-rem: 1em !important;
+  }
+  .ov-epub-content[data-ov-dir="rtl"] > ov-html {
+    direction: rtl !important;
+  }
+
+  /* Settings the reader always owns for reflowable text. */
+  .ov-epub-content[data-ov-reflow] :is(ov-body, p, li, dd, dt, blockquote, div:not([class*="ov-epub-code"]), section, article, aside) {
+    line-height: var(--ov-epub-lh) !important;
+  }
+
+  /* Settings that only override the book when the reader picks a value. */
+  .ov-epub-content[data-ov-font="override"] :is(ov-html, ov-body, p, li, dd, dt, blockquote, div, section, article, aside, header, footer, h1, h2, h3, h4, h5, h6, td, th, caption, figcaption, a, span):not(:is(pre, code, kbd, samp, tt, math) *) {
+    font-family: var(--ov-epub-font) !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-align="justify"] :is(p, li, dd) {
+    text-align: justify !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-align="start"] :is(p, li, dd) {
+    text-align: start !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-hyphens="auto"] :is(ov-body, p, li, dd, blockquote, div) {
+    -webkit-hyphens: auto !important;
+    hyphens: auto !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-spacing="compact"] p {
+    margin-block: 0.35em !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-spacing="relaxed"] p {
+    margin-block: 1.05em !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-weight="medium"] :is(ov-body, p, li, dd, dt, blockquote) {
+    font-weight: 500 !important;
+  }
+
+  /* Pop-up footnotes: notes the text links to are read in the pop-up, not in the flow. Printing
+     keeps them. Must match `isPopupFootnoteContainer` (epubFootnotes.ts). */
+  @media not print {
+    .ov-epub-content[data-ov-footnotes="popup"] :is(aside:is([epub\:type~="footnote"], [epub\:type~="endnote"], [epub\:type~="rearnote"], [role="doc-footnote"], [role="doc-endnote"]), [role="doc-footnote"]):is([id], :has([id])) {
+      display: none !important;
+    }
   }
 }
+
 .ov-epub-content {
   overflow-wrap: anywhere;
   word-break: break-word;
   line-break: strict;
 }
-.ov-epub-content[data-ov-hyphens="auto"] {
-  hyphens: auto;
-}
-.ov-epub-content[data-ov-align="justify"] p {
-  text-align: justify;
-}
-.ov-epub-content[data-ov-align="start"] p {
-  text-align: start;
-}
 /* Right-to-left books in horizontal layouts: the article (column/scroll container) stays LTR so
-   pagination keeps its positive scroll offsets, while the book's own content runs right-to-left.
-   This also neutralizes publisher `body { direction: rtl }`, which lands on the article itself.
-   Children with an explicit `dir` keep it. */
+   pagination keeps its positive scroll offsets, while the book's content (`ov-html`, see the
+   reader layer) runs right-to-left. */
 .ov-epub-content[data-ov-dir="rtl"] {
   direction: ltr;
 }
-.ov-epub-content[data-ov-dir="rtl"] > :not([dir]) {
-  direction: rtl;
-}
-.ov-epub-content[data-ov-measure="narrow"].ov-epub-paginated-single > * {
+.ov-epub-content[data-ov-measure="narrow"].ov-epub-paginated-single ov-body > * {
   max-inline-size: 56ch;
   margin-inline: auto;
 }
-.ov-epub-content[data-ov-measure="normal"].ov-epub-paginated-single > * {
+.ov-epub-content[data-ov-measure="normal"].ov-epub-paginated-single ov-body > * {
   max-inline-size: 68ch;
   margin-inline: auto;
 }
-.ov-epub-paginated > :first-child,
-.ov-epub-paginated > div:first-child > :first-child,
-.ov-epub-paginated > section:first-child > :first-child {
+.ov-epub-paginated ov-body > :first-child,
+.ov-epub-paginated ov-body > div:first-child > :first-child,
+.ov-epub-paginated ov-body > section:first-child > :first-child {
   margin-block-start: 0;
-}
-.ov-epub-content sup,
-.ov-epub-content sub {
-  line-height: 0;
 }
 .ov-epub-paginated img,
 .ov-epub-paginated svg,
@@ -1357,9 +1471,6 @@ body,
 .ov-epub-paginated thead {
   display: table-header-group;
 }
-.ov-epub-paginated figure {
-  margin-block: 0.5em;
-}
 .ov-epub-paginated figcaption {
   break-before: avoid;
   page-break-before: avoid;
@@ -1370,36 +1481,16 @@ body,
 .ov-epub-paginated h4 {
   break-after: avoid;
 }
-.ov-epub-content h1 { font-size: 1.5em; font-weight: 700; margin-block: 0.75em; line-height: 1.35; }
-.ov-epub-content h2 { font-size: 1.25em; font-weight: 600; margin-block: 0.65em; line-height: 1.35; }
-.ov-epub-content h3 { font-size: 1.08em; font-weight: 600; margin-block: 0.5em; }
-.ov-epub-content p {
-  margin-block: 0.65em;
-  text-align: justify;
-  orphans: 2;
-  widows: 2;
-}
 .ov-epub-content pre {
-  white-space: pre-wrap;
   overflow-x: auto;
   max-width: 100%;
-  padding: 0.65em 0.85em;
-  border-radius: 0.375rem;
-  background: var(--ov-surface);
-  font-size: 0.88em;
 }
 .ov-epub-paginated pre {
   overflow-x: visible;
   overflow-y: visible;
   overflow-wrap: anywhere;
 }
-.ov-epub-content code {
-  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  font-size: 0.9em;
-}
-.ov-epub-content figure { margin-block: 0.85em; text-align: center; }
-.ov-epub-content figcaption { font-size: 0.85em; color: var(--ov-muted); margin-top: 0.25em; }
-.ov-epub-content img { max-width: 100%; height: auto; display: inline-block; border-radius: 0.25rem; cursor: zoom-in; }
+.ov-epub-content img { max-width: 100%; cursor: zoom-in; }
 .ov-epub-content img[style*="height"],
 .ov-epub-content img[data-ov-eq-img] {
   width: auto;
@@ -1457,18 +1548,9 @@ body,
 .ov-epub-code-copy {
   opacity: 0.9;
 }
-.ov-epub-content.ov-epub-large-scroll > [data-ov-block] {
+.ov-epub-content.ov-epub-large-scroll ov-body > [data-ov-block] {
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
-}
-.ov-epub-content[data-ov-spacing="compact"] p {
-  margin-block: 0.35em;
-}
-.ov-epub-content[data-ov-spacing="relaxed"] p {
-  margin-block: 1.05em;
-}
-.ov-epub-content[data-ov-weight="medium"] {
-  font-weight: 500;
 }
 .ov-epub-code-body {
   display: flex;
@@ -1522,8 +1604,7 @@ mark.ov-epub-hit-active {
   background: var(--ov-bracket-bg);
   outline: 2px solid var(--ov-bracket-border);
 }
-.ov-epub-content blockquote { border-inline-start: 3px solid var(--ov-accent); padding-inline-start: 0.85em; color: var(--ov-muted); margin-block: 0.65em; }
-.ov-epub-content table { width: 100%; max-width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 0.75em; font-size: 0.9em; }
+.ov-epub-content table { max-width: 100%; }
 .ov-epub-table-wrap { max-width: 100%; overflow-x: auto; margin-block: 0.75em; }
 .ov-epub-content .ov-epub-table-wrap > table { width: auto; min-width: 100%; max-width: none; table-layout: auto; margin-block: 0; }
 .ov-epub-paginated .ov-epub-table-wrap {
@@ -1539,21 +1620,10 @@ mark.ov-epub-hit-active {
 .ov-epub-paginated td {
   overflow-wrap: anywhere;
 }
-.ov-epub-content th, .ov-epub-content td { border: 1px solid var(--ov-border); padding: 0.4rem 0.6rem; text-align: start; }
-.ov-epub-content th { background: var(--ov-surface); font-weight: 600; }
-.ov-epub-content a { color: var(--ov-accent); text-decoration: underline; }
-.ov-epub-content ruby { ruby-position: over; }
-.ov-epub-content rt { font-size: 0.56em; color: var(--ov-muted); }
 .ov-epub-content math {
-  font-family: math, "Cambria Math", "STIX Two Math", "Latin Modern Math", serif;
   max-inline-size: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-}
-.ov-epub-content math[display="block"] {
-  display: block math;
-  margin-block: 0.65em;
-  padding-block: 0.25em;
 }
 .ov-epub-paginated math {
   break-inside: avoid;
@@ -1583,10 +1653,6 @@ mark.ov-epub-hit-active {
 .ov-epub-vertical {
   writing-mode: vertical-rl;
   text-orientation: mixed;
-}
-
-.ov-epub-vertical p {
-  text-align: start;
 }
 
 .ov-office-doc h1 { font-size: 1.55rem; font-weight: 700; margin-block: 0.75rem; }

@@ -650,7 +650,11 @@
     "search_count_truncated": "{value}+",
     "setting_value": "{label}・{value}",
     "value_px": "{value} px",
-    "split_chapter_fallback": "{index}. {id}"
+    "split_chapter_fallback": "{index}. {id}",
+    "footnote_heading": "{title}・{label}",
+    "footnote_display": "脚注",
+    "footnote_popup": "ポップアップ",
+    "footnote_inline": "本文中"
   },
   "plugin": {
     "pdf_title": "組み込み PDF エンジンを修復",

@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type {
   EpubFontFamily,
   EpubFontWeight,
+  EpubFootnoteDisplay,
   EpubMeasureWidth,
   EpubParagraphSpacing,
   EpubStyleMode,
@@ -25,6 +26,7 @@ interface EpubTypographyPopoverProps {
   paragraphSpacing?: EpubParagraphSpacing;
   fontWeight?: EpubFontWeight;
   codeLineNumbers?: boolean;
+  footnoteDisplay?: EpubFootnoteDisplay;
   writingMode: EpubWritingMode;
   verticalStepMode: EpubVerticalStepMode;
   onChangeFontSize: (updater: (prev: number) => number) => void;
@@ -39,11 +41,12 @@ interface EpubTypographyPopoverProps {
   onChangeParagraphSpacing?: (next: EpubParagraphSpacing) => void;
   onChangeFontWeight?: (next: EpubFontWeight) => void;
   onToggleCodeLineNumbers?: () => void;
+  onChangeFootnoteDisplay?: (next: EpubFootnoteDisplay) => void;
   onChangeWritingMode: (next: EpubWritingMode) => void;
   onChangeVerticalStepMode: (next: EpubVerticalStepMode) => void;
 }
 
-const FONT_CYCLE: EpubFontFamily[] = ['serif', 'sans', 'system_sans', 'mono', 'publisher'];
+const FONT_CYCLE: EpubFontFamily[] = ['publisher', 'serif', 'sans', 'system_sans', 'mono'];
 
 export function EpubTypographyPopover({
   fontSize,
@@ -58,6 +61,7 @@ export function EpubTypographyPopover({
   paragraphSpacing = 'normal',
   fontWeight = 'normal',
   codeLineNumbers = false,
+  footnoteDisplay = 'popup',
   writingMode,
   verticalStepMode,
   onChangeFontSize,
@@ -72,6 +76,7 @@ export function EpubTypographyPopover({
   onChangeParagraphSpacing,
   onChangeFontWeight,
   onToggleCodeLineNumbers,
+  onChangeFootnoteDisplay,
   onChangeWritingMode,
   onChangeVerticalStepMode,
 }: EpubTypographyPopoverProps) {
@@ -343,6 +348,31 @@ export function EpubTypographyPopover({
         >
           {t('epub_viewer.code_line_numbers')}
         </button>
+      )}
+
+      {onChangeFootnoteDisplay && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[var(--ov-muted)]">{t('epub_viewer.footnote_display')}</span>
+          <div className="ov-segmented">
+            {(
+              [
+                ['popup', 'epub_viewer.footnote_popup'],
+                ['inline', 'epub_viewer.footnote_inline'],
+              ] as const
+            ).map(([id, key]) => (
+              <button
+                key={id}
+                type="button"
+                data-testid={`epub-footnotes-${id}`}
+                aria-pressed={footnoteDisplay === id}
+                onClick={() => onChangeFootnoteDisplay(id)}
+                className={`ov-seg-item ${footnoteDisplay === id ? 'ov-seg-item-active' : ''}`}
+              >
+                {t(key)}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {writingMode === 'vertical' && (

@@ -1,16 +1,18 @@
-import type {
-  EpubFontFamily,
-  EpubFontWeight,
-  EpubLayoutMode,
-  EpubMeasureWidth,
-  EpubParagraphSpacing,
-  EpubStyleMode,
-  EpubTabViewState,
-  EpubTextAlign,
-  EpubTocItem,
-  EpubVerticalStepMode,
-  EpubWritingMode,
-  EpubWritingModeSource,
+import {
+  EPUB_TYPOGRAPHY_VERSION,
+  type EpubFontFamily,
+  type EpubFontWeight,
+  type EpubFootnoteDisplay,
+  type EpubLayoutMode,
+  type EpubMeasureWidth,
+  type EpubParagraphSpacing,
+  type EpubStyleMode,
+  type EpubTabViewState,
+  type EpubTextAlign,
+  type EpubTocItem,
+  type EpubVerticalStepMode,
+  type EpubWritingMode,
+  type EpubWritingModeSource,
 } from '../../types/epub';
 
 export const DEFAULT_EPUB_FONT_SIZE = 17;
@@ -72,14 +74,24 @@ export function parsePersistedEpubState(
     typeof raw.marginLevel === 'number' && Number.isFinite(raw.marginLevel)
       ? Math.min(2, Math.max(0, Math.floor(raw.marginLevel)))
       : 1;
-  const fontFamily: EpubFontFamily =
+  const typographyVersion =
+    typeof raw.typographyVersion === 'number' && Number.isFinite(raw.typographyVersion)
+      ? raw.typographyVersion
+      : 1;
+  const storedFamily: EpubFontFamily | null =
     raw.fontFamily === 'publisher' ||
     raw.fontFamily === 'serif' ||
     raw.fontFamily === 'sans' ||
     raw.fontFamily === 'system_sans' ||
     raw.fontFamily === 'mono'
       ? raw.fontFamily
-      : 'serif';
+      : null;
+  // Before version 2 `serif` was the default every book started with, not a reader's choice.
+  const fontFamily: EpubFontFamily =
+    storedFamily === null ||
+    (storedFamily === 'serif' && typographyVersion < EPUB_TYPOGRAPHY_VERSION)
+      ? 'publisher'
+      : storedFamily;
   const styleMode: EpubStyleMode =
     raw.styleMode === 'clean' || raw.styleMode === 'publisher' ? raw.styleMode : 'publisher';
   const textAlign: EpubTextAlign =
@@ -98,6 +110,7 @@ export function parsePersistedEpubState(
       : 'normal';
   const fontWeight: EpubFontWeight = raw.fontWeight === 'medium' ? 'medium' : 'normal';
   const codeLineNumbers = typeof raw.codeLineNumbers === 'boolean' ? raw.codeLineNumbers : false;
+  const footnoteDisplay: EpubFootnoteDisplay = raw.footnoteDisplay === 'inline' ? 'inline' : 'popup';
   const splitSpineIndex =
     typeof raw.splitSpineIndex === 'number' && Number.isFinite(raw.splitSpineIndex)
       ? Math.max(0, Math.floor(raw.splitSpineIndex))
@@ -130,6 +143,8 @@ export function parsePersistedEpubState(
     paragraphSpacing,
     fontWeight,
     codeLineNumbers,
+    footnoteDisplay,
+    typographyVersion: EPUB_TYPOGRAPHY_VERSION,
     splitSpineIndex,
     tocOpen,
     pageIndex,

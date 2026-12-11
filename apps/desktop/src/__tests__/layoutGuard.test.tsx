@@ -718,6 +718,33 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
     epub.unmount();
 
+    // Footnote pop-up anchored to its reference, with an over-long note and root wrappers.
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: `${LONG_KEY}${LONG_ID}`,
+      href: 'OEBPS/ch1.xhtml',
+      html: `<p data-ov-block="0">${LONG_WORDS}<a epub:type="noteref" href="#fn-long" id="ref-long">1</a></p><aside epub:type="footnote" id="fn-long"><p data-ov-block="1">${LONG_KEY}${LONG_VALUE}</p><pre>${LONG_KEY}${LONG_VALUE}</pre></aside>`,
+      root: { html: { class: LONG_ID, lang: 'en' }, body: { class: LONG_KEY } },
+      prev_index: null,
+      next_index: null,
+    });
+    const notes = await renderWithI18n(
+      <EpubViewer tab={{ ...textTab(522, `${LONG_KEY}-notes.epub`, 'epub'), viewer_kind: 'epub' }} />,
+    );
+    const noteRef = await screen.findByText('1');
+    vi.spyOn(screen.getByTestId('epub-viewer-root'), 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, right: 420, bottom: 600, width: 420, height: 600, x: 0, y: 0, toJSON: () => ({}),
+    });
+    vi.spyOn(noteRef, 'getBoundingClientRect').mockReturnValue({
+      top: 80, left: 400, right: 410, bottom: 96, width: 10, height: 16, x: 400, y: 80, toJSON: () => ({}),
+    });
+    fireEvent.click(noteRef);
+    const notePopover = await screen.findByTestId('epub-footnote-popover');
+    expect(notePopover).toHaveAttribute('data-placement', 'below');
+    assertNoLayoutViolations();
+    notes.unmount();
+
     // Right-to-left horizontal book (content direction flag) in scroll and paginated layouts.
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({

@@ -2,18 +2,53 @@ use crate::archive::{decode_text_bytes, resolve_relative_archive_path, EpubArchi
 pub use crate::cfi::{
     format_epub_cfi, format_epub_cfi_offset, parse_epub_cfi, parse_epub_cfi_full,
 };
-use crate::css::{sanitize_and_scope_css_with_imports, sanitize_inline_style};
+use crate::css::{
+    has_unsafe_css_value, sanitize_and_scope_css_with_options, sanitize_inline_style_for,
+    sanitize_inline_style_with, CssOptions, StyleSubject,
+};
 use ammonia::{Builder, UrlRelative};
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
 const RES_PREFIX: &str = "omniview-epub://res/";
+const MAX_ROOT_CLASSES: usize = 16;
+const MAX_ROOT_CLASS_LEN: usize = 64;
+const MAX_LANG_TAG_LEN: usize = 35;
+const MAX_MEDIA_QUERY_LEN: usize = 256;
+const ROOT_SCAN_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ProcessedChapter {
     pub html: String,
     pub css: String,
     pub viewport: Option<[u32; 2]>,
+    pub root: EpubChapterRoot,
+}
+
+/// Presentation attributes of one of a chapter's root elements, already validated: classes are
+/// restricted to a safe character set, `lang` to BCP 47 characters, `dir` to its keywords, and
+/// `style` went through the CSS sanitizer with root protections.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpubRootElement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+}
+
+/// The chapter's `<html>` and `<body>` attributes; the shell renders them on its `<ov-html>` /
+/// `<ov-body>` wrappers so publisher rules such as `body.p-text p` keep matching.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpubChapterRoot {
+    #[serde(default)]
+    pub html: EpubRootElement,
+    #[serde(default)]
+    pub body: EpubRootElement,
 }
 
 pub(crate) fn has_scheme_or_protocol_rel(url: &str) -> bool {
@@ -32,19 +67,111 @@ pub(crate) fn has_scheme_or_protocol_rel(url: &str) -> bool {
 
 /// Processes a full chapter XHTML document: extracts & sanitizes linked `<link rel="stylesheet">`
 /// and `<style>` CSS into scoped `.ov-epub-publisher` rules, extracts fixed-layout viewport
-/// dimensions if declared, and sanitizes body HTML/SVG/MathML.
+/// dimensions if declared, keeps the root elements' presentation attributes, and sanitizes body
+/// HTML/SVG/MathML.
 pub fn process_chapter_xhtml(
     raw_xhtml: &str,
     chapter_path: &str,
     archive: &EpubArchive,
+    fixed_layout: bool,
 ) -> ProcessedChapter {
-    let css = extract_and_sanitize_chapter_css(raw_xhtml, chapter_path, archive);
+    let opts = CssOptions::for_layout(fixed_layout);
+    let css = extract_and_sanitize_chapter_css(raw_xhtml, chapter_path, archive, opts);
     let viewport = extract_viewport_dimensions(raw_xhtml);
-    let html = sanitize_chapter_html(raw_xhtml, chapter_path);
+    let root = extract_chapter_root(raw_xhtml, chapter_path, opts);
+    let html = sanitize_chapter_html_with(raw_xhtml, chapter_path, opts);
     ProcessedChapter {
         html,
         css,
         viewport,
+        root,
+    }
+}
+
+/// Reads `class`, `lang` (or `xml:lang`), `dir` and `style` of the first `<html>` and `<body>`.
+pub fn extract_chapter_root(
+    raw_xhtml: &str,
+    chapter_path: &str,
+    opts: CssOptions,
+) -> EpubChapterRoot {
+    let element = |tag_name: &str, subject: StyleSubject| -> EpubRootElement {
+        // `<html>` and `<body>` start tags sit near the top, after at most the `<head>`.
+        let prefix = &raw_xhtml[..floor_char_boundary(raw_xhtml, ROOT_SCAN_BYTES)];
+        let Some(tag) = scan_tags(prefix, tag_name).into_iter().next() else {
+            return EpubRootElement::default();
+        };
+        EpubRootElement {
+            class: extract_attr(tag, "class").and_then(|c| sanitize_root_classes(&c)),
+            lang: extract_attr(tag, "lang")
+                .or_else(|| extract_attr(tag, "xml:lang"))
+                .and_then(|l| sanitize_lang_tag(&l)),
+            dir: extract_attr(tag, "dir").and_then(|d| {
+                let norm = d.trim().to_ascii_lowercase();
+                matches!(norm.as_str(), "ltr" | "rtl" | "auto").then_some(norm)
+            }),
+            style: extract_attr(tag, "style")
+                .and_then(|s| sanitize_inline_style_for(&s, chapter_path, opts, subject)),
+        }
+    };
+    EpubChapterRoot {
+        html: element("html", StyleSubject::Html),
+        body: element("body", StyleSubject::Body),
+    }
+}
+
+/// Keeps class tokens made of letters, digits, `-` and `_`, never the reader's own `ov-` prefix.
+fn sanitize_root_classes(raw: &str) -> Option<String> {
+    let tokens: Vec<&str> = raw
+        .split_ascii_whitespace()
+        .filter(|t| {
+            t.len() <= MAX_ROOT_CLASS_LEN
+                && !t.to_ascii_lowercase().starts_with("ov-")
+                && t.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        })
+        .take(MAX_ROOT_CLASSES)
+        .collect();
+    (!tokens.is_empty()).then(|| tokens.join(" "))
+}
+
+fn sanitize_lang_tag(raw: &str) -> Option<String> {
+    let tag = raw.trim();
+    (!tag.is_empty()
+        && tag.len() <= MAX_LANG_TAG_LEN
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    .then(|| tag.to_string())
+}
+
+/// Media query a stylesheet is limited to, or `None` when it always applies. Returns
+/// `Some(Err(()))` for a query that cannot be passed through safely.
+fn stylesheet_media(tag: &str) -> Option<Result<String, ()>> {
+    let media = extract_attr(tag, "media")?;
+    let trimmed = media.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        return None;
+    }
+    if trimmed.len() > MAX_MEDIA_QUERY_LEN
+        || trimmed.contains(['{', '}', ';', '<', '>'])
+        || has_unsafe_css_value(trimmed)
+    {
+        return Some(Err(()));
+    }
+    Some(Ok(trimmed.to_string()))
+}
+
+fn push_stylesheet(combined: &mut String, scoped: &str, media: Option<&str>) {
+    if scoped.trim().is_empty() {
+        return;
+    }
+    match media {
+        Some(query) => {
+            combined.push_str("@media ");
+            combined.push_str(query);
+            combined.push_str(" {\n");
+            combined.push_str(scoped);
+            combined.push_str("}\n");
+        }
+        None => combined.push_str(scoped),
     }
 }
 
@@ -121,6 +248,7 @@ fn extract_and_sanitize_chapter_css(
     raw_xhtml: &str,
     chapter_path: &str,
     archive: &EpubArchive,
+    opts: CssOptions,
 ) -> String {
     let mut combined = String::new();
     let lower = raw_xhtml.to_ascii_lowercase();
@@ -139,13 +267,20 @@ fn extract_and_sanitize_chapter_css(
     for tag in scan_tags(head_slice, "link") {
         let rel = extract_attr(tag, "rel").unwrap_or_default();
         let type_attr = extract_attr(tag, "type").unwrap_or_default();
-        let is_stylesheet = rel
-            .split_whitespace()
-            .any(|r| r.eq_ignore_ascii_case("stylesheet"))
-            || type_attr.eq_ignore_ascii_case("text/css");
-        if !is_stylesheet {
+        let rel_has = |token: &str| {
+            rel.split_whitespace()
+                .any(|r| r.eq_ignore_ascii_case(token))
+        };
+        let is_stylesheet = rel_has("stylesheet") || type_attr.eq_ignore_ascii_case("text/css");
+        // Alternate stylesheets (e.g. a night style) only apply when a reader selects them.
+        if !is_stylesheet || rel_has("alternate") {
             continue;
         }
+        let media = match stylesheet_media(tag) {
+            Some(Err(())) => continue,
+            Some(Ok(query)) => Some(query),
+            None => None,
+        };
         let Some(href) = extract_attr(tag, "href") else {
             continue;
         };
@@ -160,10 +295,9 @@ fn extract_and_sanitize_chapter_css(
         }
         if let Ok(css_bytes) = archive.read_entry_arc(&resolved) {
             let css_text = decode_text_bytes(&css_bytes);
-            let scoped = sanitize_and_scope_css_with_imports(&css_text, &resolved, Some(&resolver));
-            if !scoped.trim().is_empty() {
-                combined.push_str(&scoped);
-            }
+            let scoped =
+                sanitize_and_scope_css_with_options(&css_text, &resolved, Some(&resolver), opts);
+            push_stylesheet(&mut combined, &scoped, media.as_deref());
         }
     }
 
@@ -178,12 +312,16 @@ fn extract_and_sanitize_chapter_css(
         let Some(close_rel) = lower[content_start..].find("</style>") else {
             break;
         };
-        let style_raw = &raw_xhtml[content_start..content_start + close_rel];
-        let scoped = sanitize_and_scope_css_with_imports(style_raw, chapter_path, Some(&resolver));
-        if !scoped.trim().is_empty() {
-            combined.push_str(&scoped);
-        }
         cursor = content_start + close_rel + "</style>".len();
+        let media = match stylesheet_media(&raw_xhtml[abs_open..content_start]) {
+            Some(Err(())) => continue,
+            Some(Ok(query)) => Some(query),
+            None => None,
+        };
+        let style_raw = &raw_xhtml[content_start..content_start + close_rel];
+        let scoped =
+            sanitize_and_scope_css_with_options(style_raw, chapter_path, Some(&resolver), opts);
+        push_stylesheet(&mut combined, &scoped, media.as_deref());
     }
 
     combined
@@ -322,6 +460,11 @@ const MATHML_ATTRIBUTES: &[&str] = &[
 /// external tracking images, preserves safe semantics/CSS classes/inline styles/SVG/MathML,
 /// rewrites internal links/assets, and annotates blocks for CFI.
 pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
+    sanitize_chapter_html_with(raw_xhtml, chapter_path, CssOptions::default())
+}
+
+/// [`sanitize_chapter_html`] with explicit inline-style adaptation options.
+pub fn sanitize_chapter_html_with(raw_xhtml: &str, chapter_path: &str, opts: CssOptions) -> String {
     let body = extract_body_inner(raw_xhtml);
     let mut builder = Builder::default();
 
@@ -705,7 +848,7 @@ pub fn sanitize_chapter_html(raw_xhtml: &str, chapter_path: &str) -> String {
     let base_path = chapter_path.to_string();
     builder.attribute_filter(move |element, attribute, value| {
         if attribute == "style" {
-            return sanitize_inline_style(value, &base_path).map(Cow::Owned);
+            return sanitize_inline_style_with(value, &base_path, opts).map(Cow::Owned);
         }
         if matches!(
             attribute,
@@ -1601,6 +1744,103 @@ fn wrap_tables_for_horizontal_scroll(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mem_archive(files: &[(&str, &str)]) -> EpubArchive {
+        use omniview_core::{AppError, ReadSeek, ResourceHandle};
+        use std::io::{Cursor, Read, Write};
+        use std::sync::Arc;
+        use zip::write::SimpleFileOptions;
+
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            for (name, body) in files {
+                w.start_file(*name, SimpleFileOptions::default()).unwrap();
+                w.write_all(body.as_bytes()).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        EpubArchive::open(Arc::new(MemHandle(buf))).unwrap()
+    }
+
+    #[test]
+    fn keeps_validated_root_attributes_of_html_and_body() {
+        let doc = r#"<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja" class="vrtl hltr&quot;onload" dir="RTL" style="font-size: 10px; background: #000; writing-mode: vertical-rl !important">
+<head><title>t</title></head>
+<body class="p-text ov-epub-vertical bad&lt;x" lang="ja-JP" dir="sideways" style="margin: 5%; line-height: 1.8">
+<p>本文</p></body></html>"#;
+        let root = extract_chapter_root(doc, "OEBPS/text/p1.xhtml", CssOptions::default());
+        assert_eq!(root.html.class.as_deref(), Some("vrtl"));
+        assert_eq!(root.html.lang.as_deref(), Some("ja"));
+        assert_eq!(root.html.dir.as_deref(), Some("rtl"));
+        assert_eq!(
+            root.html.style.as_deref(),
+            Some("font-size: calc(0.625 * var(--ov-epub-fs, 16px)); writing-mode: vertical-rl;")
+        );
+        // The reader's own `ov-` classes and unsafe tokens are dropped; geometry is protected.
+        assert_eq!(root.body.class.as_deref(), Some("p-text"));
+        assert_eq!(root.body.lang.as_deref(), Some("ja-JP"));
+        assert_eq!(root.body.dir, None);
+        assert_eq!(root.body.style.as_deref(), Some("line-height: 1.8;"));
+
+        let fixed = extract_chapter_root(doc, "OEBPS/text/p1.xhtml", CssOptions::for_layout(true));
+        assert_eq!(
+            fixed.html.style.as_deref(),
+            Some("font-size: 10px; writing-mode: vertical-rl;")
+        );
+        assert_eq!(
+            extract_chapter_root("<p>fragment</p>", "a.xhtml", CssOptions::default()),
+            EpubChapterRoot::default()
+        );
+    }
+
+    #[test]
+    fn skips_alternate_stylesheets_and_limits_media_specific_ones() {
+        let archive = mem_archive(&[
+            ("OEBPS/main.css", "p { text-indent: 1em; }"),
+            ("OEBPS/night.css", "p { color: #eeeeee; }"),
+            ("OEBPS/print.css", "p { orphans: 4; }"),
+            ("OEBPS/kindle.css", "p { word-spacing: 2px; }"),
+            ("OEBPS/evil.css", "p { letter-spacing: 3px; }"),
+        ]);
+        let doc = r#"<html><head>
+<link rel="stylesheet" href="main.css"/>
+<link rel="alternate stylesheet" title="Night" href="night.css"/>
+<link rel="stylesheet" media="print" href="print.css"/>
+<link rel="stylesheet" media="amzn-kf8" href="kindle.css"/>
+<link rel="stylesheet" media="screen{}p{" href="evil.css"/>
+<style media="screen and (min-width: 40em)">h1 { text-align: center; }</style>
+</head><body><p>x</p></body></html>"#;
+        let processed = process_chapter_xhtml(doc, "OEBPS/ch.xhtml", &archive, false);
+        let css = &processed.css;
+        assert!(css.contains("text-indent: 1em;"));
+        assert!(!css.contains("#eeeeee"), "{css}");
+        assert!(css.contains("@media print {\n@layer ov-epub-pub"));
+        assert!(css.contains("@media amzn-kf8 {"));
+        assert!(!css.contains("letter-spacing"));
+        assert!(css.contains("@media screen and (min-width: 40em) {"));
+        assert!(css.contains("text-align: center;"));
+    }
 
     #[test]
     fn sanitizes_xss_external_trackers_zip_slip_while_keeping_ruby_svg_and_classes() {

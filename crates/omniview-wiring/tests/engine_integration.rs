@@ -1048,7 +1048,48 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         engine.doc_close(hostile_doc.doc_id).expect("close hostile");
     }
 
-    // 8. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
+    // 8. Publisher cascade: root attributes, scaled sizes, alternate/print sheets, namespaces
+    let cascade_path = epub_dir.join("publisher_cascade.epub");
+    if cascade_path.exists() {
+        let cascade_uri = uri_from_local_path(&cascade_path).expect("cascade uri");
+        let cascade_doc = engine
+            .doc_open(cascade_uri.as_str())
+            .expect("open cascade epub");
+        let ch = engine
+            .epub_read_chapter(cascade_doc.doc_id, 0)
+            .expect("read cascade ch1");
+        assert_eq!(ch.root.html.class.as_deref(), Some("book"));
+        assert_eq!(ch.root.html.lang.as_deref(), Some("en"));
+        assert_eq!(ch.root.body.class.as_deref(), Some("novel"));
+        // Inline root style: scaled to the reader's size, `!important` dropped.
+        assert_eq!(
+            ch.root.body.style.as_deref(),
+            Some("font-size: calc(1 * var(--ov-epub-fs, 16px));")
+        );
+        let css = &ch.css;
+        assert!(
+            css.contains(".ov-epub-publisher ov-html { font-size: 62.5%; }"),
+            "{css}"
+        );
+        assert!(css.contains(
+            ".ov-epub-publisher ov-body.novel { font-size: calc(1.6 * var(--ov-epub-rem, 1rem)); line-height: calc(1.125 * var(--ov-epub-fs, 16px)); }"
+        ));
+        assert!(css
+            .contains("h1 { font-size: calc(2 * var(--ov-epub-fs, 16px)); text-align: center; }"));
+        assert!(css.contains(".ov-epub-publisher :is(h2, h3).subtitle"));
+        assert!(css.contains(r#".ov-epub-publisher aside[epub\:type~="footnote"]"#));
+        assert!(css.contains("list-style-type: square;"));
+        assert!(css.contains("line-height: 1.1 !important;"));
+        assert!(css.contains("@media print {"));
+        assert!(
+            !css.contains("#dddddd"),
+            "alternate stylesheet leaked: {css}"
+        );
+        assert!(ch.html.contains("epub:type=\"footnote\""));
+        engine.doc_close(cascade_doc.doc_id).expect("close cascade");
+    }
+
+    // 9. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
     drop(engine);
     let engine2 = new_engine(host, sink).expect("reinit");
     let reopened = engine2.doc_open(std_uri.as_str()).expect("reopen std");

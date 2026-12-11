@@ -650,7 +650,11 @@
     "search_count_truncated": "{value}+",
     "setting_value": "{label} · {value}",
     "value_px": "{value}\u00a0px",
-    "split_chapter_fallback": "{index}. {id}"
+    "split_chapter_fallback": "{index}. {id}",
+    "footnote_heading": "{title} · {label}",
+    "footnote_display": "Notes",
+    "footnote_popup": "Fenêtre",
+    "footnote_inline": "Dans le texte"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",

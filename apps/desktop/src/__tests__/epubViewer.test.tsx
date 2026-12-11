@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpubViewer } from '../components/EpubViewer';
+import { parsePersistedEpubState } from '../components/epub/epubPagination';
 import {
   clearEpubOrphanTightening,
   scheduleEpubOrphanTightening,
@@ -2249,10 +2250,12 @@ describe('EpubViewer component', () => {
     expect(await screen.findByText('横組みの本文です。')).toBeInTheDocument();
     await act(async () => {});
     expect(screen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
-    // Default serif option: Latin family + generic, so Japanese text gets Japanese glyphs via lang.
+    // Default font is the book's own: no reader override, so the publisher / base layer applies
+    // (generic serif per `lang`, Japanese glyphs for Japanese text).
     const article = screen.getByTestId('epub-chapter-article');
     expect(article).toHaveAttribute('lang', 'ja');
-    expect(article.style.fontFamily).toBe('Georgia, serif');
+    expect(article.style.fontFamily).toBe('');
+    expect(article).not.toHaveAttribute('data-ov-font');
   });
 
   it('scrolls one screen per PageDown/Space in horizontal scroll mode and crosses chapters only at the edges', async () => {
@@ -2468,5 +2471,366 @@ describe('EpubViewer component', () => {
     expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('适应');
     fireEvent.click(screen.getByTestId('epub-fxl-zoom-in'));
     expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('125%');
+  });
+
+  it('renders chapters inside root wrappers that carry the escaped publisher root attributes', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Root Book',
+      author: 'QA',
+      language: 'ja',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: '本文', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: '本文',
+      href: 'OEBPS/p1.xhtml',
+      html: '<p data-ov-block="0">ルート属性の本文。</p>',
+      css: '@layer ov-epub-pub { .ov-epub-publisher ov-body.p-text p { text-indent: 1em; } }',
+      root: {
+        html: { class: 'hltr', lang: 'ja', dir: 'ltr' },
+        body: { class: 'p-text" onclick="alert(1)', style: 'line-height: 1.8;' },
+      },
+      prev_index: null,
+      next_index: null,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 71 }} />
+      </I18nextProvider>,
+    );
+    const paragraph = await screen.findByText('ルート属性の本文。');
+    const article = screen.getByTestId('epub-chapter-article');
+    const htmlWrapper = article.firstElementChild as HTMLElement;
+    expect(htmlWrapper.tagName.toLowerCase()).toBe('ov-html');
+    expect(htmlWrapper).toHaveAttribute('data-ov-root', '');
+    expect(htmlWrapper).toHaveAttribute('class', 'hltr');
+    expect(htmlWrapper).toHaveAttribute('lang', 'ja');
+    const bodyWrapper = htmlWrapper.firstElementChild as HTMLElement;
+    expect(bodyWrapper.tagName.toLowerCase()).toBe('ov-body');
+    // Attribute values are escaped: nothing breaks out into new attributes.
+    expect(bodyWrapper.getAttribute('class')).toBe('p-text" onclick="alert(1)');
+    expect(bodyWrapper.hasAttribute('onclick')).toBe(false);
+    expect(bodyWrapper.getAttribute('style')).toBe('line-height: 1.8;');
+    expect(paragraph.parentElement).toBe(bodyWrapper);
+
+    // Reader settings reach the reader layer through attributes and custom properties.
+    expect(article).toHaveAttribute('data-ov-reflow', '');
+    expect(article).toHaveAttribute('data-ov-footnotes', 'popup');
+    expect(article).not.toHaveAttribute('data-ov-font');
+    expect(article.style.getPropertyValue('--ov-epub-fs')).toBe('17px');
+    expect(article.style.getPropertyValue('--ov-epub-lh')).toBe('1.75');
+
+    // Picking a family overrides the book's fonts; the cycle starts from the book's own.
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    fireEvent.click(screen.getByText('Publisher Font'));
+    expect(article).toHaveAttribute('data-ov-font', 'override');
+    expect(article.style.getPropertyValue('--ov-epub-font')).toBe('Georgia, serif');
+
+    // The new typography semantics are persisted with their version.
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith(
+        71,
+        expect.anything(),
+        expect.any(Number),
+        expect.objectContaining({ fontFamily: 'serif', typographyVersion: 2, footnoteDisplay: 'popup' }),
+      );
+    });
+  });
+
+  it('migrates the old default serif to the book font and keeps explicit choices', () => {
+    expect(parsePersistedEpubState({ fontFamily: 'serif' })?.fontFamily).toBe('publisher');
+    expect(parsePersistedEpubState({ fontFamily: 'sans' })?.fontFamily).toBe('sans');
+    expect(parsePersistedEpubState({ fontFamily: 'serif', typographyVersion: 2 })?.fontFamily).toBe(
+      'serif',
+    );
+    expect(parsePersistedEpubState({})?.fontFamily).toBe('publisher');
+    expect(parsePersistedEpubState({})?.footnoteDisplay).toBe('popup');
+    expect(parsePersistedEpubState({ footnoteDisplay: 'inline' })?.footnoteDisplay).toBe('inline');
+  });
+
+  it('anchors footnote pop-ups to their reference, manages focus, closes on outside clicks and hides hidden-note jumps', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Notes Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'One',
+      href: 'OEBPS/c1.xhtml',
+      html: [
+        '<p data-ov-block="0">Top<a epub:type="noteref" href="#n1" id="r1">1</a></p>',
+        '<p data-ov-block="1">Bottom<a epub:type="noteref" href="#n2" id="r2">2</a></p>',
+        '<aside epub:type="footnote" id="n1"><p data-ov-block="2">Hidden note one.</p></aside>',
+        '<div class="note"><p id="n2" data-ov-block="3">Visible note two.</p></div>',
+      ].join(''),
+      css: '',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 72 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByText('Top');
+    const rect = (top: number, left: number, width: number, height: number) => ({
+      top,
+      left,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(screen.getByTestId('epub-viewer-root'), 'getBoundingClientRect').mockReturnValue(
+      rect(0, 0, 1000, 700),
+    );
+    const ref1 = document.getElementById('r1') as HTMLElement;
+    const ref2 = document.getElementById('r2') as HTMLElement;
+    vi.spyOn(ref1, 'getBoundingClientRect').mockReturnValue(rect(100, 300, 10, 20));
+    vi.spyOn(ref2, 'getBoundingClientRect').mockReturnValue(rect(640, 700, 10, 20));
+
+    // 1. Room below: placed under the reference, centred on it. The note is hidden in the
+    //    flow, so there is no jump button; focus moves in and Escape hands it back.
+    fireEvent.click(ref1);
+    const popover = await screen.findByTestId('epub-footnote-popover');
+    expect(popover).toHaveTextContent('Hidden note one.');
+    expect(popover).toHaveAttribute('data-placement', 'below');
+    expect(popover.style.insetBlockStart).toBe('126px');
+    expect(popover.style.insetInlineStart).toBe('17px');
+    expect(popover.style.width).toBe('576px');
+    expect(screen.queryByTestId('epub-footnote-jump-btn')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(popover);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(ref1);
+
+    // 2. Near the bottom: flipped above the reference; a visible note keeps its jump button.
+    fireEvent.click(ref2);
+    const above = await screen.findByTestId('epub-footnote-popover');
+    expect(above).toHaveAttribute('data-placement', 'above');
+    expect(above.style.insetBlockStart).toBe('514px');
+    expect(screen.getByTestId('epub-footnote-jump-btn')).toBeInTheDocument();
+
+    // 3. Clicks inside the pop-up keep it; a click elsewhere closes it without stealing focus.
+    fireEvent.mouseDown(above);
+    expect(screen.getByTestId('epub-footnote-popover')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByText('Top'));
+    expect(screen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
+
+    // 4. Turning the page closes an open pop-up.
+    fireEvent.click(ref2);
+    expect(await screen.findByTestId('epub-footnote-popover')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(screen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
+  });
+
+  it('never shows the whole chapter for a note target that sits directly in the body', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Bare Notes',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'One',
+      href: 'OEBPS/c1.xhtml',
+      html: '<p data-ov-block="0">Body text<a epub:type="noteref" href="#n9">9</a></p><span id="n9">Bare note nine.</span>',
+      css: '',
+      prev_index: null,
+      next_index: null,
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 75 }} />
+      </I18nextProvider>,
+    );
+    fireEvent.click(await screen.findByText('9'));
+    const popover = await screen.findByTestId('epub-footnote-popover');
+    expect(popover).toHaveTextContent('Bare note nine.');
+    expect(popover).not.toHaveTextContent('Body text');
+  });
+
+  it('closes hover peeks when the pointer leaves, unless it moves onto the peek', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Xref Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'One',
+      href: 'OEBPS/c1.xhtml',
+      html: '<p data-ov-block="0">See <a href="#fig_1">Figure 1</a>.</p><figure id="fig_1" data-ov-block="1"><figcaption>Pipeline figure</figcaption></figure>',
+      css: '',
+      prev_index: null,
+      next_index: null,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 73 }} />
+      </I18nextProvider>,
+    );
+    const link = await screen.findByText('Figure 1');
+    fireEvent.mouseOver(link);
+    const peek = await screen.findByTestId('epub-xref-popover', {}, { timeout: 2000 });
+    expect(peek).toHaveTextContent('Pipeline figure');
+    // Hover peeks do not take focus.
+    expect(document.activeElement).not.toBe(peek);
+
+    // Leaving the link for the peek keeps it open.
+    fireEvent.mouseOut(link, { relatedTarget: peek });
+    fireEvent.mouseEnter(peek);
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+    expect(screen.getByTestId('epub-xref-popover')).toBeInTheDocument();
+
+    // Leaving the peek closes it after the grace period.
+    fireEvent.mouseLeave(peek);
+    await waitFor(() => {
+      expect(screen.queryByTestId('epub-xref-popover')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows a search hit inside a hidden footnote in its pop-up and lets readers show notes in the text', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Search Notes',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'One',
+      href: 'OEBPS/c1.xhtml',
+      html: [
+        '<p data-ov-block="0">Main text<a epub:type="noteref" href="#n1">1</a></p>',
+        '<aside epub:type="footnote" id="n1"><p data-ov-block="1">Zirconium appears only here.</p></aside>',
+      ].join(''),
+      css: '',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+      hits: [
+        {
+          spine_index: 0,
+          chapter_title: 'One',
+          block_index: 1,
+          occurrence_in_block: 0,
+          char_offset: 0,
+          snippet: 'Zirconium appears only here.',
+          match_text: 'Zirconium',
+          cfi: 'epubcfi(/6/2!/4/1)',
+        },
+      ],
+      truncated: false,
+      scanned_chapters: 1,
+      cancelled: false,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 74 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByText('Main text');
+    fireEvent.click(screen.getByTestId('epub-search-btn'));
+    fireEvent.change(screen.getByTestId('epub-search-input'), { target: { value: 'Zirconium' } });
+
+    const popover = await screen.findByTestId('epub-footnote-popover');
+    const mark = popover.querySelector('mark.ov-epub-hit-active');
+    expect(mark).not.toBeNull();
+    expect(mark).toHaveTextContent('Zirconium');
+    expect(screen.queryByTestId('epub-footnote-jump-btn')).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    // In-text mode: notes stay in the flow and the choice is saved.
+    fireEvent.click(screen.getByLabelText('Appearance'));
+    fireEvent.click(screen.getByTestId('epub-footnotes-inline'));
+    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-footnotes', 'inline');
+    expect(screen.getByTestId('epub-footnotes-inline')).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenLastCalledWith(
+        74,
+        expect.anything(),
+        expect.any(Number),
+        expect.objectContaining({ footnoteDisplay: 'inline' }),
+      );
+    });
+  });
+
+  it('declares the EPUB cascade layers first and keeps presentation defaults overridable', () => {
+    const order = projectCss.indexOf('@layer ov-epub-reader, ov-epub-base, ov-epub-pub;');
+    expect(order).toBeGreaterThan(-1);
+    expect(order).toBeLessThan(projectCss.indexOf('@layer ov-epub-base {'));
+    expect(order).toBeLessThan(projectCss.indexOf('@layer ov-epub-reader {'));
+    expect(projectCss).toMatch(/@property --ov-epub-rem \{[^}]*syntax: "<length>";[^}]*inherits: true;/);
+
+    const baseStart = projectCss.indexOf('@layer ov-epub-base {');
+    const readerStart = projectCss.indexOf('@layer ov-epub-reader {');
+    const base = projectCss.slice(baseStart, readerStart);
+    // Lists and headings come back; paragraphs are not forced to justify any more.
+    expect(base).toContain('.ov-epub-content ol { list-style: decimal outside; }');
+    expect(base).toContain('.ov-epub-content h6');
+    expect(base).toMatch(/\.ov-epub-content p \{[^}]*margin-block: 0\.65em/);
+    expect(base).not.toContain('justify');
+
+    // Outside the layers, nothing restyles paragraphs, headings or links any more.
+    const unlayered = projectCss.slice(0, baseStart) + projectCss.slice(projectCss.indexOf('\n}\n', readerStart));
+    expect(unlayered).not.toMatch(/\.ov-epub-content (p|h1|a|blockquote) \{/);
+
+    // Reader settings are important declarations scoped to reflowable articles.
+    const reader = projectCss.slice(readerStart, projectCss.indexOf('\n}\n', readerStart));
+    expect(reader).toContain('line-height: var(--ov-epub-lh) !important;');
+    expect(reader).toContain('[data-ov-footnotes="popup"]');
+    expect(reader).toContain('@media not print');
+    expect(reader).toContain('writing-mode: inherit !important;');
+    expect(reader).toContain('color: inherit !important;');
+    expect(reader).not.toContain('[epub\\:type~="note"]');
   });
 });

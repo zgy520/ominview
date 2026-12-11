@@ -2,7 +2,7 @@ use crate::archive::{decode_text_bytes, mime_for_path, normalize_archive_path, E
 use crate::cfi::{parse_epub_cfi_extended, parse_epub_cfi_full};
 use crate::font::deobfuscate_font;
 use crate::opf::{parse_epub_package, EpubPackage, EpubSpineItem, EpubTocItem};
-use crate::sanitize::{process_chapter_xhtml, sanitize_chapter_html};
+use crate::sanitize::{process_chapter_xhtml, sanitize_chapter_html, EpubChapterRoot};
 use crate::search::{
     build_context_snippet, extract_block_texts, extract_chapter_plain_text,
     search_epub_book_with_options, ChapterBlockCache, EpubSearchOptions, EpubSearchResponse,
@@ -77,6 +77,9 @@ pub struct EpubChapterContent {
     pub linear: bool,
     #[serde(default)]
     pub fixed_viewport: Option<[u32; 2]>,
+    /// Presentation attributes of the chapter's `<html>` / `<body>`.
+    #[serde(default)]
+    pub root: EpubChapterRoot,
     pub prev_index: Option<usize>,
     pub next_index: Option<usize>,
 }
@@ -246,13 +249,13 @@ impl EpubViewerSession {
 
         let raw_bytes = self.archive.read_entry_arc(&item.href)?;
         let raw_text = decode_text_bytes(&raw_bytes);
-        let processed = process_chapter_xhtml(&raw_text, &item.href, &self.archive);
-
         let is_fixed_layout = self.package.rendition_layout == "pre-paginated"
             || item
                 .properties
                 .split_whitespace()
                 .any(|p| p == "rendition:layout-pre-paginated");
+        let processed =
+            process_chapter_xhtml(&raw_text, &item.href, &self.archive, is_fixed_layout);
 
         let title = self
             .package
@@ -291,6 +294,7 @@ impl EpubViewerSession {
             } else {
                 None
             },
+            root: processed.root,
             prev_index,
             next_index,
         };

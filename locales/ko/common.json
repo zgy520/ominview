@@ -650,7 +650,11 @@
     "search_count_truncated": "{value}+",
     "setting_value": "{label} · {value}",
     "value_px": "{value}px",
-    "split_chapter_fallback": "{index}. {id}"
+    "split_chapter_fallback": "{index}. {id}",
+    "footnote_heading": "{title} · {label}",
+    "footnote_display": "각주",
+    "footnote_popup": "팝업",
+    "footnote_inline": "본문"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",

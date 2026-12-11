@@ -650,7 +650,11 @@
     "search_count_truncated": "{value}+",
     "setting_value": "{label} · {value}",
     "value_px": "{value} px",
-    "split_chapter_fallback": "{index}. {id}"
+    "split_chapter_fallback": "{index}. {id}",
+    "footnote_heading": "{title} · {label}",
+    "footnote_display": "註腳",
+    "footnote_popup": "彈出",
+    "footnote_inline": "內文"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",

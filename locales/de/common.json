@@ -650,7 +650,11 @@
     "search_count_truncated": "{value}+",
     "setting_value": "{label} · {value}",
     "value_px": "{value} px",
-    "split_chapter_fallback": "{index}. {id}"
+    "split_chapter_fallback": "{index}. {id}",
+    "footnote_heading": "{title} · {label}",
+    "footnote_display": "Fußnoten",
+    "footnote_popup": "Pop-up",
+    "footnote_inline": "Im Text"
   },
   "plugin": {
     "pdf_title": "Integrierte PDF-Engine wiederherstellen",

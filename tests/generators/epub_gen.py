@@ -1015,6 +1015,107 @@ def _build_hostile_css(path: Path) -> None:
     )
 
 
+def _build_publisher_cascade(path: Path) -> None:
+    """Publisher styling the reader must respect: root classes, novel indents, centred lines,
+    absolute sizes, a 62.5% + rem root, !important, alternate and print stylesheets, footnotes."""
+    opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">omniview-qa-publisher-cascade-1</dc:identifier>
+    <dc:title>Publisher Cascade Sample</dc:title>
+    <dc:creator>OmniView QA</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="main" href="styles/main.css" media-type="text/css"/>
+    <item id="base" href="styles/base.css" media-type="text/css"/>
+    <item id="night" href="styles/night.css" media-type="text/css"/>
+    <item id="print" href="styles/print.css" media-type="text/css"/>
+    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>
+""".encode("utf-8")
+
+    base_css = b"ul.dashes { list-style-type: square; }\n"
+    main_css = b"""@charset "UTF-8";
+@import url("base.css");
+html { font-size: 62.5%; }
+body.novel { font-size: 1.6rem; line-height: 18px; }
+p { margin: 0; text-indent: 1.5em; }
+p.center { text-align: center; text-indent: 0; }
+p.scene { text-align: center; margin: 1em 0; }
+h1 { font-size: 24pt; text-align: center; }
+:is(h2, h3).subtitle { font-variant: small-caps; }
+aside[epub|type~="footnote"] { font-size: x-small; }
+.tight { line-height: 1.1 !important; }
+"""
+    night_css = b"body { color: #eeeeee; }\np { color: #dddddd; }\n"
+    print_css = b"p { orphans: 5; }\n"
+
+    paras = "\n".join(
+        f"  <p>Paragraph {idx:02d} of the novel keeps the publisher's first-line indent and has no "
+        "space between paragraphs, the way the book was typeset.</p>"
+        for idx in range(1, 21)
+    )
+    c1 = f"""<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en" lang="en" class="book">
+<head>
+<title>Chapter One</title>
+<link rel="stylesheet" type="text/css" href="../styles/main.css"/>
+<link rel="alternate stylesheet" type="text/css" title="Night" href="../styles/night.css"/>
+<link rel="stylesheet" type="text/css" media="print" href="../styles/print.css"/>
+</head>
+<body class="novel" style="font-size: 12pt !important">
+  <h1>Chapter One</h1>
+  <h2 class="subtitle">In Which Styles Return</h2>
+  <p class="center">A centred epigraph line.</p>
+{paras}
+  <p class="scene">* * *</p>
+  <p class="tight">A tight paragraph with a footnote reference.<a epub:type="noteref" href="#fn1" id="fnref1">1</a></p>
+  <ul class="dashes"><li>First listed item</li><li>Second listed item</li></ul>
+  <ol><li>Numbered one</li><li>Numbered two</li></ol>
+  <aside epub:type="footnote" id="fn1"><p>The footnote text belongs in a pop-up.</p></aside>
+  <p>See the <a epub:type="noteref" href="c2.xhtml#en1" id="enref1">endnote</a>.</p>
+</body>
+</html>
+""".encode("utf-8")
+
+    c2 = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en" lang="en">
+<head><title>Notes</title><link rel="stylesheet" type="text/css" href="../styles/main.css"/></head>
+<body>
+  <h1>Notes</h1>
+  <section epub:type="endnotes">
+    <ol>
+      <li id="en1"><p>The endnote stays visible in this notes chapter. <a href="c1.xhtml#enref1">Back</a></p></li>
+    </ol>
+  </section>
+</body>
+</html>
+""".encode("utf-8")
+
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/nav.xhtml", _simple_nav([("text/c1.xhtml", "Chapter One"), ("text/c2.xhtml", "Notes")])),
+            ("OEBPS/styles/main.css", main_css),
+            ("OEBPS/styles/base.css", base_css),
+            ("OEBPS/styles/night.css", night_css),
+            ("OEBPS/styles/print.css", print_css),
+            ("OEBPS/text/c1.xhtml", c1),
+            ("OEBPS/text/c2.xhtml", c2),
+        ],
+    )
+
+
 def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     _ = (profile, seed)
     epub_dir = out_dir / "epubs"
@@ -1031,6 +1132,7 @@ def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
         ("ebpaj_vertical_ja.epub", lambda p: _build_ebpaj_ja(p, vertical=True)),
         ("ebpaj_horizontal_ja.epub", lambda p: _build_ebpaj_ja(p, vertical=False)),
         ("hostile_css.epub", _build_hostile_css),
+        ("publisher_cascade.epub", _build_publisher_cascade),
     ]
     for name, fn in builders:
         target = epub_dir / name

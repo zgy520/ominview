@@ -650,7 +650,11 @@
     "search_count_truncated": "{value}+",
     "setting_value": "{label} · {value}",
     "value_px": "{value} px",
-    "split_chapter_fallback": "{index}. {id}"
+    "split_chapter_fallback": "{index}. {id}",
+    "footnote_heading": "{title} · {label}",
+    "footnote_display": "Footnotes",
+    "footnote_popup": "Pop-up",
+    "footnote_inline": "In text"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",

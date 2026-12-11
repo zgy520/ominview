@@ -24,7 +24,11 @@ import {
 } from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
 import { applyEpubThemeContrastGuard } from './epub/epubContrast';
-import { EpubFootnotePopover, type EpubFootnoteData } from './epub/EpubFootnotePopover';
+import {
+  EpubFootnotePopover,
+  rectOfElement,
+  type EpubFootnoteData,
+} from './epub/EpubFootnotePopover';
 import { EpubImageLightbox, type EpubLightboxMedia } from './epub/EpubImageLightbox';
 import { EpubPropertiesModal } from './epub/EpubPropertiesModal';
 import { EpubSearchBar } from './epub/EpubSearchBar';
@@ -57,7 +61,10 @@ import {
 } from './epub/epubPagination';
 import { useEpubNavigationHistory } from './epub/useEpubNavigationHistory';
 import { formatInteger, formatPercent } from './epub/epubFormat';
+import { findNoteReference, findPopupFootnoteContainer } from './epub/epubFootnotes';
+import { wrapEpubChapterHtml } from './epub/epubRoot';
 import { reconcileSavedWritingMode, resolveBookLayout } from './epub/epubWritingMode';
+import { EPUB_TYPOGRAPHY_VERSION } from '../types/epub';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { printReaderArticle } from '../utils/readerPrint';
 import { registerViewerFlusher } from '../utils/viewerFlush';
@@ -70,6 +77,7 @@ import type {
   EpubChapterContent,
   EpubFontFamily,
   EpubFontWeight,
+  EpubFootnoteDisplay,
   EpubLayoutMode,
   EpubMeasureWidth,
   EpubParagraphSpacing,
@@ -88,6 +96,11 @@ import type {
 interface EpubViewerProps {
   tab: DocOpenResponse;
 }
+
+/** Grace period for moving the pointer from a reference onto its hover pop-up. */
+const FOOTNOTE_HOVER_CLOSE_MS = 280;
+/** Scroll events this soon after a pop-up opens come from bringing its reference into view. */
+const FOOTNOTE_SCROLL_GRACE_MS = 400;
 
 function isFootnoteAnchor(anchorEl: HTMLAnchorElement, href: string): boolean {
   const epubType = anchorEl.getAttribute('epub:type') ?? '';
@@ -116,8 +129,11 @@ function extractFootnoteHtml(root: ParentNode, fragment: string): string | null 
     const html = semanticContainer.innerHTML?.trim();
     if (html) return html;
   }
+  const parent = target.parentElement;
+  // Never fall back to a root wrapper or the article: that would show the whole chapter.
+  const usableParent = parent && !parent.matches('ov-body, ov-html, article') ? parent : null;
   const blockFallback =
-    target.closest('p, div.footnote, div.note, section, figure') ?? target.parentElement ?? target;
+    target.closest('p, div.footnote, div.note, section, figure') ?? usableParent ?? target;
   if (blockFallback.innerHTML?.trim()) {
     return blockFallback.innerHTML;
   }
@@ -294,7 +310,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     return idx >= 0 ? idx : 1;
   });
   const [marginLevel, setMarginLevel] = useState<number>(savedView?.marginLevel ?? 1);
-  const [fontFamily, setFontFamily] = useState<EpubFontFamily>(savedView?.fontFamily ?? 'serif');
+  const [fontFamily, setFontFamily] = useState<EpubFontFamily>(
+    savedView?.fontFamily ?? 'publisher',
+  );
   const [styleMode, setStyleMode] = useState<EpubStyleMode>(
     savedView?.styleMode ?? 'publisher',
   );
@@ -312,6 +330,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const [fontWeight, setFontWeight] = useState<EpubFontWeight>(savedView?.fontWeight ?? 'normal');
   const [codeLineNumbers, setCodeLineNumbers] = useState<boolean>(
     savedView?.codeLineNumbers ?? false,
+  );
+  const [footnoteDisplay, setFootnoteDisplay] = useState<EpubFootnoteDisplay>(
+    savedView?.footnoteDisplay ?? 'popup',
   );
   const [splitOpen, setSplitOpen] = useState<boolean>(
     savedView?.splitSpineIndex !== null && savedView?.splitSpineIndex !== undefined,
@@ -375,6 +396,12 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const [fxlSpreadEnabled, setFxlSpreadEnabled] = useState<boolean>(false);
   const [fxlPartnerChapter, setFxlPartnerChapter] = useState<EpubChapterContent | null>(null);
   const xrefHoverTimerRef = useRef<number | null>(null);
+  const footnoteHoverCloseTimerRef = useRef<number | null>(null);
+  const footnoteReturnFocusRef = useRef<HTMLElement | null>(null);
+  const footnoteOpenedAtRef = useRef<number>(0);
+  const searchFootnoteKeyRef = useRef<string | null>(null);
+  const hoveredReferenceRef = useRef<HTMLElement | null>(null);
+  const viewerRootRef = useRef<HTMLDivElement | null>(null);
   const scrollAtBottomSinceRef = useRef<number | null>(null);
   const resizeLockUntilRef = useRef<number>(0);
   const stableAnchorRef = useRef<{ spineIndex: number; blockIndex: number }>({
@@ -456,6 +483,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     paragraphSpacing,
     fontWeight,
     codeLineNumbers,
+    footnoteDisplay,
     splitSpineIndex: splitOpen ? splitSpineIndex : null,
     tocOpen,
     pageIndex,
@@ -479,6 +507,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     paragraphSpacing,
     fontWeight,
     codeLineNumbers,
+    footnoteDisplay,
     splitSpineIndex: splitOpen ? splitSpineIndex : null,
     tocOpen,
     pageIndex,
@@ -511,6 +540,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       paragraphSpacing: s.paragraphSpacing,
       fontWeight: s.fontWeight,
       codeLineNumbers: s.codeLineNumbers,
+      footnoteDisplay: s.footnoteDisplay,
+      typographyVersion: EPUB_TYPOGRAPHY_VERSION,
       splitSpineIndex: s.splitSpineIndex,
       tocOpen: s.tocOpen,
       pageIndex: s.pageIndex,
@@ -558,11 +589,67 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         window.clearTimeout(xrefHoverTimerRef.current);
         xrefHoverTimerRef.current = null;
       }
+      if (footnoteHoverCloseTimerRef.current !== null) {
+        window.clearTimeout(footnoteHoverCloseTimerRef.current);
+        footnoteHoverCloseTimerRef.current = null;
+      }
       if (searchReqIdRef.current > 0) {
         void engineClient.requestCancel(searchReqIdRef.current);
       }
     };
   }, []);
+
+  const cancelFootnoteHoverClose = useCallback(() => {
+    if (footnoteHoverCloseTimerRef.current !== null) {
+      window.clearTimeout(footnoteHoverCloseTimerRef.current);
+      footnoteHoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const openFootnote = useCallback(
+    (data: EpubFootnoteData, reference: HTMLElement | null) => {
+      cancelFootnoteHoverClose();
+      footnoteReturnFocusRef.current = data.trigger === 'click' ? reference : null;
+      footnoteOpenedAtRef.current = Date.now();
+      setFootnote(data);
+    },
+    [cancelFootnoteHoverClose],
+  );
+
+  /** Closes the note pop-up; `restoreFocus` hands focus back to the reference that opened it. */
+  const closeFootnote = useCallback(
+    (restoreFocus = false) => {
+      cancelFootnoteHoverClose();
+      const reference = footnoteReturnFocusRef.current;
+      footnoteReturnFocusRef.current = null;
+      setFootnote(null);
+      if (restoreFocus && reference?.isConnected) {
+        reference.focus({ preventScroll: true });
+      }
+    },
+    [cancelFootnoteHoverClose],
+  );
+
+  const scheduleFootnoteHoverClose = useCallback(() => {
+    cancelFootnoteHoverClose();
+    footnoteHoverCloseTimerRef.current = window.setTimeout(() => {
+      footnoteHoverCloseTimerRef.current = null;
+      setFootnote((cur) => (cur?.trigger === 'hover' ? null : cur));
+    }, FOOTNOTE_HOVER_CLOSE_MS);
+  }, [cancelFootnoteHoverClose]);
+
+  // Clicked and search pop-ups close when the reader clicks elsewhere.
+  useEffect(() => {
+    if (!footnote || footnote.trigger === 'hover') return;
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest('[data-ov-footnote-popover]')) return;
+      if (target && footnoteReturnFocusRef.current?.contains(target)) return;
+      closeFootnote(false);
+    };
+    window.addEventListener('mousedown', onPointerDown, true);
+    return () => window.removeEventListener('mousedown', onPointerDown, true);
+  }, [footnote, closeFootnote]);
 
   // Load persisted SQLite bookmarks with hydrated previews
   useEffect(() => {
@@ -1244,7 +1331,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
   const processedHtml = useMemo(() => {
     if (!chapter) return '';
-    return rewriteEpubResourceUrls(chapter.html, tab.doc_id);
+    return wrapEpubChapterHtml(rewriteEpubResourceUrls(chapter.html, tab.doc_id), chapter.root);
   }, [chapter, tab.doc_id]);
 
   const processedCss = useMemo(() => {
@@ -1580,7 +1667,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     if (!article || !chapter) return;
 
     unwrapEpubSearchMarks(article);
-    if (!searchOpen || !searchQuery.trim() || searchRegexInvalid) return;
+    if (!searchOpen || !searchQuery.trim() || searchRegexInvalid) {
+      searchFootnoteKeyRef.current = null;
+      return;
+    }
 
     const marks = applyEpubSearchMarks(
       article,
@@ -1618,10 +1708,37 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     for (const tm of targetMarks) {
       tm.classList.add('ov-epub-hit-active');
     }
-    if (stage && targetMarks[0]) {
-      const innerW = Math.max(240, stage.clientWidth || stageSize.w);
-      const pageStride = writingMode === 'horizontal' ? innerW + COLUMN_GAP : Math.max(200, innerW);
-      focusElementInStage(targetMarks[0], totalPages, pageStride);
+    const firstMark = targetMarks[0];
+    const innerW = stage ? Math.max(240, stage.clientWidth || stageSize.w) : 0;
+    const pageStride = writingMode === 'horizontal' ? innerW + COLUMN_GAP : Math.max(200, innerW);
+    // A hit inside a footnote that pop-up mode hides: show its reference and the note itself.
+    const hiddenNote =
+      footnoteDisplay === 'popup' && firstMark ? findPopupFootnoteContainer(firstMark) : null;
+    if (hiddenNote) {
+      const reference = findNoteReference(article, hiddenNote);
+      if (stage && reference) {
+        focusElementInStage(reference, totalPages, pageStride);
+      }
+      const key = `${chapter.spine_index}\u0000${searchQuery}\u0000${activeSearchHitIndex}`;
+      if (searchFootnoteKeyRef.current !== key) {
+        searchFootnoteKeyRef.current = key;
+        openFootnote(
+          {
+            label: reference?.textContent?.trim() ?? '',
+            html: hiddenNote.innerHTML,
+            targetSpine: chapter.spine_index,
+            targetFragment: hiddenNote.id || null,
+            mode: 'footnote',
+            trigger: 'search',
+            anchorRect: reference ? rectOfElement(reference) : null,
+            targetHidden: true,
+            root: chapter.root,
+          },
+          null,
+        );
+      }
+    } else if (stage && firstMark) {
+      focusElementInStage(firstMark, totalPages, pageStride);
     }
     pendingSearchTargetRef.current = null;
   }, [
@@ -1639,6 +1756,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     stageSize.w,
     writingMode,
     focusElementInStage,
+    footnoteDisplay,
+    openFootnote,
   ]);
 
   // Debounced CFI & full view state save
@@ -1669,6 +1788,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     paragraphSpacing,
     fontWeight,
     codeLineNumbers,
+    footnoteDisplay,
     splitOpen,
     splitSpineIndex,
     tocOpen,
@@ -1785,6 +1905,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const stepPageOrChapter = useCallback(
     (delta: number) => {
       if (!chapter) return;
+      closeFootnote(false);
       preservedVerticalAnchorRef.current = null;
       if (isPaginated && !(writingMode === 'vertical' && verticalStepMode === 'line')) {
         const nextPage = pageIndexRef.current + delta;
@@ -1857,6 +1978,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       loadChapter,
       scrollToPage,
       scrollToVerticalPixel,
+      closeFootnote,
     ],
   );
 
@@ -1868,6 +1990,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     (delta: number) => {
       const stage = stageRef.current;
       if (!stage || !chapter) return;
+      closeFootnote(false);
       const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
       if (delta > 0 && stage.scrollTop >= maxScroll - 2) {
         if (chapter.next_index !== null) {
@@ -1885,7 +2008,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       const step = Math.max(40, stage.clientHeight - overlap);
       stage.scrollTop = Math.max(0, Math.min(maxScroll, stage.scrollTop + delta * step));
     },
-    [chapter, fontSize, lineHeight, loadChapter],
+    [chapter, fontSize, lineHeight, loadChapter, closeFootnote],
   );
 
   const stepVerticalLines = useCallback(
@@ -1893,6 +2016,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       if (!chapter || writingMode !== 'vertical') return;
       const stage = stageRef.current;
       if (!stage) return;
+      closeFootnote(false);
       preservedVerticalAnchorRef.current = null;
       const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
       const contentW = Math.max(contentRef.current?.scrollWidth ?? 0, stage.scrollWidth);
@@ -1927,6 +2051,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       isPaginated,
       loadChapter,
       scrollToVerticalPixel,
+      closeFootnote,
     ],
   );
 
@@ -2182,6 +2307,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       expectedScrollRef.current = null;
     }
 
+    // Reading on moves away from the reference a pop-up is attached to.
+    if (footnote && Date.now() - footnoteOpenedAtRef.current > FOOTNOTE_SCROLL_GRACE_MS) {
+      closeFootnote(false);
+    }
+
     preservedVerticalAnchorRef.current = null;
 
     if (isPaginated) {
@@ -2318,39 +2448,46 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     targetSpine: number,
     fragPart: string | null,
     mode: 'footnote' | 'xref' = 'footnote',
+    trigger: 'click' | 'hover' = 'click',
   ): Promise<boolean> {
     if (!fragPart) return false;
     const label = (anchorEl.textContent ?? '').trim();
     const extractor = mode === 'xref' ? extractXrefPeekHtml : extractFootnoteHtml;
+    const show = (source: ParentNode, root: EpubChapterContent['root']): boolean => {
+      const noteHtml = extractor(source, fragPart);
+      if (!noteHtml) return false;
+      // A hover peek resolved after the pointer already left its reference stays closed.
+      if (trigger === 'hover' && hoveredReferenceRef.current !== anchorEl) return true;
+      const target = source.querySelector(`[id="${CSS.escape(fragPart)}"]`);
+      openFootnote(
+        {
+          label,
+          html: noteHtml,
+          targetSpine,
+          targetFragment: fragPart,
+          mode,
+          trigger,
+          anchorRect: anchorEl.isConnected ? rectOfElement(anchorEl) : null,
+          targetHidden: footnoteDisplay === 'popup' && findPopupFootnoteContainer(target) !== null,
+          root,
+        },
+        anchorEl,
+      );
+      return true;
+    };
     if (targetSpine === spineIndex && contentRef.current) {
-      const noteHtml = extractor(contentRef.current, fragPart);
-      if (noteHtml) {
-        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart, mode });
-        return true;
-      }
-      return false;
+      return show(contentRef.current, chapter?.root);
     }
     const cached = chapterCacheRef.current.map.get(targetSpine);
     if (cached) {
       const rewritten = rewriteEpubResourceUrls(cached.html, tab.doc_id);
-      const doc = new DOMParser().parseFromString(rewritten, 'text/html');
-      const noteHtml = extractor(doc, fragPart);
-      if (noteHtml) {
-        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart, mode });
-        return true;
-      }
-      return false;
+      return show(new DOMParser().parseFromString(rewritten, 'text/html'), cached.root);
     }
     try {
       const targetChapter = await engineClient.epubReadChapter(tab.doc_id, targetSpine);
       cacheChapter(targetChapter);
       const rewritten = rewriteEpubResourceUrls(targetChapter.html, tab.doc_id);
-      const doc = new DOMParser().parseFromString(rewritten, 'text/html');
-      const noteHtml = extractor(doc, fragPart);
-      if (noteHtml) {
-        setFootnote({ label, html: noteHtml, targetSpine, targetFragment: fragPart, mode });
-        return true;
-      }
+      return show(new DOMParser().parseFromString(rewritten, 'text/html'), targetChapter.root);
     } catch {
       // Fallback to chapter navigation
     }
@@ -2363,6 +2500,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     if (!anchorEl) return;
     const href = anchorEl.getAttribute('href') ?? '';
     if (!isXrefAnchor(anchorEl, href)) return;
+    hoveredReferenceRef.current = anchorEl;
+    cancelFootnoteHoverClose();
     if (xrefHoverTimerRef.current !== null) {
       window.clearTimeout(xrefHoverTimerRef.current);
     }
@@ -2375,10 +2514,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           (s) => s.href.toLowerCase() === pathPart.toLowerCase(),
         );
         if (targetSpine >= 0 && fragPart) {
-          void tryOpenFootnote(anchorEl, targetSpine, fragPart, 'xref');
+          void tryOpenFootnote(anchorEl, targetSpine, fragPart, 'xref', 'hover');
         }
       } else if (href.startsWith('#') && href.length > 1) {
-        void tryOpenFootnote(anchorEl, spineIndex, href.slice(1), 'xref');
+        void tryOpenFootnote(anchorEl, spineIndex, href.slice(1), 'xref', 'hover');
       }
     }, 320);
   }
@@ -2390,6 +2529,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     if (xrefHoverTimerRef.current !== null) {
       window.clearTimeout(xrefHoverTimerRef.current);
       xrefHoverTimerRef.current = null;
+    }
+    if (anchorEl && hoveredReferenceRef.current === anchorEl) {
+      hoveredReferenceRef.current = null;
+      if (footnote?.trigger === 'hover') scheduleFootnoteHoverClose();
     }
   }
 
@@ -2513,6 +2656,25 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   ];
 
   const publisherClass = styleMode === 'publisher' ? 'ov-epub-publisher' : '';
+  // Reader settings consumed by the `ov-epub-reader` layer (index.css) on reflowable articles.
+  const readerTextAttrs: Record<`data-${string}`, string | undefined> = {
+    'data-ov-reflow': '',
+    'data-ov-font': fontStack ? 'override' : undefined,
+    'data-ov-footnotes': footnoteDisplay,
+    'data-ov-align': textAlign,
+    'data-ov-hyphens': hyphens ? 'auto' : 'manual',
+    'data-ov-measure': measureWidth,
+    'data-ov-spacing': paragraphSpacing,
+    'data-ov-weight': fontWeight,
+  };
+  const readerTextStyle: CSSProperties & Record<string, string | number | undefined> = {
+    fontSize: `${fontSize}px`,
+    lineHeight: `${lineHeight}`,
+    fontFamily: fontStack,
+    '--ov-epub-fs': `${fontSize}px`,
+    '--ov-epub-lh': `${lineHeight}`,
+    ...(fontStack ? { '--ov-epub-font': fontStack } : {}),
+  };
   // Right-to-left text in horizontal layouts; page order stays left-to-right for now.
   const contentDir = writingMode === 'horizontal' && textDirection === 'rtl' ? 'rtl' : undefined;
   const isLargeChapterScroll = !isPaginated && (chapter?.html.length ?? 0) >= 350_000;
@@ -2549,7 +2711,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     : '';
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div
+      ref={viewerRootRef}
+      data-testid="epub-viewer-root"
+      className="relative flex min-h-0 flex-1 flex-col"
+    >
       {processedCss && <style data-testid="epub-publisher-style">{processedCss}</style>}
       {chapter && book && (
         <div data-testid="epub-live-status" className="sr-only" aria-live="polite">
@@ -2802,7 +2968,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                 (() => {
                   const [vpW, vpH] = chapter.fixed_viewport;
                   const partnerHtml = fxlSpreadEnabled && fxlPartnerChapter
-                    ? rewriteEpubResourceUrls(fxlPartnerChapter.html, tab.doc_id)
+                    ? wrapEpubChapterHtml(
+                        rewriteEpubResourceUrls(fxlPartnerChapter.html, tab.doc_id),
+                        fxlPartnerChapter.root,
+                      )
                     : null;
                   const hasPair = Boolean(partnerHtml && fxlPartnerChapter);
                   const pairVpW = fxlPartnerChapter?.fixed_viewport?.[0] ?? vpW;
@@ -2903,11 +3072,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-print-root=""
                   lang={book?.language || undefined}
                   data-ov-dir={contentDir}
-                  data-ov-align={textAlign}
-                  data-ov-hyphens={hyphens ? 'auto' : 'manual'}
-                  data-ov-measure={measureWidth}
-                  data-ov-spacing={paragraphSpacing}
-                  data-ov-weight={fontWeight}
+                  {...readerTextAttrs}
                   onClick={handleContentClick}
                   onMouseOver={handleContentMouseOver}
                   onMouseOut={handleContentMouseOut}
@@ -2917,9 +3082,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   } ${publisherClass}`}
                   style={
                     {
-                      fontSize: `${fontSize}px`,
-                      lineHeight: `${lineHeight}`,
-                      fontFamily: fontStack,
+                      ...readerTextStyle,
                       padding: 0,
                       width: `${Math.max(280, stageSize.w)}px`,
                       height: `${paginatedColumnHeight}px`,
@@ -2948,11 +3111,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-testid="epub-chapter-article"
                   data-ov-print-root=""
                   lang={book?.language || undefined}
-                  data-ov-align={textAlign}
-                  data-ov-hyphens={hyphens ? 'auto' : 'manual'}
-                  data-ov-measure={measureWidth}
-                  data-ov-spacing={paragraphSpacing}
-                  data-ov-weight={fontWeight}
+                  {...readerTextAttrs}
                   onClick={handleContentClick}
                   onMouseOver={handleContentMouseOver}
                   onMouseOut={handleContentMouseOut}
@@ -2960,9 +3119,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   className={`ov-epub-content ov-epub-vertical ov-epub-paginated ${publisherClass}`}
                   style={
                     {
-                      fontSize: `${fontSize}px`,
-                      lineHeight: `${lineHeight}`,
-                      fontFamily: fontStack,
+                      ...readerTextStyle,
                       padding: 0,
                       width: 'fit-content',
                       height: `${Math.max(240, stageSize.h)}px`,
@@ -2982,11 +3139,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-ov-print-root=""
                   lang={book?.language || undefined}
                   data-ov-dir={contentDir}
-                  data-ov-align={textAlign}
-                  data-ov-hyphens={hyphens ? 'auto' : 'manual'}
-                  data-ov-measure={measureWidth}
-                  data-ov-spacing={paragraphSpacing}
-                  data-ov-weight={fontWeight}
+                  {...readerTextAttrs}
                   onClick={handleContentClick}
                   onMouseOver={handleContentMouseOver}
                   onMouseOut={handleContentMouseOut}
@@ -3000,9 +3153,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   }`}
                   style={
                     {
-                      fontSize: `${fontSize}px`,
-                      lineHeight: `${lineHeight}`,
-                      fontFamily: fontStack,
+                      ...readerTextStyle,
                       ...(!isPaginated && writingMode === 'horizontal'
                         ? {
                             maxWidth: computeMeasureMaxWidth(measureWidth) ?? 'none',
@@ -3111,10 +3262,11 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       {footnote && (
         <EpubFootnotePopover
           footnote={footnote}
+          boundsRef={viewerRootRef}
           onJumpToSource={() => {
             const targetSpine = footnote.targetSpine;
             const targetFragment = footnote.targetFragment;
-            setFootnote(null);
+            closeFootnote(false);
             navigateWithHistory(targetSpine, 0, targetFragment);
           }}
           onOpenInSplit={
@@ -3123,7 +3275,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   setSplitSpineIndex(footnote.targetSpine);
                   setSplitFragment(footnote.targetFragment);
                   setSplitOpen(true);
-                  setFootnote(null);
+                  closeFootnote(false);
                 }
               : undefined
           }
@@ -3141,7 +3293,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               void tryOpenFootnote(anchorEl, footnote.targetSpine, href.slice(1));
             }
           }}
-          onClose={() => setFootnote(null)}
+          onClose={() => closeFootnote(true)}
+          onPointerEnter={footnote.trigger === 'hover' ? cancelFootnoteHoverClose : undefined}
+          onPointerLeave={footnote.trigger === 'hover' ? scheduleFootnoteHoverClose : undefined}
         />
       )}
 
@@ -3434,6 +3588,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               paragraphSpacing={paragraphSpacing}
               fontWeight={fontWeight}
               codeLineNumbers={codeLineNumbers}
+              footnoteDisplay={footnoteDisplay}
               writingMode={writingMode}
               verticalStepMode={verticalStepMode}
               onChangeFontSize={setFontSize}
@@ -3448,6 +3603,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               onChangeParagraphSpacing={setParagraphSpacing}
               onChangeFontWeight={setFontWeight}
               onToggleCodeLineNumbers={() => setCodeLineNumbers((v) => !v)}
+              onChangeFootnoteDisplay={isFixedLayout ? undefined : setFootnoteDisplay}
               onChangeWritingMode={handleWritingModeChange}
               onChangeVerticalStepMode={handleVerticalStepModeChange}
             />

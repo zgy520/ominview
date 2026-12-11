@@ -4,8 +4,67 @@ use std::collections::HashSet;
 const RES_PREFIX: &str = "omniview-epub://res/";
 const MAX_IMPORT_DEPTH: usize = 8;
 pub const PUBLISHER_SCOPE_CLASS: &str = ".ov-epub-publisher";
+/// Wrapper elements the shell renders in place of the chapter's `<html>` / `<body>`.
+pub const ROOT_HTML_TAG: &str = "ov-html";
+pub const ROOT_BODY_TAG: &str = "ov-body";
+/// Attribute the shell puts on the `<ov-html>` wrapper so `:root` keeps its class-level specificity.
+const ROOT_MARKER_SELECTOR: &str = "[data-ov-root]";
+/// The reader's font size (set by the shell on the reading article); 16px is CSS `medium`.
+const FONT_SIZE_VAR: &str = "var(--ov-epub-fs, 16px)";
+/// `1rem` of the book: the computed font size of the `<ov-html>` wrapper (registered as a length).
+const REM_VAR: &str = "var(--ov-epub-rem, 1rem)";
 
 pub type CssImportResolver<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
+/// How publisher CSS is adapted to the reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CssOptions {
+    /// Reflowable books: absolute font sizes / line heights and `rem` lengths become relative to
+    /// the reader's font size, so changing it scales the whole book. Fixed-layout pages keep the
+    /// sizes they were designed with.
+    pub scale_font_lengths: bool,
+}
+
+impl Default for CssOptions {
+    fn default() -> Self {
+        Self {
+            scale_font_lengths: true,
+        }
+    }
+}
+
+impl CssOptions {
+    pub fn for_layout(fixed_layout: bool) -> Self {
+        Self {
+            scale_font_lengths: !fixed_layout,
+        }
+    }
+}
+
+/// Element a style rule (or inline style) applies to, as far as root protections are concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleSubject {
+    /// `html` / `:root`, rendered as `<ov-html>`.
+    Html,
+    /// `body`, rendered as `<ov-body>`.
+    Body,
+    Other,
+}
+
+impl StyleSubject {
+    fn is_root(self) -> bool {
+        self != StyleSubject::Other
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DeclContext {
+    subject: StyleSubject,
+    opts: CssOptions,
+    /// Inline `style` attributes: `!important` is dropped, because inline important declarations
+    /// would beat even the reader's own `!important` layer.
+    inline: bool,
+}
 
 /// Sanitizes an EPUB CSS stylesheet, rewrites internal `url(...)` references to `omniview-epub://res/`,
 /// strips external URLs/dangerous expressions, adds `font-display: swap` to `@font-face`, and scopes
@@ -21,6 +80,16 @@ pub fn sanitize_and_scope_css_with_imports(
     css_base_path: &str,
     resolver: Option<&CssImportResolver<'_>>,
 ) -> String {
+    sanitize_and_scope_css_with_options(raw_css, css_base_path, resolver, CssOptions::default())
+}
+
+/// [`sanitize_and_scope_css_with_imports`] with explicit adaptation options.
+pub fn sanitize_and_scope_css_with_options(
+    raw_css: &str,
+    css_base_path: &str,
+    resolver: Option<&CssImportResolver<'_>>,
+    opts: CssOptions,
+) -> String {
     let no_comments = strip_css_comments(raw_css);
     let mut top_level = String::new();
     let mut layered_rules = String::with_capacity(no_comments.len() + 128);
@@ -32,6 +101,7 @@ pub fn sanitize_and_scope_css_with_imports(
         depth: 0,
         active_stack: &mut active_stack,
         seen_imports: &mut seen_imports,
+        opts,
     };
     process_stylesheet_block(
         &no_comments,
@@ -58,11 +128,39 @@ struct ImportCtx<'a> {
     depth: usize,
     active_stack: &'a mut HashSet<String>,
     seen_imports: &'a mut HashSet<String>,
+    opts: CssOptions,
 }
 
 /// Sanitizes an inline `style="..."` attribute value from EPUB XHTML.
 pub fn sanitize_inline_style(raw_style: &str, chapter_base_path: &str) -> Option<String> {
-    let cleaned = sanitize_declarations(raw_style, chapter_base_path, false);
+    sanitize_inline_style_with(raw_style, chapter_base_path, CssOptions::default())
+}
+
+/// [`sanitize_inline_style`] with explicit adaptation options.
+pub fn sanitize_inline_style_with(
+    raw_style: &str,
+    chapter_base_path: &str,
+    opts: CssOptions,
+) -> Option<String> {
+    sanitize_inline_style_for(raw_style, chapter_base_path, opts, StyleSubject::Other)
+}
+
+/// Sanitizes the inline style of a chapter's `<html>` / `<body>` with root protections applied.
+pub(crate) fn sanitize_inline_style_for(
+    raw_style: &str,
+    chapter_base_path: &str,
+    opts: CssOptions,
+    subject: StyleSubject,
+) -> Option<String> {
+    let cleaned = sanitize_declarations(
+        raw_style,
+        chapter_base_path,
+        DeclContext {
+            subject,
+            opts,
+            inline: true,
+        },
+    );
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         None
@@ -153,10 +251,21 @@ fn process_stylesheet_block(
             if prelude.starts_with('@') {
                 handle_at_rule(prelude, body, base_path, ctx, top_level, out);
             } else {
-                let is_root_selector = is_document_root_selector(prelude);
-                let scoped = scope_selector_list(prelude);
-                let decls = sanitize_declarations(body, base_path, is_root_selector);
-                if !scoped.is_empty() && !decls.trim().is_empty() {
+                // Selectors of one rule may target different subjects (`body, p`): each group
+                // gets its own copy so root protections only strip what lands on the wrappers.
+                for (subject, scoped) in scope_selector_groups(prelude) {
+                    let decls = sanitize_declarations(
+                        body,
+                        base_path,
+                        DeclContext {
+                            subject,
+                            opts: ctx.opts,
+                            inline: false,
+                        },
+                    );
+                    if decls.trim().is_empty() {
+                        continue;
+                    }
                     if inside_conditional {
                         out.push_str("  ");
                     }
@@ -328,7 +437,15 @@ fn handle_at_rule(
             if bytes[i] == b'{' {
                 let stop_sel = body[p_start..i].trim();
                 let end = find_matching_brace(body, i);
-                let decls = sanitize_declarations(&body[i + 1..end], base_path, false);
+                let decls = sanitize_declarations(
+                    &body[i + 1..end],
+                    base_path,
+                    DeclContext {
+                        subject: StyleSubject::Other,
+                        opts: ctx.opts,
+                        inline: false,
+                    },
+                );
                 if !stop_sel.is_empty() && !decls.trim().is_empty() {
                     inner.push_str("  ");
                     inner.push_str(stop_sel);
@@ -351,69 +468,244 @@ fn handle_at_rule(
     }
 }
 
-fn is_document_root_selector(prelude: &str) -> bool {
-    prelude.split(',').any(|sel| {
-        let trimmed = sel.trim().to_ascii_lowercase();
-        matches!(trimmed.as_str(), "html" | "body" | ":root")
-    })
-}
-
-fn scope_selector_list(prelude: &str) -> String {
-    let mut scoped = Vec::new();
-    for raw_sel in prelude.split(',') {
+/// Scopes every selector of a list under the publisher root and groups them by subject, in the
+/// order html, body, other. `html` / `body` / `:root` map to the `<ov-html>` / `<ov-body>`
+/// wrappers with unchanged specificity, so the publisher's own rule priorities are preserved.
+fn scope_selector_groups(prelude: &str) -> Vec<(StyleSubject, String)> {
+    let mut groups: [(StyleSubject, Vec<String>); 3] = [
+        (StyleSubject::Html, Vec::new()),
+        (StyleSubject::Body, Vec::new()),
+        (StyleSubject::Other, Vec::new()),
+    ];
+    for raw_sel in split_top_level(prelude, b',') {
         let trimmed = raw_sel.trim();
         if trimmed.is_empty() {
             continue;
         }
-        // Strip `@namespace` prefix if present (e.g. `epub|type` -> ignore safely)
-        if trimmed.contains('|') {
+        let Some((mapped, subject)) = map_selector(trimmed) else {
             continue;
-        }
-        let mapped = map_root_tokens(trimmed);
-        if mapped == PUBLISHER_SCOPE_CLASS
-            || mapped.starts_with(&format!("{PUBLISHER_SCOPE_CLASS} "))
-            || mapped.starts_with(&format!("{PUBLISHER_SCOPE_CLASS}."))
-            || mapped.starts_with(&format!("{PUBLISHER_SCOPE_CLASS}:"))
-        {
-            scoped.push(mapped);
-        } else {
-            scoped.push(format!("{PUBLISHER_SCOPE_CLASS} {mapped}"));
+        };
+        let scoped = format!("{PUBLISHER_SCOPE_CLASS} {mapped}");
+        if let Some((_, list)) = groups.iter_mut().find(|(s, _)| *s == subject) {
+            list.push(scoped);
         }
     }
-    scoped.join(", ")
+    groups
+        .into_iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(subject, list)| (subject, list.join(", ")))
+        .collect()
 }
 
-fn map_root_tokens(selector: &str) -> String {
-    let parts: Vec<&str> = selector.split_whitespace().collect();
-    if parts.is_empty() {
-        return String::new();
-    }
-    let mut out = Vec::with_capacity(parts.len());
-    for (idx, part) in parts.iter().enumerate() {
-        let lower = part.to_ascii_lowercase();
-        if idx == 0 && (lower == "html" || lower == "body" || lower == ":root") {
-            out.push(PUBLISHER_SCOPE_CLASS.to_string());
-        } else if idx == 0
-            && (lower.starts_with("body.")
-                || lower.starts_with("body#")
-                || lower.starts_with("body:")
-                || lower.starts_with("html.")
-                || lower.starts_with("html:"))
-        {
-            let rest = &part[4..];
-            out.push(format!("{PUBLISHER_SCOPE_CLASS}{rest}"));
-        } else if lower == "html" || lower == "body" {
-            // Subsequent descendant `html body` collapses to scope root
-            continue;
-        } else {
-            out.push((*part).to_string());
+/// Splits on `sep` outside quotes, parentheses and brackets (`:is(a, b)`, `[x="a,b"]`).
+fn split_top_level(src: &str, sep: u8) -> Vec<&str> {
+    let bytes = src.as_bytes();
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 2;
+                continue;
+            }
+            b'"' | b'\'' => {
+                i = skip_quoted(src, i);
+                continue;
+            }
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b if b == sep && depth == 0 => {
+                parts.push(&src[start..i]);
+                start = i + 1;
+            }
+            _ => {}
         }
+        i += 1;
+    }
+    parts.push(&src[start.min(src.len())..]);
+    parts
+}
+
+/// End of the compound selector starting at `start`: the next whitespace or combinator outside
+/// quotes, parentheses and brackets.
+fn compound_end(sel: &str, start: usize) -> usize {
+    let bytes = sel.as_bytes();
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                i += 2;
+                continue;
+            }
+            b'"' | b'\'' => {
+                i = skip_quoted(sel, i);
+                continue;
+            }
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b if depth == 0 && (b.is_ascii_whitespace() || matches!(b, b'>' | b'+' | b'~')) => {
+                return i;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len().min(sel.len())
+}
+
+/// Maps one complex selector onto the rendered DOM; `None` drops it (namespaced element types,
+/// dangling combinators). Returns the mapped selector and the subject of its last compound.
+fn map_selector(sel: &str) -> Option<(String, StyleSubject)> {
+    let bytes = sel.as_bytes();
+    let mut out = String::with_capacity(sel.len() + 16);
+    let mut subject = StyleSubject::Other;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let end = compound_end(sel, i);
+        let (mapped, compound_subject) = map_compound(&sel[i..end])?;
+        out.push_str(&mapped);
+        subject = compound_subject;
+        let mut j = end;
+        let mut combinator: Option<u8> = None;
+        while j < bytes.len()
+            && (bytes[j].is_ascii_whitespace() || matches!(bytes[j], b'>' | b'+' | b'~'))
+        {
+            if !bytes[j].is_ascii_whitespace() {
+                if combinator.is_some() {
+                    return None;
+                }
+                combinator = Some(bytes[j]);
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            if combinator.is_some() {
+                return None;
+            }
+            break;
+        }
+        match combinator {
+            Some(c) => {
+                out.push(' ');
+                out.push(c as char);
+                out.push(' ');
+            }
+            None => out.push(' '),
+        }
+        i = j;
     }
     if out.is_empty() {
-        PUBLISHER_SCOPE_CLASS.to_string()
+        None
     } else {
-        out.join(" ")
+        Some((out, subject))
     }
+}
+
+fn map_compound(compound: &str) -> Option<(String, StyleSubject)> {
+    if compound.is_empty() {
+        return None;
+    }
+    let type_end = compound
+        .find(['.', '#', '[', ':'])
+        .unwrap_or(compound.len());
+    let type_part = &compound[..type_end];
+    if type_part.contains('|') {
+        // Namespaced element types (`svg|a`, `*|*`) cannot be expressed against the HTML DOM.
+        return None;
+    }
+    let rest = map_attribute_namespaces(&compound[type_end..]);
+    let lower_type = type_part.to_ascii_lowercase();
+    Some(match lower_type.as_str() {
+        "html" => (format!("{ROOT_HTML_TAG}{rest}"), StyleSubject::Html),
+        "body" => (format!("{ROOT_BODY_TAG}{rest}"), StyleSubject::Body),
+        "" if starts_with_root_pseudo(&rest) => (
+            format!("{ROOT_MARKER_SELECTOR}{}", &rest[":root".len()..]),
+            StyleSubject::Html,
+        ),
+        _ => (format!("{type_part}{rest}"), StyleSubject::Other),
+    })
+}
+
+fn starts_with_root_pseudo(s: &str) -> bool {
+    s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(":root"))
+        && !s
+            .as_bytes()
+            .get(5)
+            .is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Rewrites namespaced attribute selectors for the HTML DOM, where `epub:type` is a plain
+/// attribute name: `[epub|type~="x"]` → `[epub\:type~="x"]`, `[*|lang]` / `[|lang]` → `[lang]`.
+/// The dash-match operator `|=` is left alone.
+fn map_attribute_namespaces(src: &str) -> String {
+    if !src.contains('|') {
+        return src.to_string();
+    }
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 4);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let end = skip_quoted(src, i);
+                out.push_str(&src[i..end]);
+                i = end;
+            }
+            b'[' => {
+                out.push('[');
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if src[i..].starts_with("*|") {
+                    i += 2;
+                } else if src[i..].starts_with('|') && !src[i..].starts_with("|=") {
+                    i += 1;
+                }
+                let first_end = scan_css_name(bytes, i);
+                let first = &src[i..first_end];
+                i = first_end;
+                if bytes.get(i) == Some(&b'|')
+                    && bytes.get(i + 1) != Some(&b'=')
+                    && !first.is_empty()
+                {
+                    let second_end = scan_css_name(bytes, i + 1);
+                    out.push_str(first);
+                    out.push_str("\\:");
+                    out.push_str(&src[i + 1..second_end]);
+                    i = second_end;
+                } else {
+                    out.push_str(first);
+                }
+            }
+            _ => {
+                let Some(ch) = src[i..].chars().next() else {
+                    break;
+                };
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+fn scan_css_name(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || b >= 0x80 {
+            i += 1;
+        } else if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+        } else {
+            break;
+        }
+    }
+    i
 }
 
 fn sanitize_font_face_declarations(body: &str, base_path: &str) -> String {
@@ -449,14 +741,19 @@ fn sanitize_font_face_declarations(body: &str, base_path: &str) -> String {
     out
 }
 
-fn sanitize_declarations(body: &str, base_path: &str, is_root_selector: bool) -> String {
+fn sanitize_declarations(body: &str, base_path: &str, ctx: DeclContext) -> String {
+    let is_root_selector = ctx.subject.is_root();
     let mut out = String::new();
     for decl in split_declarations(body) {
         let Some((prop_raw, val_raw)) = decl.split_once(':') else {
             continue;
         };
         let prop = prop_raw.trim().to_ascii_lowercase();
-        let val = val_raw.trim();
+        let val = if ctx.inline {
+            strip_important(val_raw.trim())
+        } else {
+            val_raw.trim()
+        };
         if prop.is_empty() || val.is_empty() || has_unsafe_css_value(val) {
             continue;
         }
@@ -470,9 +767,188 @@ fn sanitize_declarations(body: &str, base_path: &str, is_root_selector: bool) ->
         if rewritten.trim().is_empty() {
             continue;
         }
-        out.push_str(&format!("{prop}: {rewritten}; "));
+        let adapted = if ctx.opts.scale_font_lengths {
+            // `rem` in the root's own font-size refers to the initial size, i.e. the reader's.
+            let rem_var = if ctx.subject == StyleSubject::Html && prop == "font-size" {
+                FONT_SIZE_VAR
+            } else {
+                REM_VAR
+            };
+            normalize_font_lengths(&prop, &rewritten, rem_var)
+        } else {
+            rewritten
+        };
+        out.push_str(&format!("{prop}: {adapted}; "));
     }
     out
+}
+
+/// Removes a trailing `!important` (with optional whitespace after `!`).
+fn strip_important(val: &str) -> &str {
+    let trimmed = val.trim_end();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.ends_with("important") {
+        return trimmed;
+    }
+    let head = &trimmed[..trimmed.len() - "important".len()];
+    let head_trimmed = head.trim_end();
+    match head_trimmed.strip_suffix('!') {
+        Some(rest) => rest.trim_end(),
+        None => trimmed,
+    }
+}
+
+/// CSS absolute length units in px (CSS Values 4: 1in = 96px).
+fn px_per_unit(unit: &str) -> Option<f64> {
+    Some(match unit {
+        "px" => 1.0,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        _ => return None,
+    })
+}
+
+/// `font-size` keywords relative to `medium` (CSS Fonts 4 scaling factors).
+fn font_size_keyword_ratio(keyword: &str) -> Option<f64> {
+    Some(match keyword.to_ascii_lowercase().as_str() {
+        "xx-small" => 3.0 / 5.0,
+        "x-small" => 3.0 / 4.0,
+        "small" => 8.0 / 9.0,
+        "medium" => 1.0,
+        "large" => 6.0 / 5.0,
+        "x-large" => 3.0 / 2.0,
+        "xx-large" => 2.0,
+        "xxx-large" => 3.0,
+        _ => return None,
+    })
+}
+
+fn format_factor(k: f64) -> String {
+    let s = format!("{k:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() || s == "-" {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Re-expresses publisher lengths relative to the reader's font size: absolute units and
+/// keywords in `font-size` / `line-height`, and `rem` in every property.
+fn normalize_font_lengths(prop: &str, val: &str, rem_var: &str) -> String {
+    let scales_absolute = matches!(prop, "font-size" | "line-height");
+    if prop == "font-size" {
+        let core = strip_important(val);
+        if let Some(k) = font_size_keyword_ratio(core.trim()) {
+            return format!(
+                "calc({} * {FONT_SIZE_VAR}){}",
+                format_factor(k),
+                &val[core.len()..]
+            );
+        }
+    }
+    let lower = val.to_ascii_lowercase();
+    if !scales_absolute && !lower.contains("rem") {
+        return val.to_string();
+    }
+    let bytes = val.as_bytes();
+    let mut out = String::with_capacity(val.len() + 24);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let end = skip_quoted(val, i);
+            out.push_str(&val[i..end]);
+            i = end;
+            continue;
+        }
+        let prev_is_name = i > 0 && is_css_name_byte(bytes[i - 1]);
+        if lower[i..].starts_with("url(") && !prev_is_name {
+            if let Some(close) = find_closing_paren(&val[i + 4..]) {
+                let end = i + 4 + close + 1;
+                out.push_str(&val[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        if !prev_is_name && (i == 0 || bytes[i - 1] != b'#') && starts_css_number(bytes, i) {
+            let num_end = scan_css_number(bytes, i);
+            let mut unit_end = num_end;
+            while unit_end < bytes.len() && bytes[unit_end].is_ascii_alphabetic() {
+                unit_end += 1;
+            }
+            let unit = lower[num_end..unit_end].to_string();
+            let factor = if unit == "rem" {
+                Some((1.0, rem_var))
+            } else if scales_absolute {
+                px_per_unit(&unit).map(|px| (px / 16.0, FONT_SIZE_VAR))
+            } else {
+                None
+            };
+            let number = val[i..num_end].parse::<f64>().ok();
+            match (factor, number) {
+                (Some((f, var)), Some(n)) if n != 0.0 && n.is_finite() => {
+                    out.push_str(&format!("calc({} * {var})", format_factor(n * f)));
+                }
+                _ => out.push_str(&val[i..unit_end]),
+            }
+            i = unit_end;
+            continue;
+        }
+        let Some(ch) = val[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_css_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || b >= 0x80
+}
+
+fn starts_css_number(bytes: &[u8], i: usize) -> bool {
+    let digit_at = |j: usize| bytes.get(j).is_some_and(|b| b.is_ascii_digit());
+    match bytes[i] {
+        b'0'..=b'9' => true,
+        b'.' => digit_at(i + 1),
+        b'+' | b'-' => digit_at(i + 1) || (bytes.get(i + 1) == Some(&b'.') && digit_at(i + 2)),
+        _ => false,
+    }
+}
+
+fn scan_css_number(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    if matches!(bytes.get(i), Some(b'+' | b'-')) {
+        i += 1;
+    }
+    while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()) {
+        i += 1;
+        while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            i += 1;
+        }
+    }
+    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+        let mut j = i + 1;
+        if matches!(bytes.get(j), Some(b'+' | b'-')) {
+            j += 1;
+        }
+        if bytes.get(j).is_some_and(|b| b.is_ascii_digit()) {
+            i = j;
+            while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+                i += 1;
+            }
+        }
+    }
+    i
 }
 
 fn is_neutral_canvas_override(prop: &str, val: &str) -> bool {
@@ -519,37 +995,44 @@ fn is_allowed_css_property(prop: &str, is_root_selector: bool) -> bool {
     // Document root selectors (`body`, `html`, `:root`) must never override OmniView's
     // reading canvas background, theme foreground, viewport dimensions, or scroll/column geometry.
     if is_root_selector
-        && matches!(
-            prop,
-            "background"
-                | "background-color"
-                | "background-image"
-                | "color"
-                | "width"
-                | "height"
-                | "min-width"
-                | "max-width"
-                | "min-height"
-                | "max-height"
-                | "margin"
-                | "margin-top"
-                | "margin-bottom"
-                | "margin-left"
-                | "margin-right"
-                | "margin-inline"
-                | "margin-block"
-                | "padding"
-                | "padding-top"
-                | "padding-bottom"
-                | "padding-left"
-                | "padding-right"
-                | "overflow"
-                | "overflow-x"
-                | "overflow-y"
-                | "position"
-                | "column-count"
-                | "columns"
-        )
+        && (prop.starts_with("column")
+            || matches!(
+                prop,
+                "background"
+                    | "background-color"
+                    | "background-image"
+                    | "color"
+                    | "width"
+                    | "height"
+                    | "min-width"
+                    | "max-width"
+                    | "min-height"
+                    | "max-height"
+                    | "inline-size"
+                    | "max-inline-size"
+                    | "block-size"
+                    | "max-block-size"
+                    | "margin"
+                    | "margin-top"
+                    | "margin-bottom"
+                    | "margin-left"
+                    | "margin-right"
+                    | "margin-inline"
+                    | "margin-block"
+                    | "padding"
+                    | "padding-top"
+                    | "padding-bottom"
+                    | "padding-left"
+                    | "padding-right"
+                    | "overflow"
+                    | "overflow-x"
+                    | "overflow-y"
+                    | "position"
+                    | "display"
+                    | "float"
+                    | "transform"
+                    | "transform-origin"
+            ))
     {
         return false;
     }
@@ -639,7 +1122,7 @@ fn is_allowed_css_property(prop: &str, is_root_selector: bool) -> bool {
         )
 }
 
-fn has_unsafe_css_value(val: &str) -> bool {
+pub(crate) fn has_unsafe_css_value(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     lower.contains("expression(")
         || lower.contains("javascript:")
@@ -1072,8 +1555,10 @@ mod tests {
         assert!(!scoped.contains("position: fixed"));
         assert!(scoped.contains("url(\"omniview-epub://res/OEBPS/fonts/book.woff2\")"));
         assert!(scoped.contains("font-display: swap;"));
-        // body must not override canvas bg/fg, but font-family survives scoped to .ov-epub-publisher
-        assert!(scoped.contains(".ov-epub-publisher { font-family: \"BookSerif\", serif; }"));
+        // body must not override canvas bg/fg, but font-family survives on the body wrapper
+        assert!(
+            scoped.contains(".ov-epub-publisher ov-body { font-family: \"BookSerif\", serif; }")
+        );
         assert!(!scoped.contains("background-color: #ffffff"));
         assert!(scoped.contains(".ov-epub-publisher .callout, .ov-epub-publisher div.note > p"));
     }
@@ -1220,5 +1705,116 @@ mod tests {
         assert!(out.contains(r#"font-family: "\5B8B\4F53", serif;"#));
         assert!(out.contains(r"font-family: \5B8B\4F53;"));
         assert!(out.contains("image-set(linear-gradient(red, blue) 1x)"));
+    }
+
+    #[test]
+    fn maps_root_selectors_to_wrappers_with_unchanged_specificity() {
+        let css = r#"
+            html { font-size: 62.5%; background: #000; }
+            body.p-text p { text-indent: 1em; }
+            html.vrtl .tcy, :root.x span { text-combine-upright: all; }
+            html > body > div.main { line-height: 1.5; }
+            :root { --accent: #b91c1c; }
+            body, p { margin: 0; font-style: italic; }
+            BODY.Upper { font-weight: bold; }
+            .callout + p ~ ul > li { color: #b91c1c; }
+        "#;
+        let out = sanitize_and_scope_css(css, "OEBPS/s.css");
+        assert!(
+            out.contains(".ov-epub-publisher ov-html { font-size: 62.5%; }"),
+            "{out}"
+        );
+        assert!(out.contains(".ov-epub-publisher ov-body.p-text p { text-indent: 1em; }"));
+        assert!(out.contains(
+            ".ov-epub-publisher ov-html.vrtl .tcy, .ov-epub-publisher [data-ov-root].x span"
+        ));
+        assert!(
+            out.contains(".ov-epub-publisher ov-html > ov-body > div.main { line-height: 1.5; }")
+        );
+        assert!(out.contains(".ov-epub-publisher [data-ov-root] { --accent: #b91c1c; }"));
+        // Root protections only strip what lands on the wrappers.
+        assert!(out.contains(".ov-epub-publisher ov-body { font-style: italic; }"));
+        assert!(out.contains(".ov-epub-publisher p { margin: 0; font-style: italic; }"));
+        assert!(out.contains(".ov-epub-publisher ov-body.Upper { font-weight: bold; }"));
+        assert!(out.contains(".ov-epub-publisher .callout + p ~ ul > li { color: #b91c1c; }"));
+        assert!(!out.contains("background"));
+    }
+
+    #[test]
+    fn splits_selector_lists_at_top_level_and_maps_attribute_namespaces() {
+        let css = r#"
+            :is(h1, h2).title, p[data-x="a,b"] { letter-spacing: 0.1em; }
+            aside[epub|type~="footnote"], *[*|lang|="en"] { font-size: 0.9em; }
+            svg|a, *|* { color: #1d4ed8; }
+            p > { color: #1d4ed8; }
+        "#;
+        let out = sanitize_and_scope_css(css, "OEBPS/s.css");
+        assert!(out.contains(
+            ".ov-epub-publisher :is(h1, h2).title, .ov-epub-publisher p[data-x=\"a,b\"] { letter-spacing: 0.1em; }"
+        ), "{out}");
+        assert!(out.contains(
+            r#".ov-epub-publisher aside[epub\:type~="footnote"], .ov-epub-publisher *[lang|="en"]"#
+        ));
+        // Namespaced element types and dangling combinators are dropped.
+        assert!(!out.contains("#1d4ed8"));
+    }
+
+    #[test]
+    fn drops_important_from_inline_styles_only() {
+        let inline = sanitize_inline_style(
+            "line-height: 1.2 !important; color: #b91c1c ! IMPORTANT; text-indent: 2em",
+            "OEBPS/ch.xhtml",
+        )
+        .unwrap();
+        assert_eq!(
+            inline,
+            "line-height: 1.2; color: #b91c1c; text-indent: 2em;"
+        );
+        let sheet = sanitize_and_scope_css("p { text-indent: 2em !important; }", "OEBPS/s.css");
+        assert!(sheet.contains("text-indent: 2em !important;"));
+    }
+
+    #[test]
+    fn rescales_absolute_font_lengths_and_rem_for_reflowable_books() {
+        let css = r#"
+            html { font-size: 0.625rem; }
+            body { font-size: 12pt; line-height: 18px; }
+            h1 { font-size: x-large !important; margin-block: 2rem 1em; }
+            small.note { font-size: 1.4rem; letter-spacing: 1px; }
+            p { font-size: 100%; line-height: 1.6; text-indent: 1em; }
+            .zero { font-size: 0px; }
+            .bg { background-image: url("../img/12px.png"); width: 10rem; }
+        "#;
+        let out = sanitize_and_scope_css(css, "OEBPS/styles/s.css");
+        // The root's own rem refers to the initial size: the reader's font size.
+        assert!(
+            out.contains("ov-html { font-size: calc(0.625 * var(--ov-epub-fs, 16px)); }"),
+            "{out}"
+        );
+        assert!(out.contains(
+            "ov-body { font-size: calc(1 * var(--ov-epub-fs, 16px)); line-height: calc(1.125 * var(--ov-epub-fs, 16px)); }"
+        ));
+        assert!(out.contains(
+            "h1 { font-size: calc(1.5 * var(--ov-epub-fs, 16px)) !important; margin-block: calc(2 * var(--ov-epub-rem, 1rem)) 1em; }"
+        ));
+        // Other properties keep absolute units; only rem follows the book root.
+        assert!(out.contains(
+            "small.note { font-size: calc(1.4 * var(--ov-epub-rem, 1rem)); letter-spacing: 1px; }"
+        ));
+        assert!(out.contains("p { font-size: 100%; line-height: 1.6; text-indent: 1em; }"));
+        assert!(out.contains(".zero { font-size: 0px; }"));
+        assert!(out.contains("url(\"omniview-epub://res/OEBPS/img/12px.png\")"));
+        assert!(out.contains("width: calc(10 * var(--ov-epub-rem, 1rem));"));
+
+        // Fixed-layout pages keep their authored sizes.
+        let fixed = sanitize_and_scope_css_with_options(
+            css,
+            "OEBPS/styles/s.css",
+            None,
+            CssOptions::for_layout(true),
+        );
+        assert!(fixed.contains("ov-body { font-size: 12pt; line-height: 18px; }"));
+        assert!(fixed.contains("width: 10rem;"));
+        assert!(!fixed.contains("--ov-epub"));
     }
 }

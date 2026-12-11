@@ -11,6 +11,14 @@ export type EpubStyleMode = 'publisher' | 'clean';
 export type EpubTextAlign = 'auto' | 'justify' | 'start';
 export type EpubMeasureWidth = 'narrow' | 'normal' | 'wide';
 export type EpubSidebarTab = 'toc' | 'bookmarks' | 'search';
+/** Whether footnotes the text links to are read in a pop-up (hidden in the flow) or in the text. */
+export type EpubFootnoteDisplay = 'popup' | 'inline';
+
+/**
+ * Version of the persisted typography semantics. 2: the font family defaults to the book's own
+ * (`publisher`) and other defaults respect publisher CSS.
+ */
+export const EPUB_TYPOGRAPHY_VERSION = 2;
 
 export interface EpubTabViewState {
   spineIndex: number;
@@ -31,6 +39,8 @@ export interface EpubTabViewState {
   paragraphSpacing?: EpubParagraphSpacing;
   fontWeight?: EpubFontWeight;
   codeLineNumbers?: boolean;
+  footnoteDisplay?: EpubFootnoteDisplay;
+  typographyVersion?: number;
   splitSpineIndex?: number | null;
   tocOpen: boolean;
   pageIndex: number;
@@ -81,6 +91,19 @@ export interface EpubBookInfo {
   direction_hint?: string | null;
 }
 
+/** Validated presentation attributes of a chapter's `<html>` or `<body>` (see the core). */
+export interface EpubRootElement {
+  class?: string | null;
+  lang?: string | null;
+  dir?: string | null;
+  style?: string | null;
+}
+
+export interface EpubChapterRoot {
+  html?: EpubRootElement | null;
+  body?: EpubRootElement | null;
+}
+
 export interface EpubChapterContent {
   spine_index: number;
   title: string;
@@ -90,6 +113,7 @@ export interface EpubChapterContent {
   is_fixed_layout?: boolean;
   linear?: boolean;
   fixed_viewport?: [number, number] | null;
+  root?: EpubChapterRoot | null;
   prev_index: number | null;
   next_index: number | null;
 }

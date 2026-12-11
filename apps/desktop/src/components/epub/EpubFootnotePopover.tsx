@@ -1,5 +1,14 @@
-import { useEffect, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { EpubChapterRoot } from '../../types/epub';
+import { wrapEpubChapterHtml } from './epubRoot';
+
+export interface EpubAnchorRect {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
 
 export interface EpubFootnoteData {
   label: string;
@@ -7,24 +16,61 @@ export interface EpubFootnoteData {
   targetSpine: number;
   targetFragment: string | null;
   mode?: 'footnote' | 'xref';
+  /** How it opened: hover peeks close when the pointer leaves; clicks move focus into it. */
+  trigger?: 'click' | 'hover' | 'search';
+  /** Viewport rect of the reference it belongs to; the pop-up is placed next to it. */
+  anchorRect?: EpubAnchorRect | null;
+  /** The note is hidden in the flow (pop-up footnotes), so there is no place to jump to. */
+  targetHidden?: boolean;
+  /** Root attributes of the chapter the note comes from, so publisher root rules apply. */
+  root?: EpubChapterRoot | null;
 }
 
 interface EpubFootnotePopoverProps {
   footnote: EpubFootnoteData;
+  /** Positioned container the pop-up is laid out in (the viewer root). */
+  boundsRef: RefObject<HTMLElement | null>;
   onJumpToSource: () => void;
   onOpenInSplit?: () => void;
   onNavigateLink?: (href: string, anchorEl: HTMLAnchorElement) => void;
   onClose: () => void;
+  onPointerEnter?: () => void;
+  onPointerLeave?: () => void;
+}
+
+interface PopoverPosition {
+  top: number;
+  inlineStart: number;
+  width: number;
+  placement: 'above' | 'below';
+}
+
+/** 36rem, the pop-up's widest size. */
+const MAX_WIDTH_PX = 576;
+const EDGE_MARGIN_PX = 8;
+const ANCHOR_GAP_PX = 6;
+/** Text size inside the pop-up; publisher sizes are scaled from it like in the reader. */
+const NOTE_FONT_SIZE_PX = 13;
+const NOTE_LINE_HEIGHT = 1.625;
+
+export function rectOfElement(el: Element): EpubAnchorRect {
+  const r = el.getBoundingClientRect();
+  return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
 }
 
 export function EpubFootnotePopover({
   footnote,
+  boundsRef,
   onJumpToSource,
   onOpenInSplit,
   onNavigateLink,
   onClose,
+  onPointerEnter,
+  onPointerLeave,
 }: EpubFootnotePopoverProps) {
   const { t } = useTranslation('common');
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [position, setPosition] = useState<PopoverPosition | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -38,20 +84,80 @@ export function EpubFootnotePopover({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
 
+  // Next to the reference: below it, or above when there is more room there.
+  useLayoutEffect(() => {
+    const el = popoverRef.current;
+    const bounds = boundsRef.current;
+    const anchor = footnote.anchorRect;
+    if (!el || !bounds || !anchor) {
+      setPosition(null);
+      return;
+    }
+    const box = bounds.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) {
+      setPosition(null);
+      return;
+    }
+    const width = Math.max(0, Math.min(MAX_WIDTH_PX, box.width - EDGE_MARGIN_PX * 2));
+    el.style.width = `${width}px`;
+    const height = el.offsetHeight;
+    const roomBelow = box.bottom - anchor.bottom - ANCHOR_GAP_PX - EDGE_MARGIN_PX;
+    const roomAbove = anchor.top - box.top - ANCHOR_GAP_PX - EDGE_MARGIN_PX;
+    const placement = roomBelow >= height || roomBelow >= roomAbove ? 'below' : 'above';
+    const rawTop =
+      placement === 'below'
+        ? anchor.bottom - box.top + ANCHOR_GAP_PX
+        : anchor.top - box.top - ANCHOR_GAP_PX - height;
+    const top = Math.max(EDGE_MARGIN_PX, Math.min(rawTop, box.height - height - EDGE_MARGIN_PX));
+    const center = (anchor.left + anchor.right) / 2 - box.left;
+    const left = Math.max(
+      EDGE_MARGIN_PX,
+      Math.min(center - width / 2, box.width - width - EDGE_MARGIN_PX),
+    );
+    const rtl = getComputedStyle(bounds).direction === 'rtl';
+    setPosition({ top, inlineStart: rtl ? box.width - left - width : left, width, placement });
+  }, [footnote, boundsRef]);
+
+  // A clicked reference hands keyboard focus to the pop-up; hover and search peeks do not.
+  useEffect(() => {
+    if (footnote.trigger === 'click') {
+      popoverRef.current?.focus({ preventScroll: true });
+    }
+  }, [footnote]);
+
   const isXref = footnote.mode === 'xref';
   const titleText = t(isXref ? 'epub_viewer.xref_title' : 'epub_viewer.footnote_title');
   const jumpText = t(isXref ? 'epub_viewer.xref_jump' : 'epub_viewer.footnote_jump');
 
   return (
     <div
+      ref={popoverRef}
       data-testid={isXref ? 'epub-xref-popover' : 'epub-footnote-popover'}
+      data-ov-footnote-popover=""
+      data-placement={position?.placement ?? 'docked'}
       role="dialog"
       aria-label={titleText}
-      className="ov-popover absolute inset-x-4 bottom-4 z-40 mx-auto max-w-xl rounded-xl p-3.5 text-xs text-[var(--ov-popover-fg)]"
+      tabIndex={-1}
+      onMouseEnter={onPointerEnter}
+      onMouseLeave={onPointerLeave}
+      className={`ov-popover absolute z-40 rounded-xl p-3.5 text-xs text-[var(--ov-popover-fg)] outline-none ${
+        position ? '' : 'inset-x-4 bottom-4 mx-auto max-w-xl'
+      }`}
+      style={
+        position
+          ? {
+              insetBlockStart: `${position.top}px`,
+              insetInlineStart: `${position.inlineStart}px`,
+              width: `${position.width}px`,
+            }
+          : undefined
+      }
     >
       <div className="mb-2 flex items-center justify-between gap-2 border-b border-[var(--ov-border-subtle)] pb-1.5">
         <span className="min-w-0 truncate font-semibold text-[var(--ov-fg)]">
-          {titleText} {footnote.label ? `· ${footnote.label}` : ''}
+          {footnote.label
+            ? t('epub_viewer.footnote_heading', { title: titleText, label: footnote.label })
+            : titleText}
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
           {onOpenInSplit && (
@@ -64,14 +170,16 @@ export function EpubFootnotePopover({
               {t('epub_viewer.split_open_here')}
             </button>
           )}
-          <button
-            type="button"
-            data-testid={isXref ? 'epub-xref-jump-btn' : 'epub-footnote-jump-btn'}
-            onClick={onJumpToSource}
-            className="ov-btn-ghost h-6 border border-[var(--ov-border)] px-2 text-[11px]"
-          >
-            {jumpText}
-          </button>
+          {!footnote.targetHidden && (
+            <button
+              type="button"
+              data-testid={isXref ? 'epub-xref-jump-btn' : 'epub-footnote-jump-btn'}
+              onClick={onJumpToSource}
+              className="ov-btn-ghost h-6 border border-[var(--ov-border)] px-2 text-[11px]"
+            >
+              {jumpText}
+            </button>
+          )}
           <button
             type="button"
             aria-label={t('epub_viewer.close')}
@@ -83,7 +191,16 @@ export function EpubFootnotePopover({
         </div>
       </div>
       <div
-        className="ov-epub-content ov-epub-publisher max-h-48 overflow-auto wrap-anywhere text-[13px] leading-relaxed"
+        className="ov-epub-content ov-epub-publisher max-h-48 overflow-auto wrap-anywhere"
+        data-ov-reflow=""
+        style={
+          {
+            fontSize: `${NOTE_FONT_SIZE_PX}px`,
+            lineHeight: `${NOTE_LINE_HEIGHT}`,
+            '--ov-epub-fs': `${NOTE_FONT_SIZE_PX}px`,
+            '--ov-epub-lh': `${NOTE_LINE_HEIGHT}`,
+          } as Record<string, string>
+        }
         onClick={(e: MouseEvent<HTMLDivElement>) => {
           const anchor = (e.target as HTMLElement | null)?.closest('a');
           if (!anchor) return;
@@ -93,7 +210,7 @@ export function EpubFootnotePopover({
             onNavigateLink(href, anchor);
           }
         }}
-        dangerouslySetInnerHTML={{ __html: footnote.html }}
+        dangerouslySetInnerHTML={{ __html: wrapEpubChapterHtml(footnote.html, footnote.root) }}
       />
     </div>
   );

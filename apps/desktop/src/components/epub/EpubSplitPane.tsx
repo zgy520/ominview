@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
 import type { ThemeId } from '../../store/appStore';
@@ -15,6 +15,7 @@ import { IconWinClose } from '../Icons';
 import { applyEpubThemeContrastGuard } from './epubContrast';
 import { formatInteger } from './epubFormat';
 import { computeFontStack } from './epubPagination';
+import { wrapEpubChapterHtml } from './epubRoot';
 import { resolveBookLayout } from './epubWritingMode';
 
 export interface EpubSplitPaneProps {
@@ -81,7 +82,7 @@ export function EpubSplitPane({
 
   const processedHtml = useMemo(() => {
     if (!splitChapter) return '';
-    return rewriteEpubResourceUrls(splitChapter.html, docId);
+    return wrapEpubChapterHtml(rewriteEpubResourceUrls(splitChapter.html, docId), splitChapter.root);
   }, [splitChapter, docId]);
 
   const processedCss = useMemo(() => {
@@ -245,11 +246,18 @@ export function EpubSplitPane({
               }
             }}
             className={`ov-epub-content ${publisherClass} wrap-anywhere`}
-            style={{
-              fontSize: `${fontSize}px`,
-              lineHeight: `${lineHeight}`,
-              fontFamily: fontStack,
-            }}
+            data-ov-reflow=""
+            data-ov-font={fontStack ? 'override' : undefined}
+            style={
+              {
+                fontSize: `${fontSize}px`,
+                lineHeight: `${lineHeight}`,
+                fontFamily: fontStack,
+                '--ov-epub-fs': `${fontSize}px`,
+                '--ov-epub-lh': `${lineHeight}`,
+                ...(fontStack ? { '--ov-epub-font': fontStack } : {}),
+              } as CSSProperties
+            }
             dangerouslySetInnerHTML={{ __html: processedHtml }}
           />
         )}
