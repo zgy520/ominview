@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
 import type { EngineEvent } from '../generated/core';
+import { DESKTOP_PDF_COMMANDS } from '../generated/desktop/pdf';
 import { PDF_EVENT_TOPICS, type PdfSearchProgress } from '../generated/pdf';
 import type {
   PdfContentBox,
@@ -13,7 +13,7 @@ import type {
   PdfSearchResponse,
   PdfTextSpan,
 } from '../types/pdf';
-import { invokeDocumentAction } from './contractClient';
+import { invokeDesktopCommand, invokeDocumentAction } from './contractClient';
 import { isTauriRuntime } from './transport';
 
 function isPdfSearchRect(value: unknown): value is PdfSearchMatchRect {
@@ -149,19 +149,19 @@ export const pdfClient = {
 
   async pdfSaveAttachment(docId: number, index: number): Promise<boolean> {
     if (!isTauriRuntime()) return false;
-    return invoke<boolean>('pdf_save_attachment', { docId, index });
+    return invokeDesktopCommand(DESKTOP_PDF_COMMANDS.saveAttachment, { docId, index });
   },
 
   async pdfOpenAttachment(docId: number, index: number): Promise<string | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<string>('pdf_open_attachment', { docId, index });
+    return invokeDesktopCommand(DESKTOP_PDF_COMMANDS.openAttachment, { docId, index });
   },
 
   async pdfPrintDocument(docId: number, currentPage: number): Promise<PdfPrintResult> {
     if (!isTauriRuntime()) {
       return { printed: false, pages_printed: 0, restricted: false };
     }
-    return invoke<PdfPrintResult>('pdf_print_document', { docId, currentPage });
+    return invokeDesktopCommand(DESKTOP_PDF_COMMANDS.printDocument, { docId, currentPage });
   },
 
   async pdfSearch(

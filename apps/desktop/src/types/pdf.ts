@@ -15,6 +15,7 @@ export type {
   PdfSearchResponse,
   PdfTextSpan,
 } from '../generated/pdf';
+export type { PdfPrintResult } from '../generated/desktop/pdf';
 
 export type PdfLayoutMode = 'continuous' | 'continuous_spread' | 'single' | 'spread';
 export type PdfSidebarMode =
@@ -43,12 +44,6 @@ export interface PdfTabViewState {
   trimMargins?: boolean;
   searchOpen?: boolean;
   searchQuery?: string;
-}
-
-export interface PdfPrintResult {
-  printed: boolean;
-  pages_printed: number;
-  restricted: boolean;
 }
 
 export interface PdfRenderCrop {

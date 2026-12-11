@@ -12,6 +12,7 @@ pub struct PrintRasterPage {
 pub const PDF_PERM_PRINT_BIT: u32 = 0x0004;
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfPrintResult {
     pub printed: bool,
     pub pages_printed: u32,

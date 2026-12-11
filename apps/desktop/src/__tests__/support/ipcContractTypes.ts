@@ -1,5 +1,6 @@
 import { invokeDesktopCommand, invokeDocumentAction } from '../../services/contractClient';
 import { invokeCoreCommand } from '../../services/coreContractClient';
+import type { DesktopPdfCommandMap, PdfAttachmentArgs, PdfPrintDocumentArgs, PdfPrintResult } from '../../generated/desktop/pdf';
 import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
 import type { AnchorCoordinate, DocBookmarkItem, DocOpenResponse, RecentFileSummary } from '../../generated/core';
 import type {
@@ -100,6 +101,25 @@ export function checkDesktopContractTypes(response: TextSaveExcerptResponse): vo
   // @ts-expect-error response stats are always serialized, including cancellation
   const missingCount: TextSaveExcerptResponse = { ...response, line_count: undefined };
   void wrongResult; void missingCount;
+}
+
+export function checkDesktopPdfContractTypes(printResult: PdfPrintResult): void {
+  const attArgs: PdfAttachmentArgs = { docId: 1, index: 0 };
+  const printArgs: PdfPrintDocumentArgs = { docId: 1, currentPage: 2 };
+  const saved: Promise<boolean> = invokeDesktopCommand('pdf_save_attachment', attArgs);
+  const openedUri: Promise<string> = invokeDesktopCommand('pdf_open_attachment', attArgs);
+  const printed: Promise<PdfPrintResult> = invokeDesktopCommand('pdf_print_document', printArgs);
+  const _mapCheck: keyof DesktopPdfCommandMap = 'pdf_print_document';
+  const nonNullUri: Promise<string> = openedUri;
+  // @ts-expect-error open_attachment returns a URI string, not a boolean
+  const wrongOpen: Promise<boolean> = openedUri;
+  // @ts-expect-error shell arguments keep camelCase
+  invokeDesktopCommand('pdf_save_attachment', { doc_id: 1, index: 0 });
+  // @ts-expect-error shell arguments keep camelCase
+  invokeDesktopCommand('pdf_print_document', { docId: 1, current_page: 0 });
+  // @ts-expect-error restricted is always serialized in PdfPrintResult
+  const missingRestricted: PdfPrintResult = { ...printResult, restricted: undefined };
+  void saved; void printed; void _mapCheck; void nonNullUri; void wrongOpen; void missingRestricted;
 }
 
 export function checkDocumentContractTypes(anchor: AnchorCoordinate, recent: RecentFileSummary, bookmark: DocBookmarkItem): void {

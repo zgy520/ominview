@@ -6,7 +6,7 @@ export type TextSaveExcerptArgs = { docId: number, source: JsonValue, bookmarkLi
 
 export type TextSaveExcerptResponse = { saved: boolean, line_count: number, redacted_count: number, truncated: boolean, };
 
-export type DesktopCommandMap = {
+export type DesktopTextCommandMap = {
   "text_save_excerpt_file": { request: TextSaveExcerptArgs; response: TextSaveExcerptResponse };
 };
 export const DESKTOP_COMMANDS = { textSaveExcerpt: "text_save_excerpt_file" } as const;

@@ -31,12 +31,12 @@ pub(crate) struct AppState {
     pub(crate) hotkey_manager: Arc<GlobalHotkeyManager>,
 }
 
-pub(crate) fn cleanup_attachment_temp_dirs(state: &AppState, doc_id: Option<u64>) {
+pub(crate) fn remove_attachment_temp_dirs(
+    map: &Mutex<HashMap<u64, Vec<PathBuf>>>,
+    doc_id: Option<u64>,
+) {
     let dirs: Vec<PathBuf> = {
-        let mut guard = state
-            .attachment_temp_dirs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
         match doc_id {
             Some(id) => guard.remove(&id).unwrap_or_default(),
             None => guard.drain().flat_map(|(_, v)| v).collect(),
@@ -45,6 +45,10 @@ pub(crate) fn cleanup_attachment_temp_dirs(state: &AppState, doc_id: Option<u64>
     for dir in dirs {
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+pub(crate) fn cleanup_attachment_temp_dirs(state: &AppState, doc_id: Option<u64>) {
+    remove_attachment_temp_dirs(&state.attachment_temp_dirs, doc_id);
 }
 
 /// Releases what the shell holds before the process ends: attachment temp dirs, the system-wide

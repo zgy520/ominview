@@ -12,11 +12,11 @@
 - PDF DTO：`PdfPageMetric`、`PdfOutlineItem`、`PdfDocumentMetadata`、`PdfAttachmentItem`、`PdfDocumentInfo`、`PdfLinkTarget`、`PdfPageLink`、`PdfPageAnnotation`、`PdfDocumentAnnotationItem`、`PdfContentBox`、`PdfTextSpan`、`PdfSearchMatchRect`、`PdfSearchMatch`、`PdfSearchResponse`、`PdfSearchProgress`（含 `TOPIC`）、`UnlockArgs`、`PrefetchPagesArgs`、`PageIndexArgs`、`PdfSearchArgs`、`PdfSearchDetailedArgs` 和 `GET_INFO_ACTION`／`LIST_ALL_ANNOTATIONS_ACTION` 属于 `omniview-viewer-pdf`，通过可选 `ipc-contract` feature 导出。生成器同样通过生产处理函数签名约束 `PdfActionMap` 的请求与响应类型。
 - 生成与测试服务：`crates/omniview-wiring/examples/ipc_contract.rs`。仅在 `ipc-contract` feature 开启时编译，提供 `--write`、只读的 `--check` 及测试用 `--serve` JSON-lines 传输；`Host::bundled_resource_dir_uri()` 指向本地已校验 `apps/desktop/src-tauri/resources` 中的 `pdfium.dll`。
 - 生成产物：`apps/desktop/src/generated/core.ts`、`text.ts`、`insights.ts`、`pdf.ts`、`fixtures.ts`；前四者用于客户端，fixtures 由 Rust 真实 serde 序列化并作为 TypeScript `satisfies` 样例检查。
-- 桌面保存 DTO 与实际适配器：`apps/desktop/src-tauri/src/commands/text_excerpt.rs`；`commands/text.rs` 负责 Tauri 参数接收、后台调度及原生对话框。开发期入口 `examples/ipc_desktop_contract.rs` 调用同壳的 `src/ipc_contract.rs`，导出 `src/generated/desktop/text.ts`，wiring 无桌面反向依赖。
-- 客户端：`docClient` 的打开及下表 8 个通用命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`；该低层模块仅依赖 Tauri 运输与生成类型，不反向依赖 docClient。文本客户端与 PDF 客户端（`pdfClient` 10 个 `doc_invoke` 方法及 `decodePdfSearchProgress`）经 `contractClient.invokeDocumentAction` 从 action 推断载荷与返回类型，对组件暴露的既有方法名、参数及非 Tauri fallback 保持不变。
+- 桌面保存与 PDF 壳命令 DTO 与实际适配器：文本保存摘录位于 `apps/desktop/src-tauri/src/commands/text_excerpt.rs`（`commands/text.rs` 负责调度及原生对话框）；PDF 附件保存／打开与打印位于 `apps/desktop/src-tauri/src/commands/pdf.rs` 与 `src/print.rs`（`PdfAttachmentArgs`、`PdfPrintDocumentArgs`、`PdfPrintResult`、`save_attachment_with`、`open_attachment_in_dir`、`print_document_with`）。开发期入口 `examples/ipc_desktop_contract.rs` 调用同壳的 `src/ipc_contract.rs`，导出 `src/generated/desktop/text.ts` 与 `src/generated/desktop/pdf.ts`，wiring 无桌面反向依赖。
+- 客户端：`docClient` 的打开及下表 8 个通用命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`；该低层模块仅依赖 Tauri 运输与生成类型，不反向依赖 docClient。文本客户端与 PDF 客户端（`pdfClient` 10 个 `doc_invoke` 方法及 `decodePdfSearchProgress`、3 个桌面壳命令）经 `contractClient.invokeDocumentAction`／`invokeDesktopCommand` 从 action／command 推断载荷与返回类型，对组件暴露的既有方法名、参数及非 Tauri fallback 保持不变。
 - 回归：`ipcContract.test.ts` 使用真实客户端和真实无头引擎，只替换 Tauri 的运输入口。测试用 Node 子进程通信放在 support 的 `.mjs` 中，其小型 `.d.mts` 声明仅描述进程桥，不复制 IPC DTO。
 - `ipcInsightsContract.test.ts` 覆盖搜索与洞察。测试服务将实际 `EventSink` 事件暂存，通过测试专用 `contract.take_events` 排空，再经 Tauri 的事件运输 mock 送入真实 `systemClient.onEngineEvent`；用实际任务注册表判断搜索任务释放，不假设搜索具有完成事件。
-- `ipcDesktopContract.test.ts` 调用真实 `textSaveExcerptFile` → `invokeDesktopCommand` → 桌面测试桥，执行真实引擎摘录与生产保存适配器。仅运输和原生选择器替换为测试入口；输出位置只能从固定沙箱目标中选择，不接受任意输出路径。保存后的内容由沙箱探针读取校验。
+- `ipcDesktopContract.test.ts` 调用真实 `textSaveExcerptFile`／`pdfSaveAttachment`／`pdfOpenAttachment`／`pdfPrintDocument` → `invokeDesktopCommand` → 桌面测试桥，执行真实引擎摘录／`read_doc_asset`（附件头与打印 BGRA 光栅）与生产适配器。仅运输、原生选择器与 Win32 打印对话框替换为固定沙箱探针；输出位置与打印模式只能从固定沙箱选择，验证写入内容、临时目录随 `doc_close` 清理及加密打印权限拦截。
 - `ipcDocumentContract.test.ts` 每个用例独享真实 SQLite 沙箱；测试专用 `contract.restart_engine` 释放并重建引擎，复用同一数据库校验持久化。任务探针持有真实注册的 `CancelToken`，用于确定性验证客户端取消活跃任务、重复取消、预取消及请求 ID 隔离；全部探针仅存在于开发生成器。
 - `ipcPdfContract.test.ts` 调用真实 `pdfClient` → `invokeDocumentAction` → 真实无头引擎与已校验 `pdfium.dll`，覆盖富媒体 PDF、RC4-40 加密解锁、旋转与裁边页、内外链、页批注与全文档批注及预取消、预取空数组短路与 serde 默认值、`pdf.search_detailed` 批次进度事件（`decodePdfSearchProgress`）、大小写／整词／扫描件无文本、预取消隔离、`pdf.search` 异步 `SearchHitBatch`、畸形参数错误以及非 Tauri fallback。
 
@@ -52,8 +52,9 @@
 | `pdf.get_page_links` / `pdf.get_page_annotations` / `pdf.list_all_annotations` | `PdfPageLink.label` 使用 `skip_serializing_if` 真正可选；批注 `author`／`modified_date` 必返 nullable；支持非 Tauri fallback 与预取消 |
 | `pdf.search` / `pdf.search_detailed` | `case_sensitive`／`whole_word` 可省略但不可传 null；`pdf.search` 返回 `null` 并经 `SearchHitBatch` 推送；`pdf.search_detailed` 经 `PdfSearchProgress` 推送分批进度并必返 `scanned_no_text` |
 | `text_save_excerpt_file`（桌面壳） | 扁平 camelCase 请求、可选／nullable options、必返保存结果及统计、取消和源文件保护 |
+| `pdf_save_attachment` / `pdf_open_attachment` / `pdf_print_document`（桌面壳） | 扁平 camelCase 请求；保存取消返回 `false`；打开附件服务端必返 URI 字符串（客户端 `null` 仅来自非 Tauri fallback）并随 `doc_close` 清理临时目录；打印校验加密权限并返回 `PdfPrintResult` |
 
-通用文档管理 9 个命令（包含已迁移的 doc_open）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）及原生保存摘录命令现已迁移。待后续处理的是 `provider_invoke`、图片/Office/EPUB 动作及其他壳命令。Markdown HTML 保持二进制资产通道。普通前端界面状态不交给生成器。
+通用文档管理 9 个命令（包含已迁移的 doc_open）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）及文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）现已迁移。待后续处理的是 `provider_invoke`、图片/Office/EPUB 动作及其他壳命令。Markdown HTML 保持二进制资产通道。普通前端界面状态不交给生成器。
 
 ## 更新方式
 
@@ -68,7 +69,7 @@ pnpm --dir apps/desktop test
 
 先修改 Rust DTO，再显式生成并审阅 `.ts` 差异；生成产物与代码一起提交。`ipc:check` 不修文件，发现缺失、变更或遗留 `.ts` 产物会返回非零。比较时仅规范化 CRLF/LF，避免 Windows 换行造成假差异。`pnpm test` 先执行此检查，CI 和发布工作流沿用该命令；直接执行 `vitest` 只运行测试，不代替生成检查。
 
-`ipc:generate` / `ipc:check` 依次运行无头与桌面两个生成器。无头生成器拥有 `generated/` 顶层的 4 份产物，桌面生成器独立校验 `generated/desktop/` 中的 1 份产物；任一失败都会阻断后续测试。桌面生成器需本机可构建桌面壳，但运行生成器不启动 GUI。
+`ipc:generate` / `ipc:check` 依次运行无头与桌面两个生成器。无头生成器拥有 `generated/` 顶层的 5 份产物，桌面生成器独立校验 `generated/desktop/` 中的 2 份产物（`text.ts`、`pdf.ts`）；任一失败都会阻断后续测试。桌面生成器需本机可构建桌面壳，但运行生成器不启动 GUI。
 
 生成器自身的 lint 和无写入／漂移检测测试：
 
