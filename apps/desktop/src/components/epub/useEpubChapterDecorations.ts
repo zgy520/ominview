@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ThemeId } from '../../store/appStore';
 import type { EpubChapterAnchorItem, EpubChapterContent } from '../../types/engine';
 import { applyEpubThemeContrastGuard } from './epubContrast';
+import { ownerDocumentOf } from './epubDom';
 import { scheduleEpubOrphanTightening } from './epubOrphanTighten';
 import type { EpubViewState } from './useEpubViewState';
 
@@ -59,11 +60,14 @@ interface EpubChapterDecorationsOptions {
   missingAnchorToast: boolean;
   setMissingAnchorToast: Dispatch<SetStateAction<boolean>>;
   setLayoutTick: Dispatch<SetStateAction<number>>;
+  /** Changes when a book frame of the stage becomes ready (see EpubViewer). */
+  frameEpoch: number;
 }
 
 /**
  * Enhancements applied to the rendered chapter DOM: orphan tightening, the theme contrast guard,
- * the figure/table list for the sidebar, media fallbacks and code-block toolbars.
+ * the figure/table list for the sidebar, media fallbacks and code-block toolbars. The chapter
+ * lives in a book frame, so new nodes are created by the chapter's own document.
  */
 export function useEpubChapterDecorations({
   view,
@@ -77,6 +81,7 @@ export function useEpubChapterDecorations({
   missingAnchorToast,
   setMissingAnchorToast,
   setLayoutTick,
+  frameEpoch,
 }: EpubChapterDecorationsOptions) {
   const { t } = useTranslation('common');
   const {
@@ -117,15 +122,17 @@ export function useEpubChapterDecorations({
     writingMode,
     stageSize.w,
     stageSize.h,
+    frameEpoch,
   ]);
 
-  // Theme-adaptive publisher color/callout contrast guard
+  // Theme-adaptive publisher color/callout contrast guard. Switching between paged and scrolled
+  // layouts or writing modes renders a new article, so it is applied again.
   useEffect(() => {
     const article = contentRef.current;
     if (!article || !processedHtml) return;
     applyEpubThemeContrastGuard(article, theme, styleMode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processedHtml, theme, styleMode]);
+  }, [processedHtml, theme, styleMode, isPaginated, writingMode, frameEpoch]);
 
   // Extract figures & tables quick anchors for the TOC sidebar
   useEffect(() => {
@@ -136,7 +143,7 @@ export function useEpubChapterDecorations({
     }
     setChapterAnchors(extractChapterAnchors(article));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processedHtml, chapter?.spine_index]);
+  }, [processedHtml, chapter?.spine_index, frameEpoch]);
 
   // Auto-dismiss missing anchor hint toast
   useEffect(() => {
@@ -149,6 +156,7 @@ export function useEpubChapterDecorations({
   useEffect(() => {
     const article = contentRef.current;
     if (!article || !processedHtml) return;
+    const doc = ownerDocumentOf(article);
     const msg = t('epub_viewer.media_unavailable');
     const cleanups: Array<() => void> = [];
 
@@ -156,7 +164,7 @@ export function useEpubChapterDecorations({
       if (mediaEl.dataset.ovMediaFallback === '1') return;
       mediaEl.dataset.ovMediaFallback = '1';
       if (!mediaEl.parentNode) return;
-      const box = document.createElement('div');
+      const box = doc.createElement('div');
       box.className = 'ov-epub-media-fallback';
       box.setAttribute('data-testid', 'epub-media-fallback');
       box.textContent = msg;
@@ -184,12 +192,13 @@ export function useEpubChapterDecorations({
       for (const fn of cleanups) fn();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processedHtml, t]);
+  }, [processedHtml, t, isPaginated, writingMode, frameEpoch]);
 
   // Enhance <pre> code blocks with language badge, wrap/scroll toggle, optional line numbers & copy
   useEffect(() => {
     const article = contentRef.current;
     if (!article || !processedHtml) return;
+    const doc = ownerDocumentOf(article);
     const copyLabel = t('epub_viewer.copy_code');
     const copiedLabel = t('epub_viewer.copied_code');
     const wrapLabel = t('epub_viewer.code_wrap');
@@ -198,58 +207,13 @@ export function useEpubChapterDecorations({
     let cancelled = false;
     let rafHandle: number | null = null;
 
-    const decoratePre = (pre: HTMLPreElement) => {
-      const existingWrap = pre.closest('.ov-epub-code-wrap');
-      if (existingWrap) {
-        // Sync line-number gutter state when toggling setting on already-wrapped blocks
-        const body = existingWrap.querySelector<HTMLElement>('.ov-epub-code-body');
-        const oldGutter = existingWrap.querySelector('.ov-epub-code-gutter');
-        if (codeLineNumbers && body && !oldGutter) {
-          const lineCount = Math.max(1, (pre.textContent ?? '').split('\n').length);
-          const gutter = document.createElement('div');
-          gutter.className = 'ov-epub-code-gutter';
-          gutter.setAttribute('data-testid', 'epub-code-gutter');
-          gutter.setAttribute('aria-hidden', 'true');
-          gutter.textContent = Array.from({ length: lineCount }, (_, i) => String(i + 1)).join('\n');
-          gutter.style.whiteSpace = 'pre';
-          body.insertBefore(gutter, pre);
-        } else if (!codeLineNumbers && oldGutter) {
-          oldGutter.remove();
-        }
-        return;
-      }
-      const rawCode = pre.textContent ?? '';
-      if (!rawCode.trim() || !pre.parentNode) return;
-
-      const wrap = document.createElement('div');
-      wrap.className = 'ov-epub-code-wrap';
-
-      const body = document.createElement('div');
-      body.className = 'ov-epub-code-body';
-      pre.classList.add('min-w-0');
-
-      const toolbar = document.createElement('div');
-      toolbar.className = 'ov-epub-code-toolbar';
-
-      const lang = extractCodeLanguage(pre);
-      if (lang) {
-        const badge = document.createElement('span');
-        badge.className = 'ov-epub-code-lang';
-        badge.setAttribute('data-testid', 'epub-code-lang-badge');
-        badge.textContent = lang;
-        toolbar.appendChild(badge);
-      }
-
-      const isWideCode = rawCode.split('\n').some((l) => l.length > 84);
-      if (!isPaginated && isWideCode) {
-        pre.classList.add('ov-epub-code-nowrap');
-      }
-
-      const wrapBtn = document.createElement('button');
-      wrapBtn.type = 'button';
-      wrapBtn.setAttribute('data-testid', 'epub-code-wrap-btn');
-      wrapBtn.className =
-        'ov-btn-ghost h-5 border border-[var(--ov-border)] bg-[var(--ov-bg)] px-1.5 text-[10px] text-[var(--ov-muted)]';
+    // Wires a block's wrap / copy buttons for this run (labels in the current language). A later
+    // run on the same article (line numbers, language, writing mode) wires them again, since this
+    // run's cleanup removes its listeners.
+    const bindToolbar = (wrap: Element, pre: HTMLPreElement, rawCode: string) => {
+      const wrapBtn = wrap.querySelector<HTMLButtonElement>('[data-testid="epub-code-wrap-btn"]');
+      const btn = wrap.querySelector<HTMLButtonElement>('[data-testid="epub-code-copy-btn"]');
+      if (!wrapBtn || !btn) return;
       const syncWrapBtn = () => {
         const isNowrap = pre.classList.contains('ov-epub-code-nowrap');
         wrapBtn.textContent = isNowrap ? wrapLabel : scrollLabel;
@@ -262,15 +226,8 @@ export function useEpubChapterDecorations({
         syncWrapBtn();
       };
       wrapBtn.addEventListener('click', onToggleWrap);
-      toolbar.appendChild(wrapBtn);
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('data-testid', 'epub-code-copy-btn');
-      btn.className =
-        'ov-epub-code-copy ov-btn-ghost h-5 border border-[var(--ov-border)] bg-[var(--ov-bg)] px-2 text-[10px] text-[var(--ov-fg)]';
       btn.textContent = copyLabel;
-
       let timer: number | null = null;
       const onCopy = (ev: globalThis.MouseEvent) => {
         ev.stopPropagation();
@@ -283,12 +240,78 @@ export function useEpubChapterDecorations({
         }, 1200);
       };
       btn.addEventListener('click', onCopy);
+
+      cleanups.push(() => {
+        if (timer !== null) window.clearTimeout(timer);
+        btn.removeEventListener('click', onCopy);
+        wrapBtn.removeEventListener('click', onToggleWrap);
+      });
+    };
+
+    const decoratePre = (pre: HTMLPreElement) => {
+      const existingWrap = pre.closest('.ov-epub-code-wrap');
+      if (existingWrap) {
+        // Sync line-number gutter state when toggling setting on already-wrapped blocks
+        const body = existingWrap.querySelector<HTMLElement>('.ov-epub-code-body');
+        const oldGutter = existingWrap.querySelector('.ov-epub-code-gutter');
+        if (codeLineNumbers && body && !oldGutter) {
+          const lineCount = Math.max(1, (pre.textContent ?? '').split('\n').length);
+          const gutter = doc.createElement('div');
+          gutter.className = 'ov-epub-code-gutter';
+          gutter.setAttribute('data-testid', 'epub-code-gutter');
+          gutter.setAttribute('aria-hidden', 'true');
+          gutter.textContent = Array.from({ length: lineCount }, (_, i) => String(i + 1)).join('\n');
+          gutter.style.whiteSpace = 'pre';
+          body.insertBefore(gutter, pre);
+        } else if (!codeLineNumbers && oldGutter) {
+          oldGutter.remove();
+        }
+        bindToolbar(existingWrap, pre, pre.textContent ?? '');
+        return;
+      }
+      const rawCode = pre.textContent ?? '';
+      if (!rawCode.trim() || !pre.parentNode) return;
+
+      const wrap = doc.createElement('div');
+      wrap.className = 'ov-epub-code-wrap';
+
+      const body = doc.createElement('div');
+      body.className = 'ov-epub-code-body';
+      pre.classList.add('min-w-0');
+
+      const toolbar = doc.createElement('div');
+      toolbar.className = 'ov-epub-code-toolbar';
+
+      const lang = extractCodeLanguage(pre);
+      if (lang) {
+        const badge = doc.createElement('span');
+        badge.className = 'ov-epub-code-lang';
+        badge.setAttribute('data-testid', 'epub-code-lang-badge');
+        badge.textContent = lang;
+        toolbar.appendChild(badge);
+      }
+
+      const isWideCode = rawCode.split('\n').some((l) => l.length > 84);
+      if (!isPaginated && isWideCode) {
+        pre.classList.add('ov-epub-code-nowrap');
+      }
+
+      const wrapBtn = doc.createElement('button');
+      wrapBtn.type = 'button';
+      wrapBtn.setAttribute('data-testid', 'epub-code-wrap-btn');
+      wrapBtn.className = 'ov-epub-code-btn';
+      toolbar.appendChild(wrapBtn);
+
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-testid', 'epub-code-copy-btn');
+      btn.className = 'ov-epub-code-btn ov-epub-code-copy';
       toolbar.appendChild(btn);
 
       pre.parentNode.insertBefore(wrap, pre);
       if (codeLineNumbers) {
         const lineCount = Math.max(1, rawCode.replace(/\n$/, '').split('\n').length);
-        const gutter = document.createElement('div');
+        const gutter = doc.createElement('div');
         gutter.className = 'ov-epub-code-gutter';
         gutter.setAttribute('data-testid', 'epub-code-gutter');
         gutter.setAttribute('aria-hidden', 'true');
@@ -299,12 +322,7 @@ export function useEpubChapterDecorations({
       body.appendChild(pre);
       wrap.appendChild(body);
       wrap.appendChild(toolbar);
-
-      cleanups.push(() => {
-        if (timer !== null) window.clearTimeout(timer);
-        btn.removeEventListener('click', onCopy);
-        wrapBtn.removeEventListener('click', onToggleWrap);
-      });
+      bindToolbar(wrap, pre, rawCode);
     };
 
     const pres = Array.from(article.querySelectorAll('pre'));
@@ -333,7 +351,7 @@ export function useEpubChapterDecorations({
       for (const fn of cleanups) fn();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [processedHtml, isPaginated, codeLineNumbers, t]);
+  }, [processedHtml, isPaginated, writingMode, codeLineNumbers, t, frameEpoch]);
 
   return { chapterAnchors };
 }

@@ -107,6 +107,15 @@ export function rewriteEpubResourceUrls(html: string, docId: number): string {
   return html.replaceAll('omniview-epub://res/', epubOrigin(docId));
 }
 
+/**
+ * Content-Security-Policy source that admits the resources of book `docId` in its frames
+ * (ADR-006): the book's own path on the protocol origin where that origin is a host (Windows),
+ * the protocol scheme elsewhere.
+ */
+export function epubResourceCspSource(docId: number): string {
+  return isWindowsWebViewOrigin() ? epubOrigin(docId) : 'omniview-epub:';
+}
+
 export type EpubChapterPart = 'body' | 'css';
 
 /**

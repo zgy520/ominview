@@ -259,4 +259,21 @@ describe('layout invariant guard', () => {
     );
     document.body.innerHTML = '';
   });
+
+  it('audits the documents of same-origin frames as layout roots of their own', () => {
+    // A frame never grows with its content: wide content inside it does not flag the frame's
+    // flex parent, but structures inside the frame document must hold the invariants too.
+    const host = mount(`<div class="flex"><iframe data-testid="frame"></iframe><div class="min-w-0 flex-1"></div></div>`);
+    const frameDoc = (host.querySelector('iframe') as HTMLIFrameElement).contentDocument!;
+    frameDoc.body.innerHTML = `<div class="flex"><div data-testid="frame-offender"><pre>${LONG}</pre></div></div>`;
+    expect(offendingTestIds(host)).toEqual(['frame-offender']);
+    // Inline styles of elements from the frame's realm are understood as well.
+    (frameDoc.querySelector('[data-testid="frame-offender"]') as HTMLElement).style.minWidth = '0';
+    expect(rulesOf(host)).toEqual([]);
+    // Hidden frames are skipped like any hidden subtree.
+    frameDoc.body.innerHTML = `<div class="flex"><div><pre>${LONG}</pre></div></div>`;
+    host.querySelector('iframe')!.setAttribute('hidden', '');
+    expect(rulesOf(host)).toEqual([]);
+    document.body.innerHTML = '';
+  });
 });

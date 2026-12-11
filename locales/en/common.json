@@ -528,6 +528,7 @@
     "copied_code": "Copied",
     "print": "Print chapter",
     "lightbox_close": "Close diagram preview",
+    "book_frame": "Book content",
     "search_toggle": "Find in book (Ctrl+F)",
     "search_placeholder": "Find in book...",
     "search_case_sensitive": "Match case",

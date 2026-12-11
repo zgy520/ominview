@@ -1,6 +1,6 @@
 # 006. EPUB 章节的协议传输与 iframe 隔离
 
-- **状态**：Accepted（用户批准总体方向与 C2a，2026-12-11；C2b 实施前另行提交确认单）
+- **状态**：Accepted（用户批准总体方向与 C2a，2026-12-11；C2b 确认单获批，2026-12-11，按下文"决策 2–6"实施）
 - **范围**：`omniview-viewer-epub` 的章节传输、桌面壳 `omniview-epub` 协议处理、桌面 EPUB 阅读器的正文容器（主栏、固定版式对页、分屏、脚注弹窗、灯箱）。
 - **依据**：
   - 本机 Edge 158（Chromium，与 WebView2 同源）用 DevTools 协议发送真实输入的实测结果，见下文"实测"。
@@ -46,37 +46,41 @@
    - Rust 侧的章节缓存不变：正文和 CSS 仍然一起生成、一起缓存，两次请求只算一次。
    - 前端客户端 `epubReadChapter` 并行发起"元数据 IPC + 两次 fetch"，组装成原来的 `EpubChapterContent` 形状，所以查看器内部接口不变。
 2. **隔离（C2b）**
-   - 每个正在显示的章节文档（主栏、固定版式对页、分屏、脚注弹窗）各占一个 `<iframe sandbox="allow-same-origin allow-modals">`，不给 `allow-scripts`、`allow-popups`、`allow-top-navigation`、`allow-forms`。
-   - 父页面用 `document.open/write/close` 写入前端组装的文档，依次包含：
-     1. 书专用 CSP（`default-src 'none'`；`img-src`、`media-src`、`font-src` 只允许本书的协议源和 `data:`；`style-src 'unsafe-inline'` 加本书协议源）；
-     2. 阅读器样式：原 `index.css` 中 EPUB 相关的规则加主题变量，拆成独立 CSS 文件，用 Vite `?inline` 嵌入；
-     3. 出版社 CSS；
-     4. 切片 B 的包装元素与正文。
-   - 父页面通过同源访问直接操作 iframe 的 DOM，用于测量、搜索高亮、装饰、选区。iframe 内不运行任何脚本。
+   - 每个正在显示的章节文档（主栏、固定版式的每一页、分屏、脚注弹窗、灯箱里的 SVG 图）各占一个 `<iframe sandbox="allow-same-origin allow-modals">`，不给 `allow-scripts`、`allow-popups`、`allow-top-navigation`、`allow-forms`。组件为 `EpubFrame`，文档骨架与事件桥在 `epubFrameDocument.ts`。
+   - 父页面用 `document.open/write/close` 写入骨架：标准模式、根元素 `dir="ltr"`（分页依赖正的滚动偏移）与 `data-ov-frame`（框架角色），然后依次是：
+     1. 书专用 CSP（`default-src 'none'`；`img-src`、`media-src`、`font-src` 只允许本书的协议源和 `data:`；`style-src 'unsafe-inline'` 加本书协议源）。Windows 上协议源是 `http://omniview-epub.localhost/<doc_id>/`，按路径限定到本书；其他平台是 `omniview-epub:`；
+     2. 主题变量 `styles/theme.css`（应用 `index.css` 也通过 `@import` 使用它，两边同一份）；
+     3. 阅读器样式 `styles/epubReader.css`：原 `index.css` 中 EPUB 相关的规则，加上框架文档、舞台、章末导航、代码块按钮与打印规则。两者以 Vite `?raw` 文本写入，不经 Tailwind 处理。
+   - 书文档的基础样式是浏览器默认样式加阅读器样式，**不套用 Tailwind preflight**，框架内也没有任何 Tailwind 工具类。
+   - 出版社 CSS 与正文由 React `createPortal` 渲染进框架的 `<head>` 与 `<body>`：React 继续拥有这部分 DOM，click、contextmenu、mouseover、wheel、scroll、load 等事件经 portal 沿组件树送到阅读器原有的处理函数。卸载时先撤 portal，再移除 iframe。
+   - 父页面通过同源访问直接操作框架的 DOM，用于测量、搜索高亮、装饰、选区。iframe 内不运行任何脚本。跨文档的代码不用 `instanceof HTMLElement`，节点、Range、TreeWalker 由节点所属文档创建，计算样式与选区取该文档的 window。
+   - `data-theme` 同步到每个框架的根元素。
 3. **事件桥**
-   - keydown / keyup 转发到父 window，并把 `defaultPrevented` 回传给原事件，这样应用快捷键和阅读器按键在焦点位于正文时照常工作。
-   - mousedown / pointerdown 以 iframe 元素为目标重新派发，供各处"点击外部关闭"逻辑使用。
-   - click、contextmenu、mouseover、mouseout、wheel 由 iframe 上的监听器直接调用阅读器的处理函数，坐标换算到父视口。
-   - 链接点击一律 `preventDefault`，外链交给系统浏览器（沿用 `openExternalUrl` 的白名单）。
+   - keydown / keyup 以父文档为目标重新派发（经父 window 的捕获与冒泡，顺序与应用内按键相同），并把 `defaultPrevented` 回传给原事件，这样应用快捷键和阅读器按键在焦点位于正文时照常工作。不派发到 iframe 元素上：那样 React 会把同一次按键再送一遍给 portal 已经送达的处理函数。处理函数用 `originalTargetOf(event)` 取得框架内的原始目标（例如判断焦点是否在输入框里）。
+   - mousedown 以 iframe 元素为目标重新派发（坐标换算到父视口），供各处"点击外部关闭"逻辑使用。
+   - click、contextmenu、mouseover、mouseout、wheel 经 React portal 直接到达阅读器的处理函数；需要父视口坐标的地方（右键菜单、翻页点击区、脚注弹窗锚点、应用右键菜单）用 `utils/frameGeometry.ts` 沿 `frameElement` 链换算。
+   - 框架文档上的捕获监听对所有链接 `preventDefault`，外链（`http(s):`、`mailto:`）交给系统浏览器（沿用 `openExternalUrl` 的白名单）；书内链接仍由阅读器的点击处理函数解释。应用 `interceptAnchor` 收不到框架内的点击，由此替代。
 4. **尺寸与坐标**
-   - iframe 按内容撑开，内部不滚动；分页和滚动仍由父舞台负责，沿用现有逻辑。
-   - 固定版式每页一个 iframe，用 `transform` 缩放；坐标换算考虑缩放比例。
-   - 版式切换时保留同一个 iframe 和同一份正文 DOM，只改尺寸和属性。
-5. **打印**：打印当前章节的 iframe（`allow-modals`），打印规则写在 iframe 样式里。
-6. **灯箱**：书里的 SVG 以 `data:image/svg+xml` 的 `<img>` 显示，不再回注父文档。
+   - 主栏与分屏的框架**铺满阅读区**：原来的舞台元素（滚动容器）、分页轨道与正文 article 原样渲染进框架的 `<body>`，滚动发生在框架内部，分页和滚动沿用现有逻辑。（早先设想的"iframe 按内容撑开、外层滚动"未采用：撑开需要持续回传内容尺寸，且多栏分页的宽度由舞台决定，放进框架后反而不必改动分页逻辑。）
+   - 主栏框架按书（`doc_id`）保持挂载：换章、换版式都在同一个框架里进行。
+   - 固定版式每页一个框架，放在应用文档里的舞台中，用 `transform` 缩放页面内容；坐标换算考虑缩放比例。
+   - 框架文档就绪后，阅读器以 `frameEpoch` 让依赖章节 DOM 的副作用（测量、版面、装饰、搜索高亮）重新执行。
+5. **打印**：打印正文所在框架的 window（`allow-modals`），打印规则写在 `epubReader.css` 的 `@media print` 里；应用 `index.css` 只保留 Markdown 的打印规则。
+6. **灯箱**：书里的 SVG 放进一个 `data-ov-frame="media"` 的小框架显示，不回注父文档。（早先设想的 `data:image/svg+xml` 图片未采用：那样 SVG 里引用的书内图片无法加载。框架沿用本书 CSP，因此能加载本书资源，也不能运行脚本。）位图仍用应用文档里的 `<img>`。
 
 ## 后果
 
 - **解决**：a–f 和 No-Go #4。
   - 书里 `fixed` 定位的元素最多铺满阅读区，盖不到应用界面。
-  - 版式切换不再重建正文 DOM，这也顺带修复了此前推断的"切换后对比度修正和媒体提示丢失"。
 - **成本**：
   - 前端要实现事件桥和坐标换算。
-  - 视图测试要改成在 iframe 文档内查询，几何 mock 改到 iframe 所属的原型或元素实例上，断言内容不变。
+  - 视图测试改为在框架文档内查询（测试辅助 `__tests__/support/frames.ts` 的 `frameScreen` 同时查询应用文档与所有同源框架，保持"唯一匹配"语义），几何 mock 同时作用到各框架 window 的原型上，断言内容不变。布局守卫（`layoutInvariants.ts`）把每个同源框架的文档当作独立的布局根一并审计。
+  - Vitest 放行 `styles/*.css?raw`，测试里的框架带真实的主题与阅读器样式。
   - jsdom 不做排版，这个限制和现在一样。
 - **风险**：
   - 滚动传递、焦点和打印的行为依赖 Chromium。macOS 与 Linux（WebKit）需要单独验证。
   - iframe 里的 `fixed` 链接仍能覆盖阅读区，只是范围收窄了。
+- **顺带修复**：版式或书写方向切换会重建正文 article（与 C2b 之前相同）。此前切换后对比度修正、媒体提示与代码块工具栏会丢失，代码块在切换行号或语言后按钮失效；现在这些装饰随版式、书写方向重新应用，按钮每次重新绑定。
 - **不变**：清洗器仍是第一道防线；不新增依赖；Rust Trait 与 `omniview-core` 不变；`epub.*` 尚未纳入 ADR-005 的生成类型，沿用现有客户端。
 
 ## 替代方案

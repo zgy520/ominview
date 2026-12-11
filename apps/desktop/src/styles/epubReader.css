@@ -1,0 +1,613 @@
+/* Stylesheet of the EPUB book frames (ADR-006). EpubFrame writes it, after styles/theme.css, as
+   raw text into every book document: the reading stage, fixed-layout pages, the split view, note
+   pop-ups and the figure lightbox. The app document never loads it, and no Tailwind utility or
+   preflight reaches a book: it starts from the browser's default styles plus the rules below.
+
+   Reading cascade. For normal declarations later layers win: reader defaults (ov-epub-base) <
+   publisher CSS (ov-epub-pub). `!important` reverses the order, so the reader's explicit
+   settings, written as `!important` in ov-epub-reader, beat publisher `!important` as well.
+   Must stay ahead of every other use of these layers. */
+@layer ov-epub-reader, ov-epub-base, ov-epub-pub;
+
+/* `1rem` of a book: computed once on its `<ov-html>` wrapper, then inherited as a length. */
+@property --ov-epub-rem {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 16px;
+}
+
+/* ---------- Frame document ----------
+   `data-ov-frame` on the frame's root element names its role (EpubFrame `variant`). */
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+html {
+  background-color: var(--ov-bg);
+  color: var(--ov-fg);
+  -webkit-font-smoothing: antialiased;
+}
+/* Frames that fill a box: the stage scrolls in its own element, a fixed-layout page is clipped to
+   its viewport, a flowing fixed-layout chapter and the lightbox scroll the frame document. */
+html:is([data-ov-frame="stage"], [data-ov-frame="page"], [data-ov-frame="flow"], [data-ov-frame="media"]),
+html:is([data-ov-frame="stage"], [data-ov-frame="page"], [data-ov-frame="flow"], [data-ov-frame="media"]) > body {
+  height: 100%;
+}
+html:is([data-ov-frame="stage"], [data-ov-frame="page"]) > body {
+  overflow: hidden;
+}
+html[data-ov-frame="flow"] > body {
+  overflow: auto;
+}
+/* A note pop-up shows the pop-up's own surface; the frame grows with its note up to a cap and
+   scrolls beyond it. The body contains its children's margins so its height is the note's. */
+html[data-ov-frame="note"] {
+  background-color: transparent;
+  color: var(--ov-popover-fg);
+}
+html[data-ov-frame="note"] > body {
+  display: flow-root;
+}
+/* Figures are drawn on white, as books expect, centred in the lightbox frame. */
+html[data-ov-frame="media"] {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+.ov-epub-media {
+  display: flex;
+  box-sizing: border-box;
+  height: 100%;
+  width: 100%;
+  padding: 1rem;
+  align-items: safe center;
+  justify-content: safe center;
+  overflow: auto;
+}
+.ov-epub-media > svg {
+  max-width: 100%;
+  max-height: 100%;
+  height: auto;
+}
+
+/* Subtle crisp thin scrollbars, as in the app. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ov-border) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: var(--ov-border);
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ov-muted);
+}
+
+/* The reading stage: the scroll container of the main reading area and of the split view. It
+   keeps the overflow utility names the reader logic and its tests rely on; they are defined
+   here because the app's utilities do not exist in a book frame. */
+.ov-epub-stage {
+  box-sizing: border-box;
+  height: 100%;
+  width: 100%;
+}
+.ov-epub-stage.overflow-x-auto {
+  overflow-x: auto;
+}
+.ov-epub-stage.overflow-x-hidden {
+  overflow-x: hidden;
+}
+.ov-epub-stage.overflow-y-auto {
+  overflow-y: auto;
+}
+.ov-epub-stage.overflow-y-hidden {
+  overflow-y: hidden;
+}
+.ov-epub-stage.ov-scrollbar-none {
+  scrollbar-width: none;
+}
+.ov-epub-stage.ov-scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.ov-epub-split-stage {
+  padding: 1.25rem;
+}
+
+/* Continuous scroll: the article is centred with side gutters; the block padding comes from the
+   margin setting (inline style). */
+.ov-epub-scroll-article {
+  margin-inline: auto;
+  padding-inline: 2.25rem;
+  padding-block: 1.25rem 1.5rem;
+}
+
+/* A fixed-layout chapter without a viewport size flows, centred, in its frame. */
+.ov-epub-fxl-flow {
+  display: flex;
+  box-sizing: border-box;
+  min-height: 100%;
+  margin-inline: auto;
+  padding: 1rem;
+  align-items: safe center;
+  justify-content: safe center;
+}
+
+/* Previous / next chapter at the end of a scrolled chapter. */
+.ov-epub-chapter-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-inline: auto;
+  padding: 1rem 2.25rem;
+  border-block-start: 1px solid var(--ov-border-subtle);
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+.ov-epub-nav-btn,
+.ov-epub-code-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  border-radius: 9999px;
+  border: 1px solid var(--ov-border);
+  background-color: transparent;
+  color: var(--ov-fg);
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease, transform 80ms ease;
+}
+.ov-epub-nav-btn {
+  height: 1.625rem;
+  padding: 0.25rem 0.75rem;
+  font-size: 0.72rem;
+}
+.ov-epub-code-btn {
+  height: 1.25rem;
+  padding-inline: 0.375rem;
+  background-color: var(--ov-bg);
+  color: var(--ov-muted);
+  font-size: 10px;
+  line-height: 1;
+}
+.ov-epub-nav-btn:hover:not(:disabled),
+.ov-epub-code-btn:hover:not(:disabled) {
+  background-color: var(--ov-accent-soft);
+}
+.ov-epub-nav-btn:active:not(:disabled),
+.ov-epub-code-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.ov-epub-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* ---------- Book content ----------
+   Three tiers (see the layer order at the top of this file):
+   - ov-epub-base: presentation defaults for books that do not style an element; publisher CSS
+     overrides them.
+   - ov-epub-reader: explicit reader settings and wrapper geometry, all `!important`.
+   - unlayered: layout guarantees (pagination, overflow, media sizing) that beat normal
+     publisher declarations.
+   Chapters render as article.ov-epub-content > ov-html > ov-body > content. */
+@layer ov-epub-base {
+  /* A generic family resolves per content language (`lang`), never the app UI stack. */
+  article.ov-epub-content { font-family: serif; }
+  .ov-epub-content h1 { font-size: 1.5em; font-weight: 700; margin-block: 0.75em; line-height: 1.35; }
+  .ov-epub-content h2 { font-size: 1.25em; font-weight: 600; margin-block: 0.65em; line-height: 1.35; }
+  .ov-epub-content h3 { font-size: 1.08em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content h4 { font-size: 1em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content h5 { font-size: 0.9em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content h6 { font-size: 0.85em; font-weight: 600; margin-block: 0.5em; }
+  .ov-epub-content p { margin-block: 0.65em; orphans: 2; widows: 2; }
+  .ov-epub-content :is(ul, ol, menu) { margin-block: 0.65em; padding-inline-start: 2em; }
+  .ov-epub-content :is(ul, menu) { list-style: disc outside; }
+  .ov-epub-content ol { list-style: decimal outside; }
+  .ov-epub-content :is(ul, ol) :is(ul, ol) { margin-block: 0; }
+  .ov-epub-content :is(ul, ol) ul { list-style-type: circle; }
+  .ov-epub-content :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+  .ov-epub-content dl { margin-block: 0.65em; }
+  .ov-epub-content dt { font-weight: 600; }
+  .ov-epub-content dd { margin-inline-start: 2em; }
+  .ov-epub-content hr { margin-block: 1em; border: 0; border-block-start: 1px solid var(--ov-border); }
+  .ov-epub-content :is(sup, sub) { line-height: 0; }
+  .ov-epub-content pre {
+    white-space: pre-wrap;
+    padding: 0.65em 0.85em;
+    border-radius: 0.375rem;
+    background: var(--ov-surface);
+    font-size: 0.88em;
+  }
+  .ov-epub-content code {
+    font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    font-size: 0.9em;
+  }
+  .ov-epub-content figure { margin-block: 0.85em; text-align: center; }
+  .ov-epub-paginated figure { margin-block: 0.5em; }
+  .ov-epub-content figcaption { font-size: 0.85em; color: var(--ov-muted); margin-block-start: 0.25em; }
+  .ov-epub-content img { height: auto; display: inline-block; border-radius: 0.25rem; }
+  .ov-epub-content blockquote { border-inline-start: 3px solid var(--ov-accent); padding-inline-start: 0.85em; color: var(--ov-muted); margin-block: 0.65em; }
+  .ov-epub-content table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: 0.75em; font-size: 0.9em; }
+  .ov-epub-content :is(th, td) { border: 1px solid var(--ov-border); padding: 0.4rem 0.6rem; text-align: start; }
+  .ov-epub-content th { background: var(--ov-surface); font-weight: 600; }
+  .ov-epub-content a { color: var(--ov-accent); text-decoration: underline; }
+  .ov-epub-content ruby { ruby-position: over; }
+  .ov-epub-content rt { font-size: 0.56em; color: var(--ov-muted); }
+  .ov-epub-content math { font-family: math, "Cambria Math", "STIX Two Math", "Latin Modern Math", serif; }
+  .ov-epub-content math[display="block"] { display: block math; margin-block: 0.65em; padding-block: 0.25em; }
+}
+
+@layer ov-epub-reader {
+  /* Root wrappers: their geometry and writing direction always follow the reader. */
+  .ov-epub-content > ov-html,
+  .ov-epub-content > ov-html > ov-body {
+    display: block !important;
+    position: static !important;
+    float: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    inline-size: auto !important;
+    block-size: auto !important;
+    min-inline-size: 0 !important;
+    min-block-size: 0 !important;
+    max-inline-size: none !important;
+    max-block-size: none !important;
+    overflow: visible !important;
+    columns: auto !important;
+    transform: none !important;
+    background: transparent !important;
+    /* Root text colour belongs to the reader theme, as for `body` rules (root protections). */
+    color: inherit !important;
+    writing-mode: inherit !important;
+    direction: inherit !important;
+  }
+  .ov-epub-content > ov-html {
+    --ov-epub-rem: 1em !important;
+  }
+  .ov-epub-content[data-ov-dir="rtl"] > ov-html {
+    direction: rtl !important;
+  }
+
+  /* Settings the reader always owns for reflowable text. */
+  .ov-epub-content[data-ov-reflow] :is(ov-body, p, li, dd, dt, blockquote, div:not([class*="ov-epub-code"]), section, article, aside) {
+    line-height: var(--ov-epub-lh) !important;
+  }
+
+  /* Settings that only override the book when the reader picks a value. */
+  .ov-epub-content[data-ov-font="override"] :is(ov-html, ov-body, p, li, dd, dt, blockquote, div, section, article, aside, header, footer, h1, h2, h3, h4, h5, h6, td, th, caption, figcaption, a, span):not(:is(pre, code, kbd, samp, tt, math) *) {
+    font-family: var(--ov-epub-font) !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-align="justify"] :is(p, li, dd) {
+    text-align: justify !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-align="start"] :is(p, li, dd) {
+    text-align: start !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-hyphens="auto"] :is(ov-body, p, li, dd, blockquote, div) {
+    -webkit-hyphens: auto !important;
+    hyphens: auto !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-spacing="compact"] p {
+    margin-block: 0.35em !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-spacing="relaxed"] p {
+    margin-block: 1.05em !important;
+  }
+  .ov-epub-content[data-ov-reflow][data-ov-weight="medium"] :is(ov-body, p, li, dd, dt, blockquote) {
+    font-weight: 500 !important;
+  }
+
+  /* Pop-up footnotes: notes the text links to are read in the pop-up, not in the flow. Printing
+     keeps them. Must match `isPopupFootnoteContainer` (epubFootnotes.ts). */
+  @media not print {
+    .ov-epub-content[data-ov-footnotes="popup"] :is(aside:is([epub\:type~="footnote"], [epub\:type~="endnote"], [epub\:type~="rearnote"], [role="doc-footnote"], [role="doc-endnote"]), [role="doc-footnote"]):is([id], :has([id])) {
+      display: none !important;
+    }
+  }
+}
+
+.ov-epub-content {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-break: strict;
+}
+/* Right-to-left books in horizontal layouts: the article (column/scroll container) stays LTR so
+   pagination keeps its positive scroll offsets, while the book's content (`ov-html`, see the
+   reader layer) runs right-to-left. */
+.ov-epub-content[data-ov-dir="rtl"] {
+  direction: ltr;
+}
+.ov-epub-content[data-ov-measure="narrow"].ov-epub-paginated-single ov-body > * {
+  max-inline-size: 56ch;
+  margin-inline: auto;
+}
+.ov-epub-content[data-ov-measure="normal"].ov-epub-paginated-single ov-body > * {
+  max-inline-size: 68ch;
+  margin-inline: auto;
+}
+.ov-epub-paginated ov-body > :first-child,
+.ov-epub-paginated ov-body > div:first-child > :first-child,
+.ov-epub-paginated ov-body > section:first-child > :first-child {
+  margin-block-start: 0;
+}
+.ov-epub-paginated img,
+.ov-epub-paginated svg,
+.ov-epub-paginated video {
+  max-height: calc(var(--ov-page-h, 520px) - 3.5rem);
+  max-width: 100%;
+  object-fit: contain;
+}
+/* Override both defaults and publisher @layer rules so tall blocks paginate across columns instead of clipping vertically. */
+.ov-epub-paginated figure,
+.ov-epub-paginated pre,
+.ov-epub-paginated blockquote,
+.ov-epub-paginated aside,
+.ov-epub-paginated table,
+.ov-epub-paginated tbody,
+.ov-epub-paginated .ov-epub-table-wrap,
+.ov-epub-paginated div,
+.ov-epub-paginated section {
+  break-inside: auto;
+  page-break-inside: auto;
+}
+.ov-epub-paginated tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.ov-epub-paginated thead {
+  display: table-header-group;
+}
+.ov-epub-paginated figcaption {
+  break-before: avoid;
+  page-break-before: avoid;
+}
+.ov-epub-paginated h1,
+.ov-epub-paginated h2,
+.ov-epub-paginated h3,
+.ov-epub-paginated h4 {
+  break-after: avoid;
+}
+.ov-epub-content pre {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.ov-epub-paginated pre {
+  overflow-x: visible;
+  overflow-y: visible;
+  overflow-wrap: anywhere;
+}
+.ov-epub-content img { max-width: 100%; cursor: zoom-in; }
+.ov-epub-content img[style*="height"],
+.ov-epub-content img[data-ov-eq-img] {
+  width: auto;
+}
+.ov-epub-content img[data-ov-eq-img="inline"] {
+  cursor: text;
+  border-radius: 0;
+}
+[data-theme="paper"] .ov-epub-content img[data-ov-eq-img],
+[data-theme="sepia"] .ov-epub-content img[data-ov-eq-img] {
+  mix-blend-mode: multiply;
+}
+[data-theme="dark"] .ov-epub-content img[data-ov-eq-img] {
+  filter: invert(1) hue-rotate(180deg) contrast(1.08) brightness(0.9);
+  mix-blend-mode: screen;
+}
+.ov-epub-content svg { cursor: zoom-in; }
+.ov-epub-code-wrap {
+  position: relative;
+  margin-block: 0.65em;
+  min-width: 0;
+  max-width: 100%;
+}
+.ov-epub-code-wrap > pre {
+  margin-block: 0;
+  padding-top: 2.1rem;
+}
+.ov-epub-content .ov-epub-code-wrap > pre.ov-epub-code-nowrap {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+.ov-epub-code-toolbar {
+  position: absolute;
+  inset-block-start: 0.35rem;
+  inset-inline-end: 0.4rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  z-index: 2;
+}
+.ov-epub-code-lang {
+  font-size: 10px;
+  line-height: 1.25rem;
+  font-family: ui-monospace, monospace;
+  color: var(--ov-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding-inline: 0.35rem;
+  border-radius: 0.25rem;
+  background: var(--ov-bg);
+  border: 1px solid var(--ov-border-subtle);
+  user-select: none;
+}
+.ov-epub-code-copy {
+  padding-inline: 0.5rem;
+  color: var(--ov-fg);
+  opacity: 0.9;
+}
+.ov-epub-content.ov-epub-large-scroll ov-body > [data-ov-block] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+.ov-epub-code-body {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 0.375rem;
+  background: var(--ov-surface);
+}
+.ov-epub-code-gutter {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  padding: 2.1rem 0.5rem 0.65rem 0.65rem;
+  border-inline-end: 1px solid var(--ov-border-subtle);
+  font-family: ui-monospace, monospace;
+  font-size: 0.8em;
+  line-height: inherit;
+  color: var(--ov-muted);
+  text-align: end;
+  user-select: none;
+  opacity: 0.72;
+}
+.ov-epub-code-body > pre {
+  min-width: 0;
+  flex: 1;
+  margin-block: 0;
+  padding-top: 2.1rem;
+  background: transparent;
+}
+.ov-epub-media-fallback {
+  margin-block: 0.35rem;
+  border-radius: 0.375rem;
+  border: 1px dashed var(--ov-border);
+  background: var(--ov-surface);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.78rem;
+  color: var(--ov-muted);
+}
+.ov-epub-target-flash {
+  background: var(--ov-hit-bg);
+  border-radius: 0.25rem;
+}
+mark.ov-epub-hit {
+  background: var(--ov-hit-bg);
+  color: inherit;
+  border-radius: 2px;
+  padding-inline: 1px;
+}
+mark.ov-epub-hit-active {
+  background: var(--ov-bracket-bg);
+  outline: 2px solid var(--ov-bracket-border);
+}
+.ov-epub-content table { max-width: 100%; }
+.ov-epub-table-wrap { max-width: 100%; overflow-x: auto; margin-block: 0.75em; }
+.ov-epub-content .ov-epub-table-wrap > table { width: auto; min-width: 100%; max-width: none; table-layout: auto; margin-block: 0; }
+.ov-epub-paginated .ov-epub-table-wrap {
+  overflow-x: visible;
+}
+.ov-epub-paginated .ov-epub-table-wrap > table {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  table-layout: fixed;
+}
+.ov-epub-paginated th,
+.ov-epub-paginated td {
+  overflow-wrap: anywhere;
+}
+.ov-epub-content math {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.ov-epub-paginated math {
+  break-inside: avoid;
+}
+
+/* Dark & sepia theme adaptive contrast guard for publisher-styled EPUBs (beats @layer ov-epub-pub) */
+[data-theme="dark"] .ov-epub-publisher :where(p, div, section, article, span:not(pre *, code *), li, dt, dd, h1, h2, h3, h4, h5, h6, blockquote, figcaption, td, th) {
+  color: inherit;
+  background-color: transparent;
+}
+[data-theme="dark"] .ov-epub-publisher :where(pre, code),
+[data-theme="sepia"] .ov-epub-publisher pre {
+  color: var(--ov-fg);
+  background-color: var(--ov-surface);
+}
+[data-theme="dark"] .ov-epub-publisher :where(pre, code) span {
+  background-color: transparent;
+}
+
+.ov-epub-fixed-layout svg,
+.ov-epub-fixed-layout img {
+  max-width: 100%;
+  max-height: calc(var(--ov-page-h, 85vh) - 2.5rem);
+  object-fit: contain;
+}
+
+.ov-epub-vertical {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+/* ---------- Printing ----------
+   `printReaderArticle('epub', frameWindow)` prints the frame that shows the chapter: un-clip the
+   stage and the page track so the whole chapter flows across pages, in one column, on the light
+   palette, without reader controls. */
+@media print {
+  html,
+  body,
+  .ov-epub-stage,
+  .ov-epub-stage > * {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: auto !important;
+    min-width: 0 !important;
+    overflow: visible !important;
+    background: none !important;
+  }
+  .ov-epub-chapter-nav,
+  .ov-epub-code-toolbar {
+    display: none !important;
+  }
+  .ov-epub-paginated {
+    column-count: 1 !important;
+    width: auto !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+  /* Paper is white: print with the light palette whatever the screen theme is. */
+  [data-ov-print-root] {
+    color-scheme: light;
+    --ov-bg: #ffffff;
+    --ov-chrome: #f4f5f7;
+    --ov-surface: #eceef2;
+    --ov-fg: #111827;
+    --ov-muted: #525866;
+    --ov-border: rgba(17, 24, 39, 0.16);
+    --ov-border-subtle: rgba(17, 24, 39, 0.10);
+    --ov-accent: #111827;
+    --ov-hit-bg: rgba(250, 204, 21, 0.42);
+    color: var(--ov-fg);
+  }
+  [data-ov-print-root] pre {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+    overflow: visible !important;
+  }
+  [data-ov-print-root] :is(.ov-epub-table-wrap, .ov-epub-code-wrap) {
+    overflow: visible !important;
+  }
+  [data-ov-print-root] :is(img, tr, blockquote) {
+    break-inside: avoid;
+  }
+  [data-ov-print-root] :is(h1, h2, h3, h4, h5, h6) {
+    break-after: avoid;
+  }
+}

@@ -12,6 +12,7 @@ export {
   buildMarkdownLocalImageUrl,
   buildOfficeMediaAssetUrl,
   buildPdfPageAssetUrl,
+  epubResourceCspSource,
   rewriteEpubResourceUrls,
   type PdfPageAssetOptions,
 } from './assets';

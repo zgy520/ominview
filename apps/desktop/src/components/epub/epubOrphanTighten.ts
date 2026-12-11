@@ -1,3 +1,5 @@
+import { ownerDocumentOf, ownerWindowOf } from './epubDom';
+
 const TIGHTEN_ATTR = 'data-ov-orphan-tight';
 const TIGHTEN_STEPS = ['-0.012em', '-0.024em', '-0.036em', '-0.048em'] as const;
 const MAX_TAIL_CHARS = 12;
@@ -9,7 +11,8 @@ interface LineBucket {
 }
 
 function collectTrailingCharRange(p: HTMLElement, maxChars: number): Range | null {
-  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  const doc = ownerDocumentOf(p);
+  const walker = doc.createTreeWalker(p, NodeFilter.SHOW_TEXT);
   const nodes: Array<{ node: Text; text: string }> = [];
   let node: Node | null;
   while ((node = walker.nextNode())) {
@@ -42,7 +45,7 @@ function collectTrailingCharRange(p: HTMLElement, maxChars: number): Range | nul
       if (!/\s/.test(ch)) {
         count++;
         if (count >= maxChars) {
-          const r = document.createRange();
+          const r = doc.createRange();
           r.setStart(startNode, startOffset);
           r.setEnd(endNode, endOffset);
           return r;
@@ -52,7 +55,7 @@ function collectTrailingCharRange(p: HTMLElement, maxChars: number): Range | nul
   }
 
   if (!endNode || !startNode) return null;
-  const r = document.createRange();
+  const r = doc.createRange();
   r.setStart(startNode, startOffset);
   r.setEnd(endNode, endOffset);
   return r;
@@ -99,7 +102,7 @@ function isQualifiedParagraph(p: HTMLElement): boolean {
 
 function tightenSingleParagraph(p: HTMLElement): boolean {
   if (!isQualifiedParagraph(p)) return false;
-  const style = window.getComputedStyle(p);
+  const style = ownerWindowOf(p).getComputedStyle(p);
   if (style.textAlign === 'center') return false;
   const fontSizePx = Number.parseFloat(style.fontSize) || 16;
   const isVertical = style.writingMode.startsWith('vertical');

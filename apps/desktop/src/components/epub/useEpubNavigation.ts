@@ -5,6 +5,9 @@ import type {
   EpubVerticalStepMode,
   EpubWritingMode,
 } from '../../types/engine';
+import { toTopClientPoint, toTopClientRect } from '../../utils/frameGeometry';
+import { isElementNode, ownerDocumentOf } from './epubDom';
+import { originalTargetOf } from './epubFrameDocument';
 import { captureVerticalLineAnchor, captureVisibleBlockIndex, DEFAULT_EPUB_FONT_SIZE } from './epubPagination';
 import type { EpubLoadChapter } from './useEpubChapterLoader';
 import type { EpubLayoutApi } from './useEpubLayout';
@@ -372,7 +375,10 @@ export function useEpubNavigation({
         }, 0);
         return;
       }
-      const targetEl = e.target instanceof Element ? e.target : null;
+      // Keys typed in the book arrive re-dispatched on its frame; judge them by the element that
+      // had focus inside the frame.
+      const origin = originalTargetOf(e);
+      const targetEl = isElementNode(origin) ? origin : null;
       if (
         targetEl &&
         ((targetEl as HTMLElement).isContentEditable ||
@@ -551,15 +557,19 @@ export function useEpubNavigation({
     if (writingMode === 'vertical' && verticalStepMode === 'line') return;
     const stage = stageRef.current;
     if (!stage) return;
-    const targetEl = e.target as HTMLElement | null;
+    const targetEl = isElementNode(e.target) ? e.target : null;
     if (targetEl?.closest('a, button, img, svg, input, pre, summary, [role="button"]')) {
       return;
     }
-    const sel = window.getSelection();
+    // The click may come from a book frame (its own selection and viewport): compare positions
+    // in the app's viewport.
+    const sel = targetEl ? ownerDocumentOf(targetEl).getSelection() : window.getSelection();
     if (sel && !sel.isCollapsed) return;
-    const rect = stage.getBoundingClientRect();
-    if (rect.width < 120) return;
-    const ratioX = (e.clientX - rect.left) / rect.width;
+    const rect = toTopClientRect(stage);
+    const width = rect.right - rect.left;
+    if (width < 120) return;
+    const point = toTopClientPoint(targetEl ?? stage, e.clientX, e.clientY);
+    const ratioX = (point.x - rect.left) / width;
     if (ratioX <= 0.14) {
       stepPageOrChapter(writingMode === 'vertical' ? 1 : -1);
     } else if (ratioX >= 0.86) {

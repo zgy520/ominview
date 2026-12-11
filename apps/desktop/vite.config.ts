@@ -63,9 +63,10 @@ export default defineConfig({
       RTL_SKIP_AUTO_CLEANUP: 'true',
     },
     css: {
-      // Vitest blanks every CSS import by default. The layout guard reads the hand-written
-      // project classes from `index.css?raw`, so let exactly that raw request through.
-      include: [/index\.css\?raw$/],
+      // Vitest blanks every CSS import by default. Raw stylesheet text is let through: the layout
+      // guard reads the hand-written project classes from `index.css?raw`, and EPUB book frames
+      // are written with the raw theme and reader stylesheets (`styles/*.css?raw`, ADR-006).
+      include: [/index\.css\?raw$/, /styles[\\/][\w-]+\.css\?raw$/],
     },
   },
 });

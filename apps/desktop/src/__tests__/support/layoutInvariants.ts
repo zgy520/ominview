@@ -30,6 +30,9 @@
  * `whitespace-nowrap`, `truncate`, `<pre>`) or unbreakable words of at least
  * {@link WIDE_TEXT_CHARS} characters, `w-max` content, and fixed widths of at least
  * {@link WIDE_FIXED_PX}. Layout guard tests therefore feed deliberately long data.
+ *
+ * Same-origin frames (EPUB book frames) are audited too: a frame never grows with its content,
+ * so its document is checked as a layout root of its own.
  */
 
 export type LayoutRule =
@@ -233,6 +236,15 @@ interface ElementInfo {
   style: CSSStyleDeclaration | null;
 }
 
+/** Body of a same-origin frame's document (EPUB book frames), if any. */
+function frameBodyOf(el: Element): HTMLElement | null {
+  try {
+    return (el as HTMLIFrameElement).contentDocument?.body ?? null;
+  } catch {
+    return null;
+  }
+}
+
 class LayoutAnalyzer {
   private readonly infoCache = new WeakMap<Element, ElementInfo>();
   private readonly wideCache = new WeakMap<Element, Element | null>();
@@ -274,7 +286,8 @@ class LayoutAnalyzer {
           }
         }
       });
-      const style = el instanceof HTMLElement ? el.style : null;
+      // Elements of same-origin frames come from another realm: no `instanceof HTMLElement`.
+      const style = (el as Partial<HTMLElement>).style ?? null;
       cached = { classes, style };
       this.infoCache.set(el, cached);
     }
@@ -752,6 +765,13 @@ class LayoutAnalyzer {
 
       for (const child of Array.from(el.children)) {
         visit(child, selfX, selfY);
+      }
+
+      // A frame is a replaced box of its own size: its document is a separate layout root that
+      // can never widen the frame, but must itself respect the same invariants.
+      if (el.tagName === 'IFRAME') {
+        const inner = frameBodyOf(el);
+        if (inner) visit(inner, false, false);
       }
     };
     visit(root, false, false);

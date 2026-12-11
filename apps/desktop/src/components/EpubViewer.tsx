@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
+import { printReaderArticle } from '../utils/readerPrint';
 import { IconChevronLeft, IconChevronRight } from './Icons';
 import { ViewerStatusItems } from './ShellSlots';
 import { EpubChapterStage } from './epub/EpubChapterStage';
@@ -46,6 +47,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const tocPanelRef = useRef<HTMLElement | null>(null);
   const [sidebarTab, setSidebarTab] = useState<EpubSidebarTab>('toc');
   const [propertiesOpen, setPropertiesOpen] = useState<boolean>(false);
+  // Bumped whenever a book frame of the stage has prepared its document: effects that work on the
+  // chapter DOM re-run once content can exist in a newly mounted frame (ADR-006).
+  const [frameEpoch, bumpFrameEpoch] = useReducer((n: number) => n + 1, 0);
 
   const view = useEpubViewState(tab);
   const pos = useEpubPositionState(view.savedView, view.initialAnchorSpine);
@@ -70,6 +74,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     footnote: footnotes.footnote,
     footnoteOpenedAtRef: footnotes.footnoteOpenedAtRef,
     closeFootnote: footnotes.closeFootnote,
+    frameEpoch,
   });
 
   const processedHtml = useMemo(() => {
@@ -94,6 +99,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     missingAnchorToast: pos.missingAnchorToast,
     setMissingAnchorToast: pos.setMissingAnchorToast,
     setLayoutTick: pos.setLayoutTick,
+    frameEpoch,
   });
 
   const searchApi = useEpubSearchSync({
@@ -102,6 +108,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     spineIndex,
     chapter,
     processedHtml,
+    processedCss,
     stageRef: pos.stageRef,
     contentRef: pos.contentRef,
     stageWidth: pos.stageSize.w,
@@ -111,6 +118,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     focusElementInStage: layoutApi.focusElementInStage,
     openFootnote: footnotes.openFootnote,
     loadChapter,
+    frameEpoch,
   });
 
   useEpubPersistence({ docId: tab.doc_id, view, pos, book, chapter });
@@ -143,6 +151,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     chapterCacheRef: loader.chapterCacheRef,
     cacheChapter: loader.cacheChapter,
     footnoteDisplay: view.footnoteDisplay,
+    styleMode,
     footnotes,
     navigateWithHistory,
   });
@@ -208,7 +217,6 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       data-testid="epub-viewer-root"
       className="relative flex min-h-0 flex-1 flex-col"
     >
-      {processedCss && <style data-testid="epub-publisher-style">{processedCss}</style>}
       {chapter && book && (
         <div data-testid="epub-live-status" className="sr-only" aria-live="polite">
           {isPaginated
@@ -408,6 +416,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             bookLanguage={book?.language}
             loadError={loadError}
             processedHtml={processedHtml}
+            processedCss={processedCss}
             fxlPartnerChapter={loader.fxlPartnerChapter}
             isFixedLayout={isFixedLayout}
             isPaginated={isPaginated}
@@ -421,6 +430,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             onStageLoad={() => {
               if (isPaginated) pos.setLayoutTick((n) => n + 1);
             }}
+            onFrameReady={bumpFrameEpoch}
             loadChapter={loadChapter}
           />
         </div>
@@ -473,6 +483,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
       {footnote && (
         <EpubFootnotePopover
+          docId={tab.doc_id}
           footnote={footnote}
           boundsRef={viewerRootRef}
           onJumpToSource={() => {
@@ -517,6 +528,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
       {content.lightboxMedia && (
         <EpubImageLightbox
+          docId={tab.doc_id}
           media={content.lightboxMedia}
           onClose={() => content.setLightboxMedia(null)}
         />
@@ -571,6 +583,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         setSearchOpen={setSearchOpen}
         searchInputRef={search.searchInputRef}
         onOpenProperties={() => setPropertiesOpen(true)}
+        onPrint={() =>
+          // The chapter is printed from its own frame, with the frame's print rules.
+          printReaderArticle('epub', pos.contentRef.current?.ownerDocument.defaultView ?? window)
+        }
       />
 
       {/* Document-Specific Bottom Status Items */}

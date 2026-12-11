@@ -528,6 +528,7 @@
     "copied_code": "コピー済み",
     "print": "この章を印刷",
     "lightbox_close": "図表プレビューを閉じる",
+    "book_frame": "書籍の本文",
     "search_toggle": "書籍内検索 (Ctrl+F)",
     "search_placeholder": "書籍内を検索...",
     "search_case_sensitive": "大文字・小文字を区別",

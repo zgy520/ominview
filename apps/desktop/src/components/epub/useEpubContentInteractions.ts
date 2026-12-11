@@ -1,6 +1,12 @@
 import { useState, type MouseEvent, type MutableRefObject, type RefObject } from 'react';
 import { engineClient, rewriteEpubResourceUrls } from '../../services/engineClient';
-import type { EpubBookInfo, EpubChapterContent, EpubFootnoteDisplay } from '../../types/engine';
+import type {
+  EpubBookInfo,
+  EpubChapterContent,
+  EpubFootnoteDisplay,
+  EpubStyleMode,
+} from '../../types/engine';
+import { toTopClientPoint } from '../../utils/frameGeometry';
 import {
   extractFootnoteHtml,
   extractXrefPeekHtml,
@@ -8,6 +14,7 @@ import {
   isXrefAnchor,
   resolveSelectionBlockAndOffset,
 } from './epubContentLinks';
+import { ownerDocumentOf } from './epubDom';
 import { rectOfElement } from './EpubFootnotePopover';
 import { findPopupFootnoteContainer } from './epubFootnotes';
 import type { EpubLightboxMedia } from './EpubImageLightbox';
@@ -24,6 +31,7 @@ interface EpubContentInteractionsOptions {
   chapterCacheRef: MutableRefObject<{ docId: number; map: Map<number, EpubChapterContent> }>;
   cacheChapter: (ch: EpubChapterContent) => void;
   footnoteDisplay: EpubFootnoteDisplay;
+  styleMode: EpubStyleMode;
   footnotes: EpubFootnotesApi;
   navigateWithHistory: (
     targetSpine: number,
@@ -43,6 +51,7 @@ export function useEpubContentInteractions({
   chapterCacheRef,
   cacheChapter,
   footnoteDisplay,
+  styleMode,
   footnotes,
   navigateWithHistory,
 }: EpubContentInteractionsOptions) {
@@ -57,6 +66,10 @@ export function useEpubContentInteractions({
   const [lightboxMedia, setLightboxMedia] = useState<EpubLightboxMedia | null>(null);
   const [selectionMenu, setSelectionMenu] = useState<EpubSelectionMenuState | null>(null);
 
+  /** Publisher stylesheet a note from `source` is shown with in its pop-up. */
+  const noteCssOf = (source: EpubChapterContent | null | undefined): string =>
+    styleMode === 'publisher' && source?.css ? rewriteEpubResourceUrls(source.css, docId) : '';
+
   async function tryOpenFootnote(
     anchorEl: HTMLAnchorElement,
     targetSpine: number,
@@ -67,7 +80,7 @@ export function useEpubContentInteractions({
     if (!fragPart) return false;
     const label = (anchorEl.textContent ?? '').trim();
     const extractor = mode === 'xref' ? extractXrefPeekHtml : extractFootnoteHtml;
-    const show = (source: ParentNode, root: EpubChapterContent['root']): boolean => {
+    const show = (source: ParentNode, sourceChapter: EpubChapterContent | null | undefined): boolean => {
       const noteHtml = extractor(source, fragPart);
       if (!noteHtml) return false;
       // A hover peek resolved after the pointer already left its reference stays closed.
@@ -83,25 +96,26 @@ export function useEpubContentInteractions({
           trigger,
           anchorRect: anchorEl.isConnected ? rectOfElement(anchorEl) : null,
           targetHidden: footnoteDisplay === 'popup' && findPopupFootnoteContainer(target) !== null,
-          root,
+          root: sourceChapter?.root,
+          css: noteCssOf(sourceChapter),
         },
         anchorEl,
       );
       return true;
     };
     if (targetSpine === spineIndex && contentRef.current) {
-      return show(contentRef.current, chapter?.root);
+      return show(contentRef.current, chapter);
     }
     const cached = chapterCacheRef.current.map.get(targetSpine);
     if (cached) {
       const rewritten = rewriteEpubResourceUrls(cached.html, docId);
-      return show(new DOMParser().parseFromString(rewritten, 'text/html'), cached.root);
+      return show(new DOMParser().parseFromString(rewritten, 'text/html'), cached);
     }
     try {
       const targetChapter = await engineClient.epubReadChapter(docId, targetSpine);
       cacheChapter(targetChapter);
       const rewritten = rewriteEpubResourceUrls(targetChapter.html, docId);
-      return show(new DOMParser().parseFromString(rewritten, 'text/html'), targetChapter.root);
+      return show(new DOMParser().parseFromString(rewritten, 'text/html'), targetChapter);
     } catch {
       // Fallback to chapter navigation
     }
@@ -229,7 +243,8 @@ export function useEpubContentInteractions({
 
   function handleContentContextMenu(e: MouseEvent<HTMLElement>) {
     const article = contentRef.current;
-    const sel = window.getSelection();
+    // The chapter has its own document (book frame), hence its own selection.
+    const sel = article ? ownerDocumentOf(article).getSelection() : null;
     if (!article || !sel || sel.isCollapsed) return;
     const selectedText = sel.toString().trim();
     if (!selectedText) return;
@@ -240,9 +255,11 @@ export function useEpubContentInteractions({
     const { blockIndex: blk, charOffset } = range
       ? resolveSelectionBlockAndOffset(article, range)
       : { blockIndex, charOffset: 0 };
+    // The menu is drawn by the app, over the frame.
+    const point = toTopClientPoint(article, e.clientX, e.clientY);
     setSelectionMenu({
-      x: e.clientX,
-      y: e.clientY,
+      x: point.x,
+      y: point.y,
       text: selectedText,
       blockIndex: blk,
       charOffset,

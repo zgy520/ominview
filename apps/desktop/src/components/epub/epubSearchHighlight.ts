@@ -33,10 +33,11 @@ function escapeRegExp(s: string): string {
 }
 
 export function unwrapEpubSearchMarks(root: HTMLElement): void {
+  const doc = root.ownerDocument;
   for (const mark of Array.from(root.querySelectorAll('mark.ov-epub-hit'))) {
     const parent = mark.parentNode;
     if (!parent) continue;
-    parent.replaceChild(document.createTextNode(mark.textContent ?? ''), mark);
+    parent.replaceChild(doc.createTextNode(mark.textContent ?? ''), mark);
     parent.normalize();
   }
 }
@@ -136,6 +137,8 @@ export function applyEpubSearchMarks(
   }
 
   const blockEls = Array.from(root.querySelectorAll<HTMLElement>('[data-ov-block]'));
+  // Marks are created by the chapter's own document (its book frame).
+  const doc = root.ownerDocument;
   const targets =
     blockEls.length > 0
       ? blockEls.map((el) => ({ el, isScopedBlock: true }))
@@ -198,7 +201,7 @@ export function applyEpubSearchMarks(
       if (!textNode.parentNode || slices.length === 0) continue;
       slices.sort((a, b) => a.start - b.start);
 
-      const frag = document.createDocumentFragment();
+      const frag = doc.createDocumentFragment();
       let cursor = 0;
       for (const slice of slices) {
         if (allMarks.length >= maxMarks) break;
@@ -206,9 +209,9 @@ export function applyEpubSearchMarks(
         const e = Math.min(raw.length, slice.end);
         if (e <= s) continue;
         if (s > cursor) {
-          frag.appendChild(document.createTextNode(raw.slice(cursor, s)));
+          frag.appendChild(doc.createTextNode(raw.slice(cursor, s)));
         }
-        const mark = document.createElement('mark');
+        const mark = doc.createElement('mark');
         mark.className = 'ov-epub-hit';
         mark.setAttribute('data-testid', 'epub-search-hit');
         mark.setAttribute('data-ov-hit-occ', String(slice.occIndex));
@@ -218,7 +221,7 @@ export function applyEpubSearchMarks(
         cursor = e;
       }
       if (cursor < raw.length) {
-        frag.appendChild(document.createTextNode(raw.slice(cursor)));
+        frag.appendChild(doc.createTextNode(raw.slice(cursor)));
       }
       textNode.parentNode.replaceChild(frag, textNode);
     }

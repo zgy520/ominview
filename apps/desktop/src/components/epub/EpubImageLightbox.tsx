@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { EpubFrame } from './EpubFrame';
 
 export type EpubLightboxMedia =
   | { kind: 'img'; src: string; alt: string }
   | { kind: 'svg'; html: string; alt: string };
 
 interface EpubImageLightboxProps {
+  /** Book the figure belongs to (an SVG figure's frame may load that book's resources only). */
+  docId: number;
   media: EpubLightboxMedia;
   onClose: () => void;
 }
 
-export function EpubImageLightbox({ media, onClose }: EpubImageLightboxProps) {
+export function EpubImageLightbox({ docId, media, onClose }: EpubImageLightboxProps) {
   const { t } = useTranslation('common');
   const [zoomed, setZoomed] = useState(false);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -74,10 +77,19 @@ export function EpubImageLightbox({ media, onClose }: EpubImageLightboxProps) {
             }
           />
         ) : (
-          <div
-            className="min-w-[320px] rounded-lg bg-white p-4 text-slate-900 shadow-2xl"
-            dangerouslySetInnerHTML={{ __html: media.html }}
-          />
+          // A figure drawn by the book stays in a book frame: its own document, the book's
+          // resource policy, no scripts (ADR-006).
+          <EpubFrame
+            docId={docId}
+            variant="media"
+            title={media.alt || t('epub_viewer.book_frame')}
+            testId="epub-lightbox-frame"
+            className={`block rounded-lg shadow-2xl ${
+              zoomed ? 'h-[90vh] w-[95vw]' : 'h-[min(85vh,45rem)] w-[min(92vw,60rem)]'
+            }`}
+          >
+            <div className="ov-epub-media" dangerouslySetInnerHTML={{ __html: media.html }} />
+          </EpubFrame>
         )}
       </div>
       {media.alt && (

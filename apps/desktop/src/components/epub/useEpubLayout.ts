@@ -13,6 +13,8 @@ import { useEpubScrollSync, type EpubScrollSyncOptions } from './useEpubScrollSy
 
 interface EpubLayoutOptions extends EpubScrollSyncOptions {
   searchOpen: boolean;
+  /** Changes when a book frame of the stage becomes ready (see EpubViewer). */
+  frameEpoch: number;
 }
 
 /**
@@ -21,7 +23,7 @@ interface EpubLayoutOptions extends EpubScrollSyncOptions {
  * `useEpubScrollSync`.
  */
 export function useEpubLayout(options: EpubLayoutOptions) {
-  const { view, pos, chapter, isPaginated, searchOpen } = options;
+  const { view, pos, chapter, isPaginated, searchOpen, frameEpoch } = options;
   const {
     layout,
     writingMode,
@@ -101,7 +103,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     }
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tocOpen, layout, writingMode, marginLevel, searchOpen, splitOpen]);
+  }, [tocOpen, layout, writingMode, marginLevel, searchOpen, splitOpen, frameEpoch]);
 
   // Re-paginate when chapter article dimensions change (e.g. async image/font loads)
   useEffect(() => {
@@ -121,8 +123,10 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       ro.observe(article);
     }
     let cancelled = false;
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      void document.fonts.ready.then(() => {
+    // Book fonts load in the chapter's own frame document.
+    const fonts = article.ownerDocument.fonts as FontFaceSet | undefined;
+    if (fonts?.ready) {
+      void fonts.ready.then(() => {
         if (!cancelled) bump();
       });
     }
@@ -132,7 +136,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapter, isPaginated, styleMode]);
+  }, [chapter, isPaginated, styleMode, frameEpoch]);
 
   // Apply CFI / fragment scroll and compute paginated page counts after chapter renders
   useEffect(() => {
@@ -241,7 +245,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
         !pendingTarget && !pageEdge && reflowChanged && stableBlk > 0
           ? article.querySelector<HTMLElement>(`[data-ov-block="${stableBlk}"]`)
           : null;
-      if (pendingTarget instanceof HTMLElement) {
+      if (pendingTarget !== null && pendingTarget !== 'start') {
         focusElementInStage(pendingTarget, count, pageStride, false);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride, false);
@@ -275,7 +279,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
         !pendingTarget && !pageEdge && reflowChanged && blockIndexRef.current > 0
           ? article.querySelector<HTMLElement>(`[data-ov-block="${blockIndexRef.current}"]`)
           : null;
-      if (pendingTarget instanceof HTMLElement) {
+      if (pendingTarget !== null && pendingTarget !== 'start') {
         focusElementInStage(pendingTarget, count, pageStride);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride);
@@ -331,7 +335,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
           : null;
       pendingVerticalRestoreRef.current = null;
       const pendingTarget = findPendingTarget();
-      if (pendingTarget instanceof HTMLElement) {
+      if (pendingTarget !== null && pendingTarget !== 'start') {
         pendingTarget.scrollIntoView?.({ block: 'start' });
       } else if (pageEdge === 'end' && writingMode === 'horizontal') {
         // Continuing backwards from the next chapter (PageUp at its top).
@@ -379,6 +383,7 @@ export function useEpubLayout(options: EpubLayoutOptions) {
     stageSize.w,
     stageSize.h,
     layoutTick,
+    frameEpoch,
     scrollToPage,
     scrollToVerticalPixel,
     focusElementInStage,

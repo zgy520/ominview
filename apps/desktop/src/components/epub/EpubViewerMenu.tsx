@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EpubBookInfo, EpubChapterContent, EpubLayoutMode } from '../../types/engine';
-import { printReaderArticle } from '../../utils/readerPrint';
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -38,6 +37,8 @@ interface EpubViewerMenuProps {
   setSearchOpen: Dispatch<SetStateAction<boolean>>;
   searchInputRef: RefObject<HTMLInputElement | null>;
   onOpenProperties: () => void;
+  /** Prints the current chapter. */
+  onPrint: () => void;
 }
 
 /** The reader's controls in the shell menu bar, including the appearance popover. */
@@ -55,6 +56,7 @@ export function EpubViewerMenu({
   setSearchOpen,
   searchInputRef,
   onOpenProperties,
+  onPrint,
 }: EpubViewerMenuProps) {
   const { t, i18n } = useTranslation('common');
   const [typographyOpen, setTypographyOpen] = useState<boolean>(false);
@@ -416,7 +418,7 @@ export function EpubViewerMenu({
         type="button"
         data-testid="epub-print-btn"
         disabled={!chapter}
-        onClick={() => printReaderArticle('epub')}
+        onClick={onPrint}
         aria-label={t('epub_viewer.print')}
         title={t('epub_viewer.print')}
         className="ov-btn-ghost"

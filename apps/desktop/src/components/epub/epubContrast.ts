@@ -1,3 +1,5 @@
+import { ownerWindowOf } from './epubDom';
+
 function parseRgb(str: string | null | undefined): [number, number, number, number] | null {
   if (!str || str === 'transparent') return null;
   const m = str.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
@@ -87,10 +89,10 @@ function clampColorForBackground(
   return `rgb(${best[0]}, ${best[1]}, ${best[2]})`;
 }
 
-function effectiveBackgroundLum(el: HTMLElement, defaultLum: number): number {
+function effectiveBackgroundLum(el: HTMLElement, defaultLum: number, view: Window): number {
   let cur: HTMLElement | null = el;
   while (cur) {
-    const bg = parseRgb(window.getComputedStyle(cur).backgroundColor);
+    const bg = parseRgb(view.getComputedStyle(cur).backgroundColor);
     if (bg && bg[3] >= 0.2) {
       return relativeLuminance(bg[0], bg[1], bg[2]);
     }
@@ -126,9 +128,11 @@ export function applyEpubThemeContrastGuard(
     return;
   }
 
-  const rootBg = parseRgb(window.getComputedStyle(root).backgroundColor);
+  // Styles are computed by the chapter's own document (its book frame).
+  const view = ownerWindowOf(root);
+  const rootBg = parseRgb(view.getComputedStyle(root).backgroundColor);
   const stageBg = root.parentElement
-    ? parseRgb(window.getComputedStyle(root.parentElement).backgroundColor)
+    ? parseRgb(view.getComputedStyle(root.parentElement).backgroundColor)
     : null;
   const fallbackBg =
     rootBg && rootBg[3] > 0.2
@@ -147,7 +151,7 @@ export function applyEpubThemeContrastGuard(
   if (isDarkTheme && styleMode === 'publisher') {
     for (const el of nodes) {
       if (el.closest('mark, button, .ov-epub-code-toolbar')) continue;
-      const bg = parseRgb(window.getComputedStyle(el).backgroundColor);
+      const bg = parseRgb(view.getComputedStyle(el).backgroundColor);
       if (!bg || bg[3] < 0.25) continue;
       const lum = relativeLuminance(bg[0], bg[1], bg[2]);
       if (lum > 0.45) {
@@ -165,11 +169,11 @@ export function applyEpubThemeContrastGuard(
   const minContrast = 4.55;
   for (const el of nodes) {
     if (el.closest('mark, button, .ov-epub-code-toolbar, svg, math')) continue;
-    const cs = window.getComputedStyle(el);
+    const cs = view.getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
     const fg = parseRgb(cs.color);
     if (!fg || fg[3] < 0.15) continue;
-    const bgLum = effectiveBackgroundLum(el, defaultBgLum);
+    const bgLum = effectiveBackgroundLum(el, defaultBgLum, view);
     const fgLum = relativeLuminance(fg[0], fg[1], fg[2]);
     if (contrastRatio(fgLum, bgLum) >= minContrast) continue;
 

@@ -8,6 +8,7 @@ import type {
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
 import type { EpubChapterContent } from '../../types/engine';
+import { EpubFrame } from './EpubFrame';
 import {
   COLUMN_GAP,
   computeFontStack,
@@ -28,6 +29,8 @@ interface EpubChapterStageProps {
   bookLanguage: string | undefined;
   loadError: EpubLoadError | null;
   processedHtml: string;
+  /** Publisher stylesheet of `chapter` (empty in clean mode). */
+  processedCss: string;
   fxlPartnerChapter: EpubChapterContent | null;
   isFixedLayout: boolean;
   isPaginated: boolean;
@@ -39,6 +42,8 @@ interface EpubChapterStageProps {
   onStageScroll: () => void;
   onStageWheel: (e: WheelEvent<HTMLDivElement>) => void;
   onStageLoad: (e: SyntheticEvent<HTMLDivElement>) => void;
+  /** A book frame of the stage finished preparing its document (content can now render). */
+  onFrameReady: () => void;
   loadChapter: EpubLoadChapter;
 }
 
@@ -47,6 +52,11 @@ type ArticleStyle = CSSProperties & Record<string, string | number | undefined>;
 /**
  * The reading stage: the scroll container and the chapter article for each layout (fixed
  * layout with optional spread, horizontal or vertical pages, continuous scroll).
+ *
+ * Book content lives in sandboxed frames (ADR-006). Reflowable chapters render, together with the
+ * stage element that scrolls them, into one frame that fills the reading area and stays mounted
+ * across chapters and layouts. Fixed-layout pages each get a frame of their own inside a stage of
+ * the app document.
  */
 export function EpubChapterStage({
   docId,
@@ -57,6 +67,7 @@ export function EpubChapterStage({
   bookLanguage,
   loadError,
   processedHtml,
+  processedCss,
   fxlPartnerChapter,
   isFixedLayout,
   isPaginated,
@@ -68,6 +79,7 @@ export function EpubChapterStage({
   onStageScroll,
   onStageWheel,
   onStageLoad,
+  onFrameReady,
   loadChapter,
 }: EpubChapterStageProps) {
   const { t } = useTranslation('common');
@@ -94,7 +106,8 @@ export function EpubChapterStage({
   const paginatedColumnHeight = computePaginatedColumnHeight(stageSize.h, fontSize, lineHeight);
   const fontStack = computeFontStack(fontFamily);
   const publisherClass = styleMode === 'publisher' ? 'ov-epub-publisher' : '';
-  // Reader settings consumed by the `ov-epub-reader` layer (index.css) on reflowable articles.
+  const frameTitle = chapter?.title || t('epub_viewer.book_frame');
+  // Reader settings consumed by the `ov-epub-reader` layer (epubReader.css) on reflowable articles.
   const readerTextAttrs: Record<`data-${string}`, string | undefined> = {
     'data-ov-reflow': '',
     'data-ov-font': fontStack ? 'override' : undefined,
@@ -117,21 +130,33 @@ export function EpubChapterStage({
   const contentDir = writingMode === 'horizontal' && textDirection === 'rtl' ? 'rtl' : undefined;
   const isLargeChapterScroll = !isPaginated && (chapter?.html.length ?? 0) >= 350_000;
   const { onClick, onMouseOver, onMouseOut, onContextMenu } = contentHandlers;
+  // The chapter-end buttons follow the app's reading direction, not the book's.
+  const uiDir = typeof document !== 'undefined' ? document.documentElement.dir || undefined : undefined;
 
   function renderFixedLayout(current: EpubChapterContent) {
     if (!current.fixed_viewport) {
       return (
-        <article
-          ref={contentRef}
-          data-testid="epub-chapter-article"
-          data-ov-print-root=""
-          lang={lang}
-          onClick={onClick}
-          onContextMenu={onContextMenu}
-          className={`ov-epub-content ov-epub-fixed-layout ${publisherClass} mx-auto flex min-h-full items-center-safe justify-center-safe p-4`}
-          style={{ '--ov-page-h': `${Math.max(240, stageSize.h)}px` } as ArticleStyle}
-          dangerouslySetInnerHTML={{ __html: processedHtml }}
-        />
+        <EpubFrame
+          docId={docId}
+          variant="flow"
+          title={frameTitle}
+          className="block h-full w-full"
+          publisherCss={processedCss}
+          publisherCssTestId="epub-publisher-style"
+          onDocument={onFrameReady}
+        >
+          <article
+            ref={contentRef}
+            data-testid="epub-chapter-article"
+            data-ov-print-root=""
+            lang={lang}
+            onClick={onClick}
+            onContextMenu={onContextMenu}
+            className={`ov-epub-content ov-epub-fixed-layout ov-epub-fxl-flow ${publisherClass}`}
+            style={{ '--ov-page-h': `${Math.max(240, stageSize.h)}px` } as ArticleStyle}
+            dangerouslySetInnerHTML={{ __html: processedHtml }}
+          />
+        </EpubFrame>
       );
     }
     const [vpW, vpH] = current.fixed_viewport;
@@ -142,6 +167,10 @@ export function EpubChapterStage({
             fxlPartnerChapter.root,
           )
         : null;
+    const partnerCss =
+      partnerHtml && fxlPartnerChapter?.css && styleMode === 'publisher'
+        ? rewriteEpubResourceUrls(fxlPartnerChapter.css, docId)
+        : '';
     const hasPair = Boolean(partnerHtml && fxlPartnerChapter);
     const pairVpW = fxlPartnerChapter?.fixed_viewport?.[0] ?? vpW;
     const pairVpH = fxlPartnerChapter?.fixed_viewport?.[1] ?? vpH;
@@ -166,24 +195,34 @@ export function EpubChapterStage({
             height: `${Math.round(vpH * scale)}px`,
           }}
         >
-          <article
-            ref={contentRef}
-            data-testid="epub-chapter-article"
-            data-ov-print-root=""
-            lang={lang}
-            onClick={onClick}
-            onContextMenu={onContextMenu}
-            className={`ov-epub-content ov-epub-fixed-layout ${publisherClass}`}
-            style={{
-              width: `${vpW}px`,
-              height: `${vpH}px`,
-              transform: `scale(${scale})`,
-              transformOrigin: 'top left',
-            }}
-            dangerouslySetInnerHTML={{ __html: processedHtml }}
-          />
+          <EpubFrame
+            docId={docId}
+            variant="page"
+            title={frameTitle}
+            className="block h-full w-full"
+            publisherCss={processedCss}
+            publisherCssTestId="epub-publisher-style"
+            onDocument={onFrameReady}
+          >
+            <article
+              ref={contentRef}
+              data-testid="epub-chapter-article"
+              data-ov-print-root=""
+              lang={lang}
+              onClick={onClick}
+              onContextMenu={onContextMenu}
+              className={`ov-epub-content ov-epub-fixed-layout ${publisherClass}`}
+              style={{
+                width: `${vpW}px`,
+                height: `${vpH}px`,
+                transform: `scale(${scale})`,
+                transformOrigin: 'top left',
+              }}
+              dangerouslySetInnerHTML={{ __html: processedHtml }}
+            />
+          </EpubFrame>
         </div>
-        {hasPair && partnerHtml && (
+        {hasPair && partnerHtml && fxlPartnerChapter && (
           <div
             data-testid="epub-fxl-canvas-partner"
             className="relative shrink-0 overflow-hidden rounded border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] shadow-sm"
@@ -192,18 +231,27 @@ export function EpubChapterStage({
               height: `${Math.round(pairVpH * scale)}px`,
             }}
           >
-            <article
-              lang={lang}
-              onClick={onClick}
-              className={`ov-epub-content ov-epub-fixed-layout ${publisherClass}`}
-              style={{
-                width: `${pairVpW}px`,
-                height: `${pairVpH}px`,
-                transform: `scale(${scale})`,
-                transformOrigin: 'top left',
-              }}
-              dangerouslySetInnerHTML={{ __html: partnerHtml }}
-            />
+            <EpubFrame
+              docId={docId}
+              variant="page"
+              title={fxlPartnerChapter.title || t('epub_viewer.book_frame')}
+              className="block h-full w-full"
+              publisherCss={partnerCss}
+              onDocument={onFrameReady}
+            >
+              <article
+                lang={lang}
+                onClick={onClick}
+                className={`ov-epub-content ov-epub-fixed-layout ${publisherClass}`}
+                style={{
+                  width: `${pairVpW}px`,
+                  height: `${pairVpH}px`,
+                  transform: `scale(${scale})`,
+                  transformOrigin: 'top left',
+                }}
+                dangerouslySetInnerHTML={{ __html: partnerHtml }}
+              />
+            </EpubFrame>
           </div>
         )}
       </div>
@@ -214,7 +262,6 @@ export function EpubChapterStage({
     return (
       <div
         data-testid="epub-paginated-track"
-        className="shrink-0"
         style={{
           minWidth: trackWidth ? `${trackWidth}px` : undefined,
           height: `${Math.max(240, stageSize.h)}px`,
@@ -258,7 +305,6 @@ export function EpubChapterStage({
     return (
       <div
         data-testid="epub-paginated-track"
-        className="shrink-0"
         style={{
           minWidth: verticalStepMode === 'page' && trackWidth ? `${trackWidth}px` : undefined,
           height: `${Math.max(240, stageSize.h)}px`,
@@ -293,6 +339,7 @@ export function EpubChapterStage({
   }
 
   function renderScroll(current: EpubChapterContent) {
+    const horizontalScroll = !isPaginated && writingMode === 'horizontal';
     return (
       <>
         <article
@@ -310,11 +357,11 @@ export function EpubChapterStage({
             writingMode === 'vertical' ? 'ov-epub-vertical' : ''
           } ${isPaginated ? 'ov-epub-paginated' : ''} ${
             isLargeChapterScroll ? 'ov-epub-large-scroll' : ''
-          } ${!isPaginated && writingMode === 'horizontal' ? 'mx-auto px-9 pb-6 pt-5' : ''}`}
+          } ${horizontalScroll ? 'ov-epub-scroll-article' : ''}`}
           style={
             {
               ...readerTextStyle,
-              ...(!isPaginated && writingMode === 'horizontal'
+              ...(horizontalScroll
                 ? {
                     maxWidth: computeMeasureMaxWidth(measureWidth) ?? 'none',
                     paddingBlock: `${padPx}px`,
@@ -335,10 +382,11 @@ export function EpubChapterStage({
           }
           dangerouslySetInnerHTML={{ __html: processedHtml }}
         />
-        {!isPaginated && writingMode === 'horizontal' && (
+        {horizontalScroll && (
           <div
             data-testid="epub-scroll-chapter-nav"
-            className="mx-auto flex items-center justify-between gap-3 border-t border-[var(--ov-border-subtle)] px-9 py-4 text-xs"
+            dir={uiDir}
+            className="ov-epub-chapter-nav"
             style={{ maxWidth: computeMeasureMaxWidth(measureWidth) ?? 'none' }}
           >
             <button
@@ -348,7 +396,7 @@ export function EpubChapterStage({
               onClick={() =>
                 current.prev_index !== null && void loadChapter(current.prev_index, 0, null, 'start')
               }
-              className="ov-btn-ghost border border-[var(--ov-border)] px-3 py-1"
+              className="ov-epub-nav-btn"
             >
               ← {t('epub_viewer.prev_chapter')}
             </button>
@@ -359,7 +407,7 @@ export function EpubChapterStage({
               onClick={() =>
                 current.next_index !== null && void loadChapter(current.next_index, 0, null, 'start')
               }
-              className="ov-btn-ghost border border-[var(--ov-border)] px-3 py-1"
+              className="ov-epub-nav-btn"
             >
               {t('epub_viewer.next_chapter')} →
             </button>
@@ -392,11 +440,19 @@ export function EpubChapterStage({
       );
     }
     return (
-      <div className="flex h-full items-center justify-center text-sm text-[var(--ov-muted)]">
+      <div className="flex h-full w-full items-center justify-center text-sm text-[var(--ov-muted)]">
         {t('epub_viewer.loading')}
       </div>
     );
   }
+
+  const stageOverflowClass =
+    isPaginated || writingMode === 'vertical'
+      ? 'overflow-x-auto overflow-y-hidden'
+      : 'overflow-y-auto overflow-x-hidden';
+  const stageModifiers = `${hidePaginatedScrollbar ? ' ov-scrollbar-none' : ''}${
+    chapter && writingMode === 'vertical' && !isFixedLayout ? ' ov-epub-vertical' : ''
+  }`;
 
   return (
     <div
@@ -410,33 +466,52 @@ export function EpubChapterStage({
           : undefined
       }
     >
-      <div
-        ref={stageRef}
-        data-testid="epub-reading-stage"
-        onClick={onStageClick}
-        onScroll={onStageScroll}
-        onWheel={onStageWheel}
-        onLoadCapture={onStageLoad}
-        className={`min-h-0 min-w-0 flex-1 ${
-          isPaginated
-            ? 'overflow-x-auto overflow-y-hidden'
-            : writingMode === 'vertical'
-              ? 'overflow-x-auto overflow-y-hidden'
-              : 'overflow-y-auto overflow-x-hidden'
-        }${hidePaginatedScrollbar ? ' ov-scrollbar-none' : ''}${
-          chapter && writingMode === 'vertical' && !isFixedLayout ? ' ov-epub-vertical' : ''
-        }`}
-      >
-        {!chapter
-          ? renderEmpty()
-          : isFixedLayout
-            ? renderFixedLayout(chapter)
-            : isPaginated && writingMode === 'horizontal'
-              ? renderHorizontalPages()
-              : isPaginated && writingMode === 'vertical'
-                ? renderVerticalPages()
-                : renderScroll(chapter)}
-      </div>
+      {isFixedLayout ? (
+        <div
+          ref={stageRef}
+          data-testid="epub-reading-stage"
+          onClick={onStageClick}
+          onScroll={onStageScroll}
+          onWheel={onStageWheel}
+          onLoadCapture={onStageLoad}
+          className={`min-h-0 min-w-0 flex-1 ${stageOverflowClass}${stageModifiers}`}
+        >
+          {chapter ? renderFixedLayout(chapter) : renderEmpty()}
+        </div>
+      ) : (
+        <>
+          {!chapter && renderEmpty()}
+          <EpubFrame
+            key={docId}
+            docId={docId}
+            variant="stage"
+            title={frameTitle}
+            hidden={!chapter}
+            testId="epub-stage-frame"
+            className="block min-h-0 min-w-0 flex-1"
+            publisherCss={processedCss}
+            publisherCssTestId="epub-publisher-style"
+            onDocument={onFrameReady}
+          >
+            <div
+              ref={stageRef}
+              data-testid="epub-reading-stage"
+              onClick={onStageClick}
+              onScroll={onStageScroll}
+              onWheel={onStageWheel}
+              onLoadCapture={onStageLoad}
+              className={`ov-epub-stage ${stageOverflowClass}${stageModifiers}`}
+            >
+              {chapter &&
+                (isPaginated && writingMode === 'horizontal'
+                  ? renderHorizontalPages()
+                  : isPaginated && writingMode === 'vertical'
+                    ? renderVerticalPages()
+                    : renderScroll(chapter))}
+            </div>
+          </EpubFrame>
+        </>
+      )}
     </div>
   );
 }

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isElementNode } from './epubDom';
 import type { EpubFootnoteData } from './EpubFootnotePopover';
+import { originalTargetOf } from './epubFrameDocument';
 
 /** Grace period for moving the pointer from a reference onto its hover pop-up. */
 const FOOTNOTE_HOVER_CLOSE_MS = 280;
@@ -67,12 +69,15 @@ export function useEpubFootnotes() {
     }, FOOTNOTE_HOVER_CLOSE_MS);
   }, [cancelFootnoteHoverClose]);
 
-  // Clicked and search pop-ups close when the reader clicks elsewhere.
+  // Clicked and search pop-ups close when the reader clicks elsewhere. Presses inside a book frame
+  // arrive re-dispatched on the frame; judge them by the element pressed inside it.
   useEffect(() => {
     if (!footnote || footnote.trigger === 'hover') return;
     const onPointerDown = (e: globalThis.MouseEvent) => {
-      const target = e.target as Element | null;
+      const origin = originalTargetOf(e);
+      const target = isElementNode(origin) ? origin : null;
       if (target?.closest('[data-ov-footnote-popover]')) return;
+      if (isElementNode(e.target) && e.target.closest('[data-ov-footnote-popover]')) return;
       if (target && footnoteReturnFocusRef.current?.contains(target)) return;
       closeFootnote(false);
     };

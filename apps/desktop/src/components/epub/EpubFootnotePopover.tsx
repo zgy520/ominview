@@ -1,6 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type RefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EpubChapterRoot } from '../../types/epub';
+import { toTopClientRect } from '../../utils/frameGeometry';
+import { EpubFrame } from './EpubFrame';
+import { isElementNode } from './epubDom';
 import { wrapEpubChapterHtml } from './epubRoot';
 
 export interface EpubAnchorRect {
@@ -18,15 +29,19 @@ export interface EpubFootnoteData {
   mode?: 'footnote' | 'xref';
   /** How it opened: hover peeks close when the pointer leaves; clicks move focus into it. */
   trigger?: 'click' | 'hover' | 'search';
-  /** Viewport rect of the reference it belongs to; the pop-up is placed next to it. */
+  /** Viewport rect (app coordinates) of the reference it belongs to; the pop-up is placed next to it. */
   anchorRect?: EpubAnchorRect | null;
   /** The note is hidden in the flow (pop-up footnotes), so there is no place to jump to. */
   targetHidden?: boolean;
   /** Root attributes of the chapter the note comes from, so publisher root rules apply. */
   root?: EpubChapterRoot | null;
+  /** Publisher stylesheet of the chapter the note comes from (empty in clean mode). */
+  css?: string;
 }
 
 interface EpubFootnotePopoverProps {
+  /** Book the note belongs to (its frame may load that book's resources only). */
+  docId: number;
   footnote: EpubFootnoteData;
   /** Positioned container the pop-up is laid out in (the viewer root). */
   boundsRef: RefObject<HTMLElement | null>;
@@ -49,16 +64,19 @@ interface PopoverPosition {
 const MAX_WIDTH_PX = 576;
 const EDGE_MARGIN_PX = 8;
 const ANCHOR_GAP_PX = 6;
+/** 12rem: the note grows up to this height, then scrolls. */
+const MAX_NOTE_HEIGHT_PX = 192;
 /** Text size inside the pop-up; publisher sizes are scaled from it like in the reader. */
 const NOTE_FONT_SIZE_PX = 13;
 const NOTE_LINE_HEIGHT = 1.625;
 
+/** Rect of `el` in the app's viewport, also for elements inside a book frame. */
 export function rectOfElement(el: Element): EpubAnchorRect {
-  const r = el.getBoundingClientRect();
-  return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+  return toTopClientRect(el);
 }
 
 export function EpubFootnotePopover({
+  docId,
   footnote,
   boundsRef,
   onJumpToSource,
@@ -71,6 +89,8 @@ export function EpubFootnotePopover({
   const { t } = useTranslation('common');
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState<PopoverPosition | null>(null);
+  const [noteDoc, setNoteDoc] = useState<Document | null>(null);
+  const [noteHeight, setNoteHeight] = useState<number>(0);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -83,6 +103,26 @@ export function EpubFootnotePopover({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
+
+  // The note lives in its own book frame: size the frame to the note, up to a cap.
+  const measureNote = useCallback(() => {
+    const body = noteDoc?.body;
+    if (!body) return;
+    const height = Math.min(MAX_NOTE_HEIGHT_PX, Math.ceil(body.scrollHeight));
+    setNoteHeight((prev) => (prev === height ? prev : height));
+  }, [noteDoc]);
+
+  useLayoutEffect(() => {
+    measureNote();
+  }, [measureNote, footnote]);
+
+  useEffect(() => {
+    const body = noteDoc?.body;
+    if (!body || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measureNote);
+    ro.observe(body);
+    return () => ro.disconnect();
+  }, [noteDoc, measureNote]);
 
   // Next to the reference: below it, or above when there is more room there.
   useLayoutEffect(() => {
@@ -116,7 +156,7 @@ export function EpubFootnotePopover({
     );
     const rtl = getComputedStyle(bounds).direction === 'rtl';
     setPosition({ top, inlineStart: rtl ? box.width - left - width : left, width, placement });
-  }, [footnote, boundsRef]);
+  }, [footnote, boundsRef, noteHeight]);
 
   // A clicked reference hands keyboard focus to the pop-up; hover and search peeks do not.
   useEffect(() => {
@@ -190,28 +230,39 @@ export function EpubFootnotePopover({
           </button>
         </div>
       </div>
-      <div
-        className="ov-epub-content ov-epub-publisher max-h-48 overflow-auto wrap-anywhere"
-        data-ov-reflow=""
-        style={
-          {
-            fontSize: `${NOTE_FONT_SIZE_PX}px`,
-            lineHeight: `${NOTE_LINE_HEIGHT}`,
-            '--ov-epub-fs': `${NOTE_FONT_SIZE_PX}px`,
-            '--ov-epub-lh': `${NOTE_LINE_HEIGHT}`,
-          } as Record<string, string>
-        }
-        onClick={(e: MouseEvent<HTMLDivElement>) => {
-          const anchor = (e.target as HTMLElement | null)?.closest('a');
-          if (!anchor) return;
-          const href = anchor.getAttribute('href') ?? '';
-          if (href.startsWith('#') && onNavigateLink) {
-            e.preventDefault();
-            onNavigateLink(href, anchor);
+      <EpubFrame
+        docId={docId}
+        variant="note"
+        title={titleText}
+        testId="epub-note-frame"
+        className="block w-full"
+        style={{ height: `${noteHeight}px` }}
+        publisherCss={footnote.css}
+        onDocument={setNoteDoc}
+      >
+        <div
+          className="ov-epub-content ov-epub-publisher"
+          data-ov-reflow=""
+          style={
+            {
+              fontSize: `${NOTE_FONT_SIZE_PX}px`,
+              lineHeight: `${NOTE_LINE_HEIGHT}`,
+              '--ov-epub-fs': `${NOTE_FONT_SIZE_PX}px`,
+              '--ov-epub-lh': `${NOTE_LINE_HEIGHT}`,
+            } as Record<string, string>
           }
-        }}
-        dangerouslySetInnerHTML={{ __html: wrapEpubChapterHtml(footnote.html, footnote.root) }}
-      />
+          onClick={(e: MouseEvent<HTMLDivElement>) => {
+            const anchor = isElementNode(e.target) ? e.target.closest('a') : null;
+            if (!anchor) return;
+            const href = anchor.getAttribute('href') ?? '';
+            if (href.startsWith('#') && onNavigateLink) {
+              e.preventDefault();
+              onNavigateLink(href, anchor);
+            }
+          }}
+          dangerouslySetInnerHTML={{ __html: wrapEpubChapterHtml(footnote.html, footnote.root) }}
+        />
+      </EpubFrame>
     </div>
   );
 }

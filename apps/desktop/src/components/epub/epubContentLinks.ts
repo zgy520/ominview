@@ -86,7 +86,7 @@ export function resolveSelectionBlockAndOffset(
   const parsed = Number(blockEl.getAttribute('data-ov-block'));
   const blockIndex = Number.isNaN(parsed) ? 0 : parsed;
   try {
-    const preRange = document.createRange();
+    const preRange = blockEl.ownerDocument.createRange();
     preRange.selectNodeContents(blockEl);
     preRange.setEnd(range.startContainer, range.startOffset);
     return { blockIndex, charOffset: preRange.toString().length };

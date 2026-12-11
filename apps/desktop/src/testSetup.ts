@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import { act, cleanup, configure, getConfig } from '@testing-library/react';
 import { afterEach } from 'vitest';
 import projectCss from './index.css?raw';
+import epubReaderCss from './styles/epubReader.css?raw';
 import { assertNoLayoutViolations, registerProjectStyles } from './__tests__/support/layoutInvariants';
 import { installHighlightApi, resetHighlights } from './__tests__/support/highlightApi';
 
@@ -31,8 +32,8 @@ configure({
 
 // The guard only understands Tailwind utilities and inline styles; teach it the layout semantics
 // of the hand-written `.ov-*` classes (flex bars, nowrap buttons, capped tabs) from the real
-// stylesheet so they can never drift apart.
-registerProjectStyles(projectCss);
+// stylesheets so they can never drift apart: the app's, and the one of EPUB book frames.
+registerProjectStyles(`${projectCss}\n${epubReaderCss}`);
 
 // Global layout guard: every test's final DOM is audited for structures that overflow their
 // container in a real browser (see layoutInvariants.ts). RTL auto-cleanup is disabled in

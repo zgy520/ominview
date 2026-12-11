@@ -1,7 +1,9 @@
 /**
  * Triggers a clean article print for Markdown or EPUB readers.
- * Sets `data-ov-print="<kind>"` on `<html>` so `@media print` rules in `index.css`
- * hide application chrome and un-clip scroll/paginated containers around `[data-ov-print-root]`.
+ * Sets `data-ov-print="<kind>"` on the `<html>` of `win` and prints `win`. Markdown prints the app
+ * window, whose `@media print` rules in `index.css` hide application chrome and un-clip the
+ * containers around `[data-ov-print-root]`; EPUB passes the window of the chapter's book frame,
+ * which carries its own print rules (`styles/epubReader.css`).
  */
 export function printReaderArticle(kind: 'markdown' | 'epub', win: Window = window): void {
   const root = win.document.documentElement;

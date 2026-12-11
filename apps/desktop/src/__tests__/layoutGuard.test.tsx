@@ -18,6 +18,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload, TabViewState } from '../types/engine';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
+import { frameScreen } from './support/frames';
 
 /**
  * Real-browser overflow regressions (rows wider than the window, panels pushed off-screen,
@@ -708,7 +709,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     });
     const epubTab: DocOpenResponse = { ...textTab(520, `${LONG_KEY}.epub`, 'epub'), viewer_kind: 'epub' };
     const epub = await renderWithI18n(<EpubViewer tab={epubTab} />);
-    expect(await screen.findByText('Body')).toBeInTheDocument();
+    // Book content renders in its own frame (ADR-006); the guard audits frame documents too.
+    expect(await frameScreen.findByText('Body')).toBeInTheDocument();
     assertNoLayoutViolations();
     fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
     expect(await screen.findByTestId('epub-toc-sidebar')).toBeInTheDocument();
@@ -734,7 +736,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const notes = await renderWithI18n(
       <EpubViewer tab={{ ...textTab(522, `${LONG_KEY}-notes.epub`, 'epub'), viewer_kind: 'epub' }} />,
     );
-    const noteRef = await screen.findByText('1');
+    const noteRef = await frameScreen.findByText('1');
     vi.spyOn(screen.getByTestId('epub-viewer-root'), 'getBoundingClientRect').mockReturnValue({
       top: 0, left: 0, right: 420, bottom: 600, width: 420, height: 600, x: 0, y: 0, toJSON: () => ({}),
     });
@@ -770,12 +772,12 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const rtl = await renderWithI18n(
       <EpubViewer tab={{ ...textTab(521, `${LONG_KEY}-rtl.epub`, 'epub'), viewer_kind: 'epub' }} />,
     );
-    expect(await screen.findByText(/عنوان طويل/)).toBeInTheDocument();
-    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+    expect(await frameScreen.findByText(/عنوان طويل/)).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
     assertNoLayoutViolations();
     fireEvent.click(screen.getByText('Single Page'));
-    expect(await screen.findByTestId('epub-paginated-track')).toBeInTheDocument();
-    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+    expect(await frameScreen.findByTestId('epub-paginated-track')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
     assertNoLayoutViolations();
     fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
     expect(await screen.findByTestId('epub-toc-sidebar')).toBeInTheDocument();

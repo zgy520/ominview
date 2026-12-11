@@ -44,6 +44,7 @@ import type {
   WorkspaceSessionState,
 } from './types/engine';
 import { setPendingFragment } from './utils/pendingFragments';
+import { toTopClientPoint, topLevelHost } from './utils/frameGeometry';
 import { transferRemoteImageConsent } from './components/text/utils/remoteImages';
 import {
   takeContextMenuContributions,
@@ -661,8 +662,10 @@ export function App() {
     const menuHeight = (docId !== null ? 184 : 52) + viewerItems.length * 30;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
-    const x = Math.max(8, Math.min(e.clientX, vw - menuWidth));
-    const y = Math.max(8, Math.min(e.clientY, vh - menuHeight));
+    // A right click inside a document frame (EPUB books) reports frame coordinates.
+    const point = toTopClientPoint(e.target as Node, e.clientX, e.clientY);
+    const x = Math.max(8, Math.min(point.x, vw - menuWidth));
+    const y = Math.max(8, Math.min(point.y, vh - menuHeight));
     setFileMenuOpen(false);
     setViewMenuOpen(false);
     setTabMenuOpen(false);
@@ -690,7 +693,8 @@ export function App() {
       !paletteOpen &&
       !entitlementOpen &&
       target &&
-      mainWorkspaceRef.current?.contains(target)
+      // Content of a document frame belongs to the workspace that shows the frame.
+      mainWorkspaceRef.current?.contains(topLevelHost(target))
     ) {
       openFileContextMenu(e, activeTab.uri, activeTab.doc_id, viewerItems);
     } else {

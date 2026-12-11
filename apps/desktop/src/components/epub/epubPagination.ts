@@ -14,6 +14,7 @@ import {
   type EpubWritingMode,
   type EpubWritingModeSource,
 } from '../../types/epub';
+import { ownerDocumentOf } from './epubDom';
 
 export const DEFAULT_EPUB_FONT_SIZE = 17;
 export const LINE_HEIGHTS = [1.45, 1.75, 2.05] as const;
@@ -374,7 +375,7 @@ function clamp01(val: number): number {
 
 function computeCharOffsetInBlock(blockEl: Element, container: Node, offset: number): number {
   try {
-    const preRange = document.createRange();
+    const preRange = ownerDocumentOf(blockEl).createRange();
     preRange.selectNodeContents(blockEl);
     preRange.setEnd(container, offset);
     return preRange.toString().length;
@@ -383,8 +384,9 @@ function computeCharOffsetInBlock(blockEl: Element, container: Node, offset: num
   }
 }
 
-function resolvePointCaretRange(x: number, y: number): Range | null {
-  const doc = document as Document & {
+/** Caret at a client point of `ownerDoc` (the chapter's own document). */
+function resolvePointCaretRange(ownerDoc: Document, x: number, y: number): Range | null {
+  const doc = ownerDoc as Document & {
     caretRangeFromPoint?: (px: number, py: number) => Range | null;
     caretPositionFromPoint?: (
       px: number,
@@ -398,7 +400,7 @@ function resolvePointCaretRange(x: number, y: number): Range | null {
     const pos = doc.caretPositionFromPoint(x, y);
     if (!pos) return null;
     try {
-      const r = document.createRange();
+      const r = ownerDoc.createRange();
       r.setStart(pos.offsetNode, pos.offset);
       r.collapse(true);
       return r;
@@ -434,7 +436,7 @@ export function captureVerticalLineAnchor(
     if (x < stageRect.left) continue;
     for (const y of probeYs) {
       if (y > stageRect.bottom) continue;
-      const range = resolvePointCaretRange(x, y);
+      const range = resolvePointCaretRange(ownerDocumentOf(article), x, y);
       if (!range) continue;
       const startEl =
         range.startContainer.nodeType === 1
@@ -478,7 +480,8 @@ export function captureVerticalLineAnchor(
 }
 
 function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number): Range | null {
-  const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT);
+  const doc = ownerDocumentOf(blockEl);
+  const walker = doc.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT);
   let remaining = Math.max(0, targetCharOffset);
   let lastNode: Text | null = null;
   let cur: Node | null;
@@ -493,7 +496,7 @@ function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number):
     lastNode = textNode;
     if (remaining < len) {
       try {
-        const r = document.createRange();
+        const r = doc.createRange();
         r.setStart(textNode, remaining);
         r.setEnd(textNode, Math.min(len, remaining + 1));
         return r;
@@ -506,7 +509,7 @@ function locateCharRangeInBlock(blockEl: HTMLElement, targetCharOffset: number):
   if (lastNode && (lastNode.nodeValue?.length ?? 0) > 0) {
     try {
       const len = lastNode.nodeValue!.length;
-      const r = document.createRange();
+      const r = doc.createRange();
       r.setStart(lastNode, Math.max(0, len - 1));
       r.setEnd(lastNode, len);
       return r;

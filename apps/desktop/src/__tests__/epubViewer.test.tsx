@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpubViewer } from '../components/EpubViewer';
@@ -11,7 +11,14 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
-import projectCss from '../index.css?raw';
+// Book content is styled inside its frames (ADR-006): static checks read the frame stylesheet.
+import projectCss from '../styles/epubReader.css?raw';
+import {
+  frameScreen,
+  frameWindows,
+  querySelectorWithFrames,
+  textWithFrames,
+} from './support/frames';
 
 const baseEpubTab: DocOpenResponse = {
   doc_id: 20,
@@ -88,32 +95,32 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Chapter 1 Body')).toBeInTheDocument();
-    const coverImg = screen.getByAltText('Cover');
+    expect(await frameScreen.findByText('Chapter 1 Body')).toBeInTheDocument();
+    const coverImg = frameScreen.getByAltText('Cover');
     expect(coverImg.getAttribute('src')).toContain('/20/OEBPS/images/cover.png');
-    expect(screen.getByText('Ch 1 / 2')).toBeInTheDocument();
+    expect(frameScreen.getByText('Ch 1 / 2')).toBeInTheDocument();
 
     // Per reader-navigation-plan: fresh EPUB opens with TOC collapsed; edge arrow opens it
-    expect(screen.queryByTestId('epub-toc-sidebar')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
-    expect(screen.getByTestId('epub-toc-sidebar')).toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-toc-sidebar')).not.toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));
+    expect(frameScreen.getByTestId('epub-toc-sidebar')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Chapter 2: Performance'));
-    expect(await screen.findByText('Chapter 2 Body')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Chapter 2: Performance'));
+    expect(await frameScreen.findByText('Chapter 2 Body')).toBeInTheDocument();
     expect(readSpy).toHaveBeenCalledWith(20, 1);
 
     // Back / Forward history restores Chapter 1 and Chapter 2
-    fireEvent.click(screen.getByTestId('epub-nav-back'));
-    expect(await screen.findByText('Chapter 1 Body')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('epub-nav-forward'));
-    expect(await screen.findByText('Chapter 2 Body')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-nav-back'));
+    expect(await frameScreen.findByText('Chapter 1 Body')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-nav-forward'));
+    expect(await frameScreen.findByText('Chapter 2 Body')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Single Page'));
-    expect(screen.getByText('Page 1 / 1')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Single Page'));
+    expect(frameScreen.getByText('Page 1 / 1')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('Two Pages'));
-    const stage = screen.getByTestId('epub-reading-stage');
-    const article = screen.getByTestId('epub-chapter-article');
+    fireEvent.click(frameScreen.getByText('Two Pages'));
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     expect(stage.className).toContain('overflow-x-auto');
     expect(article.style.columnCount).toBe('2');
     expect(article.style.padding).toBe('0px');
@@ -166,10 +173,10 @@ describe('EpubViewer component', () => {
     await waitFor(() => {
       expect(resolveSpy).toHaveBeenCalledWith(21, 'epubcfi(/6/4!/4/1)');
     });
-    const article = await screen.findByTestId('epub-chapter-article');
+    const article = await frameScreen.findByTestId('epub-chapter-article');
     expect(article.className).toContain('ov-epub-vertical');
     expect(article.innerHTML).toContain('<ruby>');
-    expect(screen.getByText('Vertical RTL')).toBeInTheDocument();
+    expect(frameScreen.getByText('Vertical RTL')).toBeInTheDocument();
   });
 
   it('keeps stage.scrollTop at 0 in Two Pages spread, sets exact trackWidth, and never snaps back when tab.last_anchor updates', async () => {
@@ -210,37 +217,37 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Spread Heading')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Spread Heading')).toBeInTheDocument();
     expect(readSpy).toHaveBeenCalledTimes(1);
 
-    const stage = screen.getByTestId('epub-reading-stage');
+    const stage = frameScreen.getByTestId('epub-reading-stage');
     Object.defineProperty(stage, 'clientWidth', { value: 1000, configurable: true });
     Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
     stage.scrollTop = 340;
 
     // Switch to Two Pages spread
-    fireEvent.click(screen.getByText('Two Pages'));
+    fireEvent.click(frameScreen.getByText('Two Pages'));
 
-    const article = screen.getByTestId('epub-chapter-article');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     Object.defineProperty(article, 'scrollWidth', { value: 2600, configurable: true });
 
     // Open progressive-disclosure Aa popover and trigger re-measurement with 2600px width (1000 + 48 = 1048 stride -> 3 spreads)
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    fireEvent.click(screen.getByLabelText('Larger Font'));
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByLabelText('Larger Font'));
 
     await waitFor(() => {
-      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument();
     });
 
     expect(stage.scrollTop).toBe(0);
     expect(article.className).toContain('ov-epub-paginated');
-    const track = screen.getByTestId('epub-paginated-track');
+    const track = frameScreen.getByTestId('epub-paginated-track');
     // 3 * (1000 + 48) - 48 = 3096px
     expect(track.style.minWidth).toBe('3096px');
 
     // Advance to Page 2 / 3
-    fireEvent.click(screen.getByText('Next Page'));
-    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Next Page'));
+    expect(frameScreen.getByText('Page 2 / 3')).toBeInTheDocument();
     expect(stage.scrollLeft).toBe(1048);
     expect(stage.scrollTop).toBe(0);
 
@@ -257,7 +264,7 @@ describe('EpubViewer component', () => {
     );
 
     expect(readSpy).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+    expect(frameScreen.getByText('Page 2 / 3')).toBeInTheDocument();
     expect(stage.scrollLeft).toBe(1048);
   });
 
@@ -300,29 +307,29 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Chapter 1 content')).toBeInTheDocument();
-    const styleEl = screen.getByTestId('epub-publisher-style');
+    expect(await frameScreen.findByText('Chapter 1 content')).toBeInTheDocument();
+    const styleEl = frameScreen.getByTestId('epub-publisher-style');
     expect(styleEl.textContent).toContain('.ov-epub-publisher .callout');
 
     // Toggle Clean mode inside Appearance popover -> removes publisher stylesheet
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    fireEvent.click(screen.getByText('Clean'));
-    expect(screen.queryByTestId('epub-publisher-style')).toBeNull();
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByText('Clean'));
+    expect(frameScreen.queryByTestId('epub-publisher-style')).toBeNull();
 
     // Switch to Single Page in Vertical RTL mode and flip forward -> scrollLeft must be negative
-    const stage = screen.getByTestId('epub-reading-stage');
+    const stage = frameScreen.getByTestId('epub-reading-stage');
     Object.defineProperty(stage, 'clientWidth', { value: 600, configurable: true });
     Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
-    fireEvent.click(screen.getByText('Single Page'));
-    const article = screen.getByTestId('epub-chapter-article');
+    fireEvent.click(frameScreen.getByText('Single Page'));
+    const article = frameScreen.getByTestId('epub-chapter-article');
     Object.defineProperty(article, 'scrollWidth', { value: 1800, configurable: true });
-    fireEvent.click(screen.getByLabelText('Larger Font'));
+    fireEvent.click(frameScreen.getByLabelText('Larger Font'));
 
     await waitFor(() => {
-      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Next Page'));
-    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Next Page'));
+    expect(frameScreen.getByText('Page 2 / 3')).toBeInTheDocument();
     expect(stage.scrollLeft).toBe(-600);
   });
 
@@ -368,16 +375,16 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Body of chapter 2')).toBeInTheDocument();
-    const stage = screen.getByTestId('epub-reading-stage');
+    expect(await frameScreen.findByText('Body of chapter 2')).toBeInTheDocument();
+    const stage = frameScreen.getByTestId('epub-reading-stage');
     Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
-    const article = screen.getByTestId('epub-chapter-article');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     Object.defineProperty(article, 'scrollWidth', { value: 2400, configurable: true });
 
-    fireEvent.click(screen.getByText('Prev Page'));
-    expect(await screen.findByText('Body of chapter 1')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Prev Page'));
+    expect(await frameScreen.findByText('Body of chapter 1')).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument();
     });
   });
 
@@ -435,25 +442,25 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Body of chapter 2')).toBeInTheDocument();
-    const stage = screen.getByTestId('epub-reading-stage');
+    expect(await frameScreen.findByText('Body of chapter 2')).toBeInTheDocument();
+    const stage = frameScreen.getByTestId('epub-reading-stage');
     Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
-    const article = screen.getByTestId('epub-chapter-article');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     Object.defineProperty(article, 'scrollWidth', { value: 2400, configurable: true });
 
     gate.promise = new Promise<void>((resolve) => {
       gate.release = resolve;
     });
-    fireEvent.click(screen.getByText('Prev Page'));
+    fireEvent.click(frameScreen.getByText('Prev Page'));
     // An asset of the outgoing chapter finishes loading while chapter 1 is still in flight.
     fireEvent.load(article);
     await act(async () => {
       gate.release();
     });
 
-    expect(await screen.findByText('Body of chapter 1')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Body of chapter 1')).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument();
     });
   });
 
@@ -466,7 +473,6 @@ describe('EpubViewer component', () => {
       value: { writeText },
       configurable: true,
     });
-    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
 
     vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
       title: 'Technical Reference',
@@ -508,41 +514,47 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    const article = await screen.findByTestId('epub-chapter-article');
+    const article = await frameScreen.findByTestId('epub-chapter-article');
     expect(article).toHaveAttribute('data-ov-print-root');
+    // The chapter prints from its own book frame.
+    const printSpy = vi
+      .spyOn(article.ownerDocument.defaultView!, 'print')
+      .mockImplementation(() => {});
 
     // Edge-TOC reflects tocSide = 'right' and filters entries
-    const toggleBtn = screen.getByTestId('epub-toc-toggle-btn');
+    const toggleBtn = frameScreen.getByTestId('epub-toc-toggle-btn');
     const stageWrapper = toggleBtn.parentElement!;
     expect(stageWrapper).toHaveAttribute('data-side', 'right');
     fireEvent.click(toggleBtn);
-    const filterInput = screen.getByTestId('epub-toc-filter-input');
+    const filterInput = frameScreen.getByTestId('epub-toc-filter-input');
     fireEvent.change(filterInput, { target: { value: 'Caching' } });
-    expect(screen.getByText('3. Caching')).toBeInTheDocument();
-    expect(screen.queryByText('1. Intro')).not.toBeInTheDocument();
+    expect(frameScreen.getByText('3. Caching')).toBeInTheDocument();
+    expect(frameScreen.queryByText('1. Intro')).not.toBeInTheDocument();
     fireEvent.keyDown(stageWrapper, { key: 'Escape' });
-    expect(screen.queryByTestId('epub-toc-sidebar')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-toc-sidebar')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(toggleBtn);
 
     // Footnote popup preview & Escape dismiss
-    fireEvent.click(screen.getByText('[1]'));
-    expect(await screen.findByTestId('epub-footnote-popover')).toBeInTheDocument();
-    expect(screen.getByTestId('epub-footnote-popover')).toHaveTextContent('Footnote explanation here.');
+    fireEvent.click(frameScreen.getByText('[1]'));
+    expect(await frameScreen.findByTestId('epub-footnote-popover')).toBeInTheDocument();
+    expect(textWithFrames(frameScreen.getByTestId('epub-footnote-popover'))).toContain(
+      'Footnote explanation here.',
+    );
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
 
     // Code copy button
-    fireEvent.click(screen.getByTestId('epub-code-copy-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-code-copy-btn'));
     expect(writeText).toHaveBeenCalledWith('fn main() {}');
 
     // Image lightbox
-    fireEvent.click(screen.getByAltText('Architecture Figure'));
-    expect(screen.getByTestId('epub-image-lightbox')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByAltText('Architecture Figure'));
+    expect(frameScreen.getByTestId('epub-image-lightbox')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('epub-image-lightbox')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-image-lightbox')).not.toBeInTheDocument();
 
     // Print button invokes window.print cleanly
-    fireEvent.click(screen.getByTestId('epub-print-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-print-btn'));
     expect(printSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -628,33 +640,33 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('First chapter paragraph for citation.')).toBeInTheDocument();
+    expect(await frameScreen.findByText('First chapter paragraph for citation.')).toBeInTheDocument();
 
     // Open Search bar, type query -> auto-jumps to Chapter 2 and highlights "Quantum"
-    fireEvent.click(screen.getByTestId('epub-search-btn'));
-    fireEvent.change(screen.getByTestId('epub-search-input'), { target: { value: 'Quantum' } });
+    fireEvent.click(frameScreen.getByTestId('epub-search-btn'));
+    fireEvent.change(frameScreen.getByTestId('epub-search-input'), { target: { value: 'Quantum' } });
 
-    expect(await screen.findByText(/Second chapter explains/)).toBeInTheDocument();
-    const hitMark = await screen.findByTestId('epub-search-hit');
+    expect(await frameScreen.findByText(/Second chapter explains/)).toBeInTheDocument();
+    const hitMark = await frameScreen.findByTestId('epub-search-hit');
     expect(hitMark).toHaveTextContent('Quantum');
-    expect(screen.getByTestId('epub-search-status')).toHaveTextContent('1 / 1');
+    expect(frameScreen.getByTestId('epub-search-status')).toHaveTextContent('1 / 1');
 
     // Open Sidebar -> Bookmarks tab -> Add Bookmark -> Delete Bookmark
-    fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
-    fireEvent.click(screen.getByTestId('epub-sidebar-tab-bookmarks'));
-    fireEvent.click(screen.getByTestId('epub-add-bookmark-btn'));
-    expect(await screen.findByText('Second chapter explains Quantum indexing.')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-toc-toggle-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-sidebar-tab-bookmarks'));
+    fireEvent.click(frameScreen.getByTestId('epub-add-bookmark-btn'));
+    expect(await frameScreen.findByText('Second chapter explains Quantum indexing.')).toBeInTheDocument();
 
-    // Selection context menu -> Copy quote with citation
-    const pNode = screen.getByTestId('epub-chapter-article').querySelector('p')!;
-    const range = document.createRange();
+    // Selection context menu -> Copy quote with citation (the chapter has its own document)
+    const pNode = frameScreen.getByTestId('epub-chapter-article').querySelector('p')!;
+    const range = pNode.ownerDocument.createRange();
     range.selectNodeContents(pNode);
-    const sel = window.getSelection();
+    const sel = pNode.ownerDocument.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(range);
     fireEvent.contextMenu(pNode, { clientX: 120, clientY: 160 });
-    expect(await screen.findByTestId('epub-selection-menu')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('epub-ctx-copy-citation'));
+    expect(await frameScreen.findByTestId('epub-selection-menu')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-ctx-copy-citation'));
     expect(writeText).toHaveBeenCalledWith(
       expect.stringContaining('Search & Study Handbook (Chapter 2)'),
     );
@@ -724,9 +736,9 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Short intro chapter.')).toBeInTheDocument();
-    expect(screen.getByTestId('epub-progress-bar')).toBeInTheDocument();
-    expect(screen.getByTestId('epub-progress-percent')).toHaveTextContent('0%');
+    expect(await frameScreen.findByText('Short intro chapter.')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-progress-bar')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-progress-percent')).toHaveTextContent('0%');
 
     // Wait for background adjacent-chapter prefetch of spine 1
     await waitFor(() => {
@@ -735,19 +747,19 @@ describe('EpubViewer component', () => {
     const callsAfterPrefetch = readSpy.mock.calls.length;
 
     // Switching to Next Ch uses frontend LRU cache (zero extra IPC!) and shows weighted 20%
-    fireEvent.click(screen.getByText('Next Ch'));
-    expect(await screen.findByText('Deep technical chapter.')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Next Ch'));
+    expect(await frameScreen.findByText('Deep technical chapter.')).toBeInTheDocument();
     expect(readSpy.mock.calls.length).toBe(callsAfterPrefetch);
-    expect(screen.getByTestId('epub-progress-percent')).toHaveTextContent('20%');
+    expect(frameScreen.getByTestId('epub-progress-percent')).toHaveTextContent('20%');
 
     // Open Book Properties modal & dismiss via Escape
-    fireEvent.click(screen.getByTestId('epub-properties-btn'));
-    const modal = await screen.findByTestId('epub-properties-modal');
+    fireEvent.click(frameScreen.getByTestId('epub-properties-btn'));
+    const modal = await frameScreen.findByTestId('epub-properties-modal');
     expect(modal).toHaveTextContent('Weighted Progress Book');
     expect(modal).toHaveTextContent('Grace Hopper');
     expect(modal).toHaveTextContent('urn:uuid:test-e4-1');
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('epub-properties-modal')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-properties-modal')).not.toBeInTheDocument();
   });
 
   it('highlights search matches spanning inline tags and preserves block anchor across font reflow', async () => {
@@ -806,10 +818,10 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Intro paragraph.')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Intro paragraph.')).toBeInTheDocument();
 
-    const stage = screen.getByTestId('epub-reading-stage');
-    const article = screen.getByTestId('epub-chapter-article');
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
     Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
     // 3 pages at stride 848 (800 + 48 gap): 3 * 848 - 48 = 2496
@@ -853,13 +865,13 @@ describe('EpubViewer component', () => {
     }));
 
     // Trigger search across <code>Rust</code> + " programming"
-    fireEvent.click(screen.getByTestId('epub-search-btn'));
-    fireEvent.change(screen.getByTestId('epub-search-input'), {
+    fireEvent.click(frameScreen.getByTestId('epub-search-btn'));
+    fireEvent.change(frameScreen.getByTestId('epub-search-input'), {
       target: { value: 'Rust programming' },
     });
 
     await waitFor(() => {
-      const hits = screen.getAllByTestId('epub-search-hit');
+      const hits = frameScreen.getAllByTestId('epub-search-hit');
       expect(hits).toHaveLength(2);
       expect(hits[0]).toHaveTextContent('Rust');
       expect(hits[1].textContent).toBe(' programming');
@@ -869,16 +881,16 @@ describe('EpubViewer component', () => {
 
     // Clear search, scroll to Page 2 where block 1 resides (offset 848), then increase font size
     // which pushes block 1 to Page 3 (offset 1696) and verify viewer anchors to Page 3 / 3.
-    fireEvent.keyDown(screen.getByTestId('epub-search-input'), { key: 'Escape' });
+    fireEvent.keyDown(frameScreen.getByTestId('epub-search-input'), { key: 'Escape' });
     stage.scrollLeft = 848;
     fireEvent.scroll(stage);
 
     block1Offset = 1696;
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    fireEvent.click(screen.getByLabelText('Larger Font'));
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByLabelText('Larger Font'));
 
     await waitFor(() => {
-      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument();
     });
   });
 
@@ -916,25 +928,25 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText(/天地玄黃/)).toBeInTheDocument();
+    expect(await frameScreen.findByText(/天地玄黃/)).toBeInTheDocument();
 
     // Classic default: By Page active
-    const pageModeBtn = screen.getByTestId('epub-vertical-step-page');
-    const lineModeBtn = screen.getByTestId('epub-vertical-step-line');
+    const pageModeBtn = frameScreen.getByTestId('epub-vertical-step-page');
+    const lineModeBtn = frameScreen.getByTestId('epub-vertical-step-line');
     expect(pageModeBtn.className).toContain('ov-seg-item-active');
     expect(lineModeBtn.className).not.toContain('ov-seg-item-active');
 
-    const stage = screen.getByTestId('epub-reading-stage');
-    const article = screen.getByTestId('epub-chapter-article');
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
     Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
     Object.defineProperty(article, 'scrollWidth', { value: 3200, configurable: true });
 
     // Trigger re-measure (4 pages at 800px stride)
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    fireEvent.click(screen.getByLabelText('Larger Font')); // fontSize: 18, lineHeight: 1.75 -> linePx = 32
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByLabelText('Larger Font')); // fontSize: 18, lineHeight: 1.75 -> linePx = 32
     await waitFor(() => {
-      expect(screen.getByText('Page 1 / 4')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 1 / 4')).toBeInTheDocument();
     });
 
     // Mock geometry in vertical-rl: article occupies [800 - 3200 + absOffset, 800 + absOffset]
@@ -1017,7 +1029,7 @@ describe('EpubViewer component', () => {
     // Switch to By Page: lands on Page 2 / 4 (-800px, containing -992)
     fireEvent.click(pageModeBtn);
     await waitFor(() => {
-      expect(screen.getByText('Page 2 / 4')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 2 / 4')).toBeInTheDocument();
       expect(stage.scrollLeft).toBe(-800);
     });
 
@@ -1082,44 +1094,44 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Body text')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Body text')).toBeInTheDocument();
 
     // Collapsible TOC tree hides/shows child Section 1.1
-    expect(screen.getByText('Section 1.1')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('epub-toc-node-toggle-0'));
-    expect(screen.queryByText('Section 1.1')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('epub-toc-node-toggle-0'));
-    expect(screen.getByText('Section 1.1')).toBeInTheDocument();
+    expect(frameScreen.getByText('Section 1.1')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-toc-node-toggle-0'));
+    expect(frameScreen.queryByText('Section 1.1')).not.toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-toc-node-toggle-0'));
+    expect(frameScreen.getByText('Section 1.1')).toBeInTheDocument();
 
     // Landmarks expandable
-    fireEvent.click(screen.getByTestId('epub-landmarks-toggle'));
-    expect(screen.getByText('Start Reading')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-landmarks-toggle'));
+    expect(frameScreen.getByText('Start Reading')).toBeInTheDocument();
 
     // Typography align, measure & hyphens controls
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    fireEvent.click(screen.getByTestId('epub-align-start'));
-    fireEvent.click(screen.getByTestId('epub-measure-narrow'));
-    fireEvent.click(screen.getByTestId('epub-hyphens-toggle'));
-    const article = screen.getByTestId('epub-chapter-article');
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByTestId('epub-align-start'));
+    fireEvent.click(frameScreen.getByTestId('epub-measure-narrow'));
+    fireEvent.click(frameScreen.getByTestId('epub-hyphens-toggle'));
+    const article = frameScreen.getByTestId('epub-chapter-article');
     expect(article).toHaveAttribute('data-ov-align', 'start');
     expect(article).toHaveAttribute('data-ov-measure', 'narrow');
     expect(article).toHaveAttribute('data-ov-hyphens', 'auto');
 
     // Calibre-style <p><a id="fn1"></a>note</p> footnote extraction
-    fireEvent.click(screen.getByText('1'));
-    const pop = await screen.findByTestId('epub-footnote-popover');
-    expect(pop).toHaveTextContent('Calibre style note body');
+    fireEvent.click(frameScreen.getByText('1'));
+    const pop = await frameScreen.findByTestId('epub-footnote-popover');
+    expect(textWithFrames(pop)).toContain('Calibre style note body');
     fireEvent.keyDown(window, { key: 'Escape' });
 
     // Print page-list jump to page 42
-    const pageInput = screen.getByTestId('epub-pagelist-input');
+    const pageInput = frameScreen.getByTestId('epub-pagelist-input');
     fireEvent.change(pageInput, { target: { value: '42' } });
     fireEvent.keyDown(pageInput, { key: 'Enter' });
-    expect(await screen.findByText('Printed page 42 text.')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Printed page 42 text.')).toBeInTheDocument();
 
     // Scroll footer prev-chapter link returns to Chapter 1
-    fireEvent.click(screen.getByTestId('epub-scroll-prev-chapter'));
-    expect(await screen.findByText('Body text')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-scroll-prev-chapter'));
+    expect(await frameScreen.findByText('Body text')).toBeInTheDocument();
   });
 
   it('scales Fixed-Layout (FXL) pages proportionally from viewport metadata and supports Space paging', async () => {
@@ -1157,17 +1169,17 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('FXL Page 1')).toBeInTheDocument();
-    const fxlCanvas = screen.getByTestId('epub-fxl-canvas');
+    expect(await frameScreen.findByText('FXL Page 1')).toBeInTheDocument();
+    const fxlCanvas = frameScreen.getByTestId('epub-fxl-canvas');
     expect(fxlCanvas).toBeInTheDocument();
-    const article = screen.getByTestId('epub-chapter-article');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     expect(article.style.transform).toContain('scale(');
 
     // Space flips to next FXL page. The key handler is re-registered in an effect once the page
     // is rendered; let effects run first, as they would before a real key press.
     await act(async () => {});
     fireEvent.keyDown(window, { key: ' ' });
-    expect(await screen.findByText('FXL Page 2')).toBeInTheDocument();
+    expect(await frameScreen.findByText('FXL Page 2')).toBeInTheDocument();
   });
 
   it('supports whole-word & chapter-scoped search, extended OPF metadata, TOC locate, and lightbox focus restoration', async () => {
@@ -1227,24 +1239,24 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText(/We go to good/)).toBeInTheDocument();
-    expect(screen.getByTestId('epub-live-status')).toHaveTextContent('Chapter 1');
+    expect(await frameScreen.findByText(/We go to good/)).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-live-status')).toHaveTextContent('Chapter 1');
 
     // Whole-word + Chapter scope search -> only whole word "go" (2 occurrences) highlighted, NOT "good"
-    fireEvent.click(screen.getByTestId('epub-search-btn'));
-    fireEvent.click(screen.getByTestId('epub-search-whole-word'));
-    fireEvent.click(screen.getByTestId('epub-search-scope'));
-    fireEvent.change(screen.getByTestId('epub-search-input'), { target: { value: 'go' } });
+    fireEvent.click(frameScreen.getByTestId('epub-search-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-search-whole-word'));
+    fireEvent.click(frameScreen.getByTestId('epub-search-scope'));
+    fireEvent.change(frameScreen.getByTestId('epub-search-input'), { target: { value: 'go' } });
 
     await waitFor(() => {
       expect(searchSpy).toHaveBeenCalledWith(33, 'go', false, 200, expect.any(Number), true, 0);
-      expect(screen.getAllByTestId('epub-search-hit')).toHaveLength(2);
+      expect(frameScreen.getAllByTestId('epub-search-hit')).toHaveLength(2);
     });
 
     // Properties modal displays EPUB version, pub_date, rights, subjects & reading time,
     // with Intl-driven list, language-name and file-size formatting.
-    fireEvent.click(screen.getByTestId('epub-properties-btn'));
-    const modal = await screen.findByTestId('epub-properties-modal');
+    fireEvent.click(frameScreen.getByTestId('epub-properties-btn'));
+    const modal = await frameScreen.findByTestId('epub-properties-modal');
     expect(modal).toHaveTextContent('EPUB 3.2');
     expect(modal).toHaveTextContent('2026-05-01');
     expect(modal).toHaveTextContent('MIT License');
@@ -1254,15 +1266,15 @@ describe('EpubViewer component', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
 
     // Locate-current button works without errors
-    fireEvent.click(screen.getByTestId('epub-toc-locate-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-toc-locate-btn'));
 
     // Lightbox opens, focuses close button, and closes on click
-    const img = screen.getByAltText('Chart');
+    const img = frameScreen.getByAltText('Chart');
     fireEvent.click(img);
-    const closeBtn = await screen.findByTestId('epub-lightbox-close-btn');
+    const closeBtn = await frameScreen.findByTestId('epub-lightbox-close-btn');
     expect(document.activeElement).toBe(closeBtn);
     fireEvent.click(closeBtn);
-    expect(screen.queryByTestId('epub-image-lightbox')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-image-lightbox')).not.toBeInTheDocument();
   });
 
   it('shows explicit Horizontal/Vertical segmented selector, follows the core-reported vertical-rl hint, applies ov-epub-vertical on stage without columnCount, and steps 1 line on wheel/ArrowDown', async () => {
@@ -1303,10 +1315,10 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText(/繁體直排/)).toBeInTheDocument();
+    expect(await frameScreen.findByText(/繁體直排/)).toBeInTheDocument();
 
-    const stage = screen.getByTestId('epub-reading-stage');
-    const article = screen.getByTestId('epub-chapter-article');
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     await waitFor(() => {
       expect(stage.className).toContain('ov-epub-vertical');
     });
@@ -1314,9 +1326,9 @@ describe('EpubViewer component', () => {
     expect(article.style.columnCount).toBe('');
 
     // Popover shows explicit Horizontal | Vertical segmented controls
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    const horzBtn = screen.getByTestId('epub-writing-horizontal');
-    const vertBtn = screen.getByTestId('epub-writing-vertical');
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    const horzBtn = frameScreen.getByTestId('epub-writing-horizontal');
+    const vertBtn = frameScreen.getByTestId('epub-writing-vertical');
     expect(horzBtn).toBeInTheDocument();
     expect(vertBtn.className).toContain('ov-seg-item-active');
 
@@ -1326,7 +1338,7 @@ describe('EpubViewer component', () => {
     Object.defineProperty(stage, 'scrollWidth', { value: 2400, configurable: true });
 
     // Switch to By Line: wheel and ArrowDown each advance 1 line (17 * 1.75 = 30px)
-    fireEvent.click(screen.getByTestId('epub-vertical-step-line'));
+    fireEvent.click(frameScreen.getByTestId('epub-vertical-step-line'));
     fireEvent.wheel(stage, { deltaY: 120 });
     expect(stage.scrollLeft).toBe(-30);
     fireEvent.keyDown(window, { key: 'ArrowDown' });
@@ -1433,9 +1445,9 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Sample body paragraph text.')).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    const orphanToggle = screen.getByTestId('epub-orphan-tighten-toggle');
+    expect(await frameScreen.findByText('Sample body paragraph text.')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    const orphanToggle = frameScreen.getByTestId('epub-orphan-tighten-toggle');
     expect(orphanToggle.className).toContain('bg-[var(--ov-accent-soft)]');
     fireEvent.click(orphanToggle);
     expect(orphanToggle.className).not.toContain('bg-[var(--ov-accent-soft)]');
@@ -1473,15 +1485,22 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('Target mid-chapter paragraph.')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Target mid-chapter paragraph.')).toBeInTheDocument();
 
-    const stage = screen.getByTestId('epub-reading-stage');
+    const stage = frameScreen.getByTestId('epub-reading-stage');
     expect(stage.className).not.toContain('ov-scrollbar-none');
     Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
     Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
 
-    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
-    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+    // The chapter lives in a book frame with its own element classes: mock every realm.
+    const realms = frameWindows().map((w) => {
+      const proto = (w as typeof window).HTMLElement.prototype;
+      return {
+        proto,
+        origGetRect: proto.getBoundingClientRect,
+        origScrollWidth: Object.getOwnPropertyDescriptor(proto, 'scrollWidth'),
+      };
+    });
     const makeRect = (left: number, right: number, top: number, bottom: number) =>
       ({
         left,
@@ -1495,64 +1514,66 @@ describe('EpubViewer component', () => {
         toJSON: () => ({}),
       }) as DOMRect;
 
-    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (
-          this.getAttribute('data-testid') === 'epub-chapter-article' &&
-          this.closest('[data-testid="epub-paginated-track"]')
-        ) {
-          return 2496;
+    for (const { proto, origGetRect, origScrollWidth } of realms) {
+      Object.defineProperty(proto, 'scrollWidth', {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (
+            this.getAttribute('data-testid') === 'epub-chapter-article' &&
+            this.closest('[data-testid="epub-paginated-track"]')
+          ) {
+            return 2496;
+          }
+          return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
+        },
+      });
+      vi.spyOn(proto, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this === stage) {
+          return makeRect(0, 800, 0, 600);
         }
-        return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
-      },
-    });
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      if (this === stage) {
-        return makeRect(0, 800, 0, 600);
-      }
-      const blk = this.getAttribute('data-ov-block');
-      const isPaginatedDom = Boolean(this.closest('[data-testid="epub-paginated-track"]'));
-      if (blk === '0') {
-        return isPaginatedDom
-          ? makeRect(0 - stage.scrollLeft, 300 - stage.scrollLeft, 20, 80)
-          : makeRect(0, 700, -500, -200);
-      }
-      if (blk === '1') {
-        return isPaginatedDom
-          ? makeRect(848 - stage.scrollLeft, 1200 - stage.scrollLeft, 20, 120)
-          : makeRect(0, 700, 10, 120);
-      }
-      return origGetRect.call(this);
-    });
+        const blk = this.getAttribute('data-ov-block');
+        const isPaginatedDom = Boolean(this.closest('[data-testid="epub-paginated-track"]'));
+        if (blk === '0') {
+          return isPaginatedDom
+            ? makeRect(0 - stage.scrollLeft, 300 - stage.scrollLeft, 20, 80)
+            : makeRect(0, 700, -500, -200);
+        }
+        if (blk === '1') {
+          return isPaginatedDom
+            ? makeRect(848 - stage.scrollLeft, 1200 - stage.scrollLeft, 20, 120)
+            : makeRect(0, 700, 10, 120);
+        }
+        return origGetRect.call(this);
+      });
+    }
 
     try {
-      fireEvent.click(screen.getByText('Two Pages'));
+      fireEvent.click(frameScreen.getByText('Two Pages'));
       await waitFor(() => {
-        expect(screen.getByTestId('epub-reading-stage').className).toContain('ov-scrollbar-none');
-        expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+        expect(frameScreen.getByTestId('epub-reading-stage').className).toContain('ov-scrollbar-none');
+        expect(frameScreen.getByText('Page 2 / 3')).toBeInTheDocument();
       });
       expect(stage.scrollLeft).toBe(848);
 
       // Clicking Next Page leaves focus on the button; ArrowRight must still advance to Page 3 / 3,
       // while ArrowRight inside the Search input must NOT turn pages.
-      const nextBtn = screen.getByText('Next Page');
+      const nextBtn = frameScreen.getByText('Next Page');
       nextBtn.focus();
       fireEvent.keyDown(nextBtn, { key: 'ArrowRight' });
-      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByTestId('epub-search-btn'));
-      const searchInput = screen.getByTestId('epub-search-input');
+      fireEvent.click(frameScreen.getByTestId('epub-search-btn'));
+      const searchInput = frameScreen.getByTestId('epub-search-input');
       searchInput.focus();
       fireEvent.keyDown(searchInput, { key: 'ArrowLeft' });
-      expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument();
     } finally {
-      if (origScrollWidth) {
-        Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth);
-      } else {
-        delete (HTMLElement.prototype as unknown as { scrollWidth?: unknown }).scrollWidth;
+      for (const { proto, origScrollWidth } of realms) {
+        if (origScrollWidth) {
+          Object.defineProperty(proto, 'scrollWidth', origScrollWidth);
+        } else {
+          delete (proto as unknown as { scrollWidth?: unknown }).scrollWidth;
+        }
       }
     }
   });
@@ -1589,13 +1610,13 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    const inlineEq = await screen.findByAltText('images');
+    const inlineEq = await frameScreen.findByAltText('images');
     fireEvent.click(inlineEq);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(frameScreen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    const blockEq = screen.getByAltText('block equation');
+    const blockEq = frameScreen.getByAltText('block equation');
     fireEvent.click(blockEq);
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(await frameScreen.findByRole('dialog')).toBeInTheDocument();
   });
 
   it('renders wide wrapped tables and non-block formulas without violating layout invariants', async () => {
@@ -1631,9 +1652,9 @@ describe('EpubViewer component', () => {
     );
 
     expect(
-      await screen.findByText('10101010101010101010101010101010'),
+      await frameScreen.findByText('10101010101010101010101010101010'),
     ).toBeInTheDocument();
-    expect(container.querySelector('.ov-epub-table-wrap > table')).toBeTruthy();
+    expect(querySelectorWithFrames(container, '.ov-epub-table-wrap > table')).toBeTruthy();
   });
 
   it('surfaces localized error banner and retry recovery when initial or next chapter load fails', async () => {
@@ -1693,24 +1714,24 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    const initAlert = await screen.findByTestId('epub-load-error');
+    const initAlert = await frameScreen.findByTestId('epub-load-error');
     expect(initAlert).toHaveAttribute('role', 'alert');
     expect(initAlert).toHaveTextContent('The document appears corrupted or unreadable');
 
-    fireEvent.click(screen.getByTestId('epub-load-retry'));
-    expect(await screen.findByText('Recovered chapter one content.')).toBeInTheDocument();
-    expect(screen.queryByTestId('epub-load-error')).not.toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-load-retry'));
+    expect(await frameScreen.findByText('Recovered chapter one content.')).toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-load-error')).not.toBeInTheDocument();
 
     // Navigating to chapter 2 fails first -> non-destructive banner preserves chapter 1, retry recovers chapter 2.
-    fireEvent.click(screen.getByTestId('epub-scroll-next-chapter'));
-    const navAlert = await screen.findByTestId('epub-load-error');
+    fireEvent.click(frameScreen.getByTestId('epub-scroll-next-chapter'));
+    const navAlert = await frameScreen.findByTestId('epub-load-error');
     expect(navAlert).toHaveAttribute('role', 'alert');
-    expect(screen.getByText('Recovered chapter one content.')).toBeInTheDocument();
+    expect(frameScreen.getByText('Recovered chapter one content.')).toBeInTheDocument();
 
     failCh2 = false;
-    fireEvent.click(screen.getByTestId('epub-load-retry'));
-    expect(await screen.findByText('Recovered chapter two content.')).toBeInTheDocument();
-    expect(screen.queryByTestId('epub-load-error')).not.toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-load-retry'));
+    expect(await frameScreen.findByText('Recovered chapter two content.')).toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-load-error')).not.toBeInTheDocument();
   });
 
   it('overrides monolithic break-inside and overflow-x rules in paginated EPUB mode CSS', () => {
@@ -1771,65 +1792,76 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('縦書きの本文段落です。')).toBeInTheDocument();
+    expect(await frameScreen.findByText('縦書きの本文段落です。')).toBeInTheDocument();
 
-    const stage = screen.getByTestId('epub-reading-stage');
-    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
-    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (this === stage) return 800;
-        return origClientWidth?.get ? origClientWidth.get.call(this) : 0;
-      },
+    const stage = frameScreen.getByTestId('epub-reading-stage');
+    // The chapter lives in a book frame with its own element classes: mock every realm.
+    const realms = frameWindows().map((w) => {
+      const proto = (w as typeof window).HTMLElement.prototype;
+      return {
+        proto,
+        origScrollWidth: Object.getOwnPropertyDescriptor(proto, 'scrollWidth'),
+        origClientWidth: Object.getOwnPropertyDescriptor(proto, 'clientWidth'),
+      };
     });
-    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (this.getAttribute('data-testid') === 'epub-chapter-article') return 2000;
-        if (this === stage) return 2450;
-        return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
-      },
-    });
+    for (const { proto, origScrollWidth, origClientWidth } of realms) {
+      Object.defineProperty(proto, 'clientWidth', {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (this === stage) return 800;
+          return origClientWidth?.get ? origClientWidth.get.call(this) : 0;
+        },
+      });
+      Object.defineProperty(proto, 'scrollWidth', {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (this.getAttribute('data-testid') === 'epub-chapter-article') return 2000;
+          if (this === stage) return 2450;
+          return origScrollWidth?.get ? origScrollWidth.get.call(this) : 0;
+        },
+      });
+    }
 
     try {
       // Switch to Vertical (auto-switches from scroll to single page)
-      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
-      fireEvent.click(screen.getByTestId('epub-writing-vertical'));
+      fireEvent.click(frameScreen.getByRole('button', { name: 'Appearance' }));
+      fireEvent.click(frameScreen.getByTestId('epub-writing-vertical'));
 
       await waitFor(() => {
-        expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+        expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument();
       });
-      const track = screen.getByTestId('epub-paginated-track');
-      const article = screen.getByTestId('epub-chapter-article');
+      const track = frameScreen.getByTestId('epub-paginated-track');
+      const article = frameScreen.getByTestId('epub-chapter-article');
       expect(track.style.minWidth).toBe('2400px');
       expect(article.style.minWidth).toBe('');
       expect(article.style.width).toBe('fit-content');
 
       // Flipping left in vertical-rl advances page without altering total pages (even though stage.scrollWidth > trackWidth)
       fireEvent.keyDown(window, { key: 'ArrowLeft' });
-      expect(screen.getByText('Page 2 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 2 / 3')).toBeInTheDocument();
       expect(stage.scrollLeft).toBe(-800);
       fireEvent.keyDown(window, { key: 'ArrowRight' });
-      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument();
 
       // Switch to Scroll while keeping Vertical: ArrowDown advances along vertical-rl flow
-      fireEvent.click(screen.getByText('Scroll'));
+      fireEvent.click(frameScreen.getByText('Scroll'));
       await waitFor(() => {
-        expect(screen.queryByTestId('epub-paginated-track')).not.toBeInTheDocument();
+        expect(frameScreen.queryByTestId('epub-paginated-track')).not.toBeInTheDocument();
       });
       fireEvent.keyDown(window, { key: 'ArrowDown' });
       expect(stage.scrollLeft).toBeLessThan(0);
     } finally {
-      if (origScrollWidth) {
-        Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth);
-      } else {
-        delete (HTMLElement.prototype as unknown as { scrollWidth?: unknown }).scrollWidth;
-      }
-      if (origClientWidth) {
-        Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
-      } else {
-        delete (HTMLElement.prototype as unknown as { clientWidth?: unknown }).clientWidth;
+      for (const { proto, origScrollWidth, origClientWidth } of realms) {
+        if (origScrollWidth) {
+          Object.defineProperty(proto, 'scrollWidth', origScrollWidth);
+        } else {
+          delete (proto as unknown as { scrollWidth?: unknown }).scrollWidth;
+        }
+        if (origClientWidth) {
+          Object.defineProperty(proto, 'clientWidth', origClientWidth);
+        } else {
+          delete (proto as unknown as { clientWidth?: unknown }).clientWidth;
+        }
       }
     }
   });
@@ -1866,9 +1898,9 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    const img = await screen.findByAltText('Figure 1');
+    const img = await frameScreen.findByAltText('Figure 1');
     fireEvent.click(img);
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(await frameScreen.findByRole('dialog')).toBeInTheDocument();
   });
 
   it('supports Slice 5-7 OReilly code toolbar, dark contrast clamp, xref peek, figures, regex/load-more search, and >200 pagelist', async () => {
@@ -1965,42 +1997,42 @@ describe('EpubViewer component', () => {
     );
 
     // 1. Running header & dark-mode inline color contrast guard
-    expect(await screen.findByTestId('epub-running-header')).toHaveTextContent('OReilly Tech Guide · Chapter 1');
-    const inlineSpan = screen.getByTestId('dark-inline-span');
+    expect(await frameScreen.findByTestId('epub-running-header')).toHaveTextContent('OReilly Tech Guide · Chapter 1');
+    const inlineSpan = frameScreen.getByTestId('dark-inline-span');
     expect(inlineSpan.getAttribute('data-ov-orig-color')).toBeTruthy();
 
     // 2. Code block language badge + wide-code nowrap default + wrap/scroll toggle
-    expect(screen.getByTestId('epub-code-lang-badge')).toHaveTextContent('rust');
-    const wrapBtn = screen.getByTestId('epub-code-wrap-btn');
+    expect(frameScreen.getByTestId('epub-code-lang-badge')).toHaveTextContent('rust');
+    const wrapBtn = frameScreen.getByTestId('epub-code-wrap-btn');
     const preEl = wrapBtn.closest('.ov-epub-code-wrap')?.querySelector('pre');
     expect(preEl).toHaveClass('ov-epub-code-nowrap');
     fireEvent.click(wrapBtn);
     expect(preEl).not.toHaveClass('ov-epub-code-nowrap');
 
     // 3. Figures & Tables section + >200 Print PageList accessibility
-    expect(screen.getByTestId('epub-figures-section')).toBeInTheDocument();
-    const pageInput = screen.getByTestId('epub-pagelist-input');
+    expect(frameScreen.getByTestId('epub-figures-section')).toBeInTheDocument();
+    const pageInput = frameScreen.getByTestId('epub-pagelist-input');
     fireEvent.change(pageInput, { target: { value: 'p. 255' } });
-    expect(screen.getByText((_c, el) => el?.tagName === 'OPTION' && el.getAttribute('value') === 'p. 255')).toBeInTheDocument();
+    expect(frameScreen.getByText((_c, el) => el?.tagName === 'OPTION' && el.getAttribute('value') === 'p. 255')).toBeInTheDocument();
 
     // 4. Alt+Click xref opens Peek popover without immediate jump; Jump moves to non-linear appendix & shows badge
-    const xrefLink = screen.getByText('Figure A-1');
+    const xrefLink = frameScreen.getByText('Figure A-1');
     fireEvent.click(xrefLink, { altKey: true });
-    const peekPop = await screen.findByTestId('epub-xref-popover');
-    expect(peekPop).toHaveTextContent('Architecture Diagram');
-    fireEvent.click(screen.getByTestId('epub-xref-jump-btn'));
-    expect(await screen.findByTestId('epub-non-linear-badge')).toHaveTextContent('Appendix');
+    const peekPop = await frameScreen.findByTestId('epub-xref-popover');
+    expect(textWithFrames(peekPop)).toContain('Architecture Diagram');
+    fireEvent.click(frameScreen.getByTestId('epub-xref-jump-btn'));
+    expect(await frameScreen.findByTestId('epub-non-linear-badge')).toHaveTextContent('Appendix');
 
     // 5. Regex search toggle, chapter summary chips & Load More matches
-    fireEvent.click(screen.getByTestId('epub-search-btn'));
-    fireEvent.click(screen.getByTestId('epub-search-regex'));
-    fireEvent.change(screen.getByTestId('epub-search-input'), { target: { value: 'Fig.*' } });
+    fireEvent.click(frameScreen.getByTestId('epub-search-btn'));
+    fireEvent.click(frameScreen.getByTestId('epub-search-regex'));
+    fireEvent.change(frameScreen.getByTestId('epub-search-input'), { target: { value: 'Fig.*' } });
     await waitFor(() => {
       expect(searchSpy).toHaveBeenCalledWith(42, 'Fig.*', false, 200, expect.any(Number), false, null, true);
     });
-    fireEvent.click(screen.getByText('Search'));
-    expect(await screen.findByTestId('epub-search-chapter-summary')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('epub-search-load-more-btn'));
+    fireEvent.click(frameScreen.getByText('Search'));
+    expect(await frameScreen.findByTestId('epub-search-chapter-summary')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-search-load-more-btn'));
     await waitFor(() => {
       expect(searchSpy).toHaveBeenLastCalledWith(42, 'Fig.*', false, 1000, expect.any(Number), false, null, true);
     });
@@ -2045,17 +2077,17 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText('FXL Spread Page 1')).toBeInTheDocument();
+    expect(await frameScreen.findByText('FXL Spread Page 1')).toBeInTheDocument();
     // Zoom in FXL page from Fit -> 125%
-    fireEvent.click(screen.getByTestId('epub-fxl-zoom-in'));
-    expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('125%');
+    fireEvent.click(frameScreen.getByTestId('epub-fxl-zoom-in'));
+    expect(frameScreen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('125%');
 
     // Step from standalone Cover (0) to paired spread (1 + 2)
     await act(async () => {});
     fireEvent.keyDown(window, { key: 'PageDown' });
-    expect(await screen.findByText('FXL Spread Page 2')).toBeInTheDocument();
-    expect(await screen.findByTestId('epub-fxl-spread')).toBeInTheDocument();
-    expect(screen.getByText('FXL Spread Page 3')).toBeInTheDocument();
+    expect(await frameScreen.findByText('FXL Spread Page 2')).toBeInTheDocument();
+    expect(await frameScreen.findByTestId('epub-fxl-spread')).toBeInTheDocument();
+    expect(frameScreen.getByText('FXL Spread Page 3')).toBeInTheDocument();
   });
 
   it('supports Slice 8 Split View comparison, paragraph spacing/weight, code line numbers, broken media & missing anchor hint', async () => {
@@ -2109,41 +2141,41 @@ describe('EpubViewer component', () => {
       </I18nextProvider>,
     );
 
-    expect(await screen.findByText(/Intro paragraph/)).toBeInTheDocument();
+    expect(await frameScreen.findByText(/Intro paragraph/)).toBeInTheDocument();
     // 1. Offline/broken <video> without valid source renders graceful fallback banner
-    expect(screen.getByTestId('epub-media-fallback')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-media-fallback')).toBeInTheDocument();
 
     // 2. Missing anchor triggers non-blocking status toast
-    fireEvent.click(screen.getByText('Dead Anchor'));
-    expect(await screen.findByTestId('epub-missing-anchor-toast')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Dead Anchor'));
+    expect(await frameScreen.findByTestId('epub-missing-anchor-toast')).toBeInTheDocument();
 
     // 3. Appearance popover: Paragraph Gap = Relaxed, Weight = Medium, Code Line Nos = On
-    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
-    fireEvent.click(screen.getByTestId('epub-spacing-relaxed'));
-    fireEvent.click(screen.getByTestId('epub-weight-medium'));
-    fireEvent.click(screen.getByTestId('epub-code-linenums-toggle'));
+    fireEvent.click(frameScreen.getByRole('button', { name: 'Appearance' }));
+    fireEvent.click(frameScreen.getByTestId('epub-spacing-relaxed'));
+    fireEvent.click(frameScreen.getByTestId('epub-weight-medium'));
+    fireEvent.click(frameScreen.getByTestId('epub-code-linenums-toggle'));
 
-    const article = screen.getByTestId('epub-chapter-article');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     expect(article).toHaveAttribute('data-ov-spacing', 'relaxed');
     expect(article).toHaveAttribute('data-ov-weight', 'medium');
-    expect(await screen.findByTestId('epub-code-gutter')).toHaveTextContent('1 2 3');
+    expect(await frameScreen.findByTestId('epub-code-gutter')).toHaveTextContent('1 2 3');
 
     // 4. Open xref Peek -> Open in Split launches EpubSplitPane showing Chapter 2 target
-    fireEvent.click(screen.getByText('Ch2 Ref'), { altKey: true });
-    expect(await screen.findByTestId('epub-xref-popover')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('epub-peek-open-split-btn'));
+    fireEvent.click(frameScreen.getByText('Ch2 Ref'), { altKey: true });
+    expect(await frameScreen.findByTestId('epub-xref-popover')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-peek-open-split-btn'));
 
-    const splitPane = await screen.findByTestId('epub-split-pane');
+    const splitPane = await frameScreen.findByTestId('epub-split-pane');
     expect(splitPane).toBeInTheDocument();
-    expect(await screen.findByText('Target Answer in Chapter 2')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Target Answer in Chapter 2')).toBeInTheDocument();
 
     // Sync split back to main (Chapter 1) & close split
-    fireEvent.click(screen.getByTestId('epub-split-sync-main'));
+    fireEvent.click(frameScreen.getByTestId('epub-split-sync-main'));
     await waitFor(() => {
-      expect(screen.getByTestId('epub-split-chapter-select')).toHaveValue('0');
+      expect(frameScreen.getByTestId('epub-split-chapter-select')).toHaveValue('0');
     });
-    fireEvent.click(screen.getByTestId('epub-split-close'));
-    expect(screen.queryByTestId('epub-split-pane')).not.toBeInTheDocument();
+    fireEvent.click(frameScreen.getByTestId('epub-split-close'));
+    expect(frameScreen.queryByTestId('epub-split-pane')).not.toBeInTheDocument();
   });
 
   it('keeps right-to-left scripts horizontal with RTL content, fixes legacy auto-vertical state, and respects a hand-picked mode', async () => {
@@ -2187,10 +2219,10 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 61 }} />
       </I18nextProvider>,
     );
-    expect(await screen.findByText(/نص عربي/)).toBeInTheDocument();
-    expect(screen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
-    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
-    expect(screen.queryByTestId('epub-paginated-track')).not.toBeInTheDocument();
+    expect(await frameScreen.findByText(/نص عربي/)).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
+    expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+    expect(frameScreen.queryByTestId('epub-paginated-track')).not.toBeInTheDocument();
     fresh.unmount();
 
     // 2. A legacy state (no source recorded) that the old detection had made vertical is fixed.
@@ -2199,10 +2231,10 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 62, view_state: savedBase }} />
       </I18nextProvider>,
     );
-    expect(await screen.findByText(/نص عربي/)).toBeInTheDocument();
+    expect(await frameScreen.findByText(/نص عربي/)).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
-      expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+      expect(frameScreen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
+      expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
     });
     legacy.unmount();
 
@@ -2214,9 +2246,9 @@ describe('EpubViewer component', () => {
         />
       </I18nextProvider>,
     );
-    expect(await screen.findByText(/نص عربي/)).toBeInTheDocument();
-    expect(screen.getByTestId('epub-reading-stage').className).toContain('ov-epub-vertical');
-    expect(screen.getByTestId('epub-chapter-article')).not.toHaveAttribute('data-ov-dir');
+    expect(await frameScreen.findByText(/نص عربي/)).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-reading-stage').className).toContain('ov-epub-vertical');
+    expect(frameScreen.getByTestId('epub-chapter-article')).not.toHaveAttribute('data-ov-dir');
   });
 
   it('keeps a declared horizontal book horizontal even when its stylesheet contains vertical rules', async () => {
@@ -2249,12 +2281,12 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 64 }} />
       </I18nextProvider>,
     );
-    expect(await screen.findByText('横組みの本文です。')).toBeInTheDocument();
+    expect(await frameScreen.findByText('横組みの本文です。')).toBeInTheDocument();
     await act(async () => {});
-    expect(screen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
+    expect(frameScreen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
     // Default font is the book's own: no reader override, so the publisher / base layer applies
     // (generic serif per `lang`, Japanese glyphs for Japanese text).
-    const article = screen.getByTestId('epub-chapter-article');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     expect(article).toHaveAttribute('lang', 'ja');
     expect(article.style.fontFamily).toBe('');
     expect(article).not.toHaveAttribute('data-ov-font');
@@ -2296,8 +2328,8 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 65, view_state: { tocOpen: true, layout: 'scroll' } }} />
       </I18nextProvider>,
     );
-    expect(await screen.findByText('Long body of chapter 1')).toBeInTheDocument();
-    const stage = screen.getByTestId('epub-reading-stage');
+    expect(await frameScreen.findByText('Long body of chapter 1')).toBeInTheDocument();
+    const stage = frameScreen.getByTestId('epub-reading-stage');
     Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
     Object.defineProperty(stage, 'scrollHeight', { value: 2000, configurable: true });
 
@@ -2310,11 +2342,11 @@ describe('EpubViewer component', () => {
     expect(stage.scrollTop).toBe(570);
     fireEvent.keyDown(window, { key: ' ', shiftKey: true });
     expect(stage.scrollTop).toBe(0);
-    expect(screen.getByText('Long body of chapter 1')).toBeInTheDocument();
+    expect(frameScreen.getByText('Long body of chapter 1')).toBeInTheDocument();
 
     // TOC entry of the current chapter returns to its top even mid-chapter.
     stage.scrollTop = 900;
-    fireEvent.click(within(screen.getByTestId('epub-toc-sidebar')).getByText('Chapter 1'));
+    fireEvent.click(within(frameScreen.getByTestId('epub-toc-sidebar')).getByText('Chapter 1'));
     await waitFor(() => {
       expect(stage.scrollTop).toBe(0);
     });
@@ -2322,23 +2354,23 @@ describe('EpubViewer component', () => {
     // At the end of the chapter, PageDown continues at the start of the next one.
     stage.scrollTop = 1400;
     fireEvent.keyDown(window, { key: 'PageDown' });
-    expect(await screen.findByText('Long body of chapter 2')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Long body of chapter 2')).toBeInTheDocument();
     await waitFor(() => {
       expect(stage.scrollTop).toBe(0);
     });
 
     // At the top, PageUp continues at the end of the previous chapter.
     fireEvent.keyDown(window, { key: 'PageUp' });
-    expect(await screen.findByText('Long body of chapter 1')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Long body of chapter 1')).toBeInTheDocument();
     await waitFor(() => {
       expect(stage.scrollTop).toBe(1400);
     });
 
     // Left/Right arrows keep switching chapters in scroll mode (opened at the start).
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(await screen.findByText('Long body of chapter 2')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Long body of chapter 2')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    expect(await screen.findByText('Long body of chapter 1')).toBeInTheDocument();
+    expect(await frameScreen.findByText('Long body of chapter 1')).toBeInTheDocument();
     await waitFor(() => {
       expect(stage.scrollTop).toBe(0);
     });
@@ -2376,23 +2408,23 @@ describe('EpubViewer component', () => {
         />
       </I18nextProvider>,
     );
-    expect(await screen.findByText('Paged body text.')).toBeInTheDocument();
-    const stage = screen.getByTestId('epub-reading-stage');
+    expect(await frameScreen.findByText('Paged body text.')).toBeInTheDocument();
+    const stage = frameScreen.getByTestId('epub-reading-stage');
     Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
-    const article = screen.getByTestId('epub-chapter-article');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     Object.defineProperty(article, 'scrollWidth', { value: 2400, configurable: true });
     fireEvent.load(article);
     await waitFor(() => {
-      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText('Next Page'));
-    fireEvent.click(screen.getByText('Next Page'));
-    expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+    fireEvent.click(frameScreen.getByText('Next Page'));
+    fireEvent.click(frameScreen.getByText('Next Page'));
+    expect(frameScreen.getByText('Page 3 / 3')).toBeInTheDocument();
 
-    fireEvent.click(within(screen.getByTestId('epub-toc-sidebar')).getByText('Only Chapter'));
+    fireEvent.click(within(frameScreen.getByTestId('epub-toc-sidebar')).getByText('Only Chapter'));
     await waitFor(() => {
-      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+      expect(frameScreen.getByText('Page 1 / 3')).toBeInTheDocument();
       expect(stage.scrollLeft).toBe(0);
     });
   });
@@ -2429,14 +2461,15 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 67 }} />
       </I18nextProvider>,
     );
-    const pNode = await screen.findByText('Ein zitierbarer Satz.');
-    expect(screen.getByTestId('epub-progress-percent').textContent?.replace(/\s/g, ' ')).toBe('0 %');
-    const range = document.createRange();
+    const pNode = await frameScreen.findByText('Ein zitierbarer Satz.');
+    expect(frameScreen.getByTestId('epub-progress-percent').textContent?.replace(/\s/g, ' ')).toBe('0 %');
+    // The chapter has its own document, hence its own selection.
+    const range = pNode.ownerDocument.createRange();
     range.selectNodeContents(pNode);
-    window.getSelection()?.removeAllRanges();
-    window.getSelection()?.addRange(range);
+    pNode.ownerDocument.getSelection()?.removeAllRanges();
+    pNode.ownerDocument.getSelection()?.addRange(range);
     fireEvent.contextMenu(pNode, { clientX: 120, clientY: 160 });
-    fireEvent.click(await screen.findByTestId('epub-ctx-copy-citation'));
+    fireEvent.click(await frameScreen.findByTestId('epub-ctx-copy-citation'));
     expect(writeText).toHaveBeenCalledWith(
       '„Ein zitierbarer Satz.“ – Zitierbuch (Kapitel Eins) [epubcfi(/6/2!/4/0)]',
     );
@@ -2469,10 +2502,10 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 68 }} />
       </I18nextProvider>,
     );
-    expect(await screen.findByText('固定版式页面')).toBeInTheDocument();
-    expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('适应');
-    fireEvent.click(screen.getByTestId('epub-fxl-zoom-in'));
-    expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('125%');
+    expect(await frameScreen.findByText('固定版式页面')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('适应');
+    fireEvent.click(frameScreen.getByTestId('epub-fxl-zoom-in'));
+    expect(frameScreen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('125%');
   });
 
   it('renders chapters inside root wrappers that carry the escaped publisher root attributes', async () => {
@@ -2508,8 +2541,8 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 71 }} />
       </I18nextProvider>,
     );
-    const paragraph = await screen.findByText('ルート属性の本文。');
-    const article = screen.getByTestId('epub-chapter-article');
+    const paragraph = await frameScreen.findByText('ルート属性の本文。');
+    const article = frameScreen.getByTestId('epub-chapter-article');
     const htmlWrapper = article.firstElementChild as HTMLElement;
     expect(htmlWrapper.tagName.toLowerCase()).toBe('ov-html');
     expect(htmlWrapper).toHaveAttribute('data-ov-root', '');
@@ -2531,8 +2564,8 @@ describe('EpubViewer component', () => {
     expect(article.style.getPropertyValue('--ov-epub-lh')).toBe('1.75');
 
     // Picking a family overrides the book's fonts; the cycle starts from the book's own.
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    fireEvent.click(screen.getByText('Publisher Font'));
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByText('Publisher Font'));
     expect(article).toHaveAttribute('data-ov-font', 'override');
     expect(article.style.getPropertyValue('--ov-epub-font')).toBe('Georgia, serif');
 
@@ -2593,7 +2626,7 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 72 }} />
       </I18nextProvider>,
     );
-    await screen.findByText('Top');
+    await frameScreen.findByText('Top');
     const rect = (top: number, left: number, width: number, height: number) => ({
       top,
       left,
@@ -2605,47 +2638,50 @@ describe('EpubViewer component', () => {
       y: top,
       toJSON: () => ({}),
     });
-    vi.spyOn(screen.getByTestId('epub-viewer-root'), 'getBoundingClientRect').mockReturnValue(
+    vi.spyOn(frameScreen.getByTestId('epub-viewer-root'), 'getBoundingClientRect').mockReturnValue(
       rect(0, 0, 1000, 700),
     );
-    const ref1 = document.getElementById('r1') as HTMLElement;
-    const ref2 = document.getElementById('r2') as HTMLElement;
+    // The references sit in the chapter's own document (its book frame).
+    const chapterDoc = frameScreen.getByTestId('epub-chapter-article').ownerDocument;
+    const ref1 = chapterDoc.getElementById('r1') as HTMLElement;
+    const ref2 = chapterDoc.getElementById('r2') as HTMLElement;
     vi.spyOn(ref1, 'getBoundingClientRect').mockReturnValue(rect(100, 300, 10, 20));
     vi.spyOn(ref2, 'getBoundingClientRect').mockReturnValue(rect(640, 700, 10, 20));
 
     // 1. Room below: placed under the reference, centred on it. The note is hidden in the
     //    flow, so there is no jump button; focus moves in and Escape hands it back.
     fireEvent.click(ref1);
-    const popover = await screen.findByTestId('epub-footnote-popover');
-    expect(popover).toHaveTextContent('Hidden note one.');
+    const popover = await frameScreen.findByTestId('epub-footnote-popover');
+    expect(textWithFrames(popover)).toContain('Hidden note one.');
     expect(popover).toHaveAttribute('data-placement', 'below');
     expect(popover.style.insetBlockStart).toBe('126px');
     expect(popover.style.insetInlineStart).toBe('17px');
     expect(popover.style.width).toBe('576px');
-    expect(screen.queryByTestId('epub-footnote-jump-btn')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-footnote-jump-btn')).not.toBeInTheDocument();
     expect(document.activeElement).toBe(popover);
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(ref1);
+    expect(frameScreen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
+    // The reference sits in the chapter's document, where it now has focus.
+    expect(ref1.ownerDocument.activeElement).toBe(ref1);
 
     // 2. Near the bottom: flipped above the reference; a visible note keeps its jump button.
     fireEvent.click(ref2);
-    const above = await screen.findByTestId('epub-footnote-popover');
+    const above = await frameScreen.findByTestId('epub-footnote-popover');
     expect(above).toHaveAttribute('data-placement', 'above');
     expect(above.style.insetBlockStart).toBe('514px');
-    expect(screen.getByTestId('epub-footnote-jump-btn')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-footnote-jump-btn')).toBeInTheDocument();
 
     // 3. Clicks inside the pop-up keep it; a click elsewhere closes it without stealing focus.
     fireEvent.mouseDown(above);
-    expect(screen.getByTestId('epub-footnote-popover')).toBeInTheDocument();
-    fireEvent.mouseDown(screen.getByText('Top'));
-    expect(screen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-footnote-popover')).toBeInTheDocument();
+    fireEvent.mouseDown(frameScreen.getByText('Top'));
+    expect(frameScreen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
 
     // 4. Turning the page closes an open pop-up.
     fireEvent.click(ref2);
-    expect(await screen.findByTestId('epub-footnote-popover')).toBeInTheDocument();
+    expect(await frameScreen.findByTestId('epub-footnote-popover')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'PageDown' });
-    expect(screen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-footnote-popover')).not.toBeInTheDocument();
   });
 
   it('never shows the whole chapter for a note target that sits directly in the body', async () => {
@@ -2676,10 +2712,10 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 75 }} />
       </I18nextProvider>,
     );
-    fireEvent.click(await screen.findByText('9'));
-    const popover = await screen.findByTestId('epub-footnote-popover');
-    expect(popover).toHaveTextContent('Bare note nine.');
-    expect(popover).not.toHaveTextContent('Body text');
+    fireEvent.click(await frameScreen.findByText('9'));
+    const popover = await frameScreen.findByTestId('epub-footnote-popover');
+    expect(textWithFrames(popover)).toContain('Bare note nine.');
+    expect(textWithFrames(popover)).not.toContain('Body text');
   });
 
   it('closes hover peeks when the pointer leaves, unless it moves onto the peek', async () => {
@@ -2711,10 +2747,10 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 73 }} />
       </I18nextProvider>,
     );
-    const link = await screen.findByText('Figure 1');
+    const link = await frameScreen.findByText('Figure 1');
     fireEvent.mouseOver(link);
-    const peek = await screen.findByTestId('epub-xref-popover', {}, { timeout: 2000 });
-    expect(peek).toHaveTextContent('Pipeline figure');
+    const peek = await frameScreen.findByTestId('epub-xref-popover', {}, { timeout: 2000 });
+    expect(textWithFrames(peek)).toContain('Pipeline figure');
     // Hover peeks do not take focus.
     expect(document.activeElement).not.toBe(peek);
 
@@ -2722,12 +2758,12 @@ describe('EpubViewer component', () => {
     fireEvent.mouseOut(link, { relatedTarget: peek });
     fireEvent.mouseEnter(peek);
     await new Promise((resolve) => window.setTimeout(resolve, 400));
-    expect(screen.getByTestId('epub-xref-popover')).toBeInTheDocument();
+    expect(frameScreen.getByTestId('epub-xref-popover')).toBeInTheDocument();
 
     // Leaving the peek closes it after the grace period.
     fireEvent.mouseLeave(peek);
     await waitFor(() => {
-      expect(screen.queryByTestId('epub-xref-popover')).not.toBeInTheDocument();
+      expect(frameScreen.queryByTestId('epub-xref-popover')).not.toBeInTheDocument();
     });
   });
 
@@ -2780,22 +2816,22 @@ describe('EpubViewer component', () => {
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 74 }} />
       </I18nextProvider>,
     );
-    await screen.findByText('Main text');
-    fireEvent.click(screen.getByTestId('epub-search-btn'));
-    fireEvent.change(screen.getByTestId('epub-search-input'), { target: { value: 'Zirconium' } });
+    await frameScreen.findByText('Main text');
+    fireEvent.click(frameScreen.getByTestId('epub-search-btn'));
+    fireEvent.change(frameScreen.getByTestId('epub-search-input'), { target: { value: 'Zirconium' } });
 
-    const popover = await screen.findByTestId('epub-footnote-popover');
-    const mark = popover.querySelector('mark.ov-epub-hit-active');
+    const popover = await frameScreen.findByTestId('epub-footnote-popover');
+    const mark = querySelectorWithFrames(popover, 'mark.ov-epub-hit-active');
     expect(mark).not.toBeNull();
     expect(mark).toHaveTextContent('Zirconium');
-    expect(screen.queryByTestId('epub-footnote-jump-btn')).not.toBeInTheDocument();
+    expect(frameScreen.queryByTestId('epub-footnote-jump-btn')).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     // In-text mode: notes stay in the flow and the choice is saved.
-    fireEvent.click(screen.getByLabelText('Appearance'));
-    fireEvent.click(screen.getByTestId('epub-footnotes-inline'));
-    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-footnotes', 'inline');
-    expect(screen.getByTestId('epub-footnotes-inline')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(frameScreen.getByLabelText('Appearance'));
+    fireEvent.click(frameScreen.getByTestId('epub-footnotes-inline'));
+    expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-footnotes', 'inline');
+    expect(frameScreen.getByTestId('epub-footnotes-inline')).toHaveAttribute('aria-pressed', 'true');
     await waitFor(() => {
       expect(saveSpy).toHaveBeenLastCalledWith(
         74,

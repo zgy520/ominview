@@ -76,6 +76,8 @@ interface EpubSearchSyncOptions {
   spineIndex: number;
   chapter: EpubChapterContent | null;
   processedHtml: string;
+  /** Publisher stylesheet of `chapter` (empty in clean mode), for notes shown in pop-ups. */
+  processedCss: string;
   stageRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLElement | null>;
   stageWidth: number;
@@ -95,6 +97,8 @@ interface EpubSearchSyncOptions {
     targetFragment?: string | null,
     targetPageEdge?: 'start' | 'end' | null,
   ) => Promise<EpubChapterContent | null>;
+  /** Changes when a book frame of the stage becomes ready (see EpubViewer). */
+  frameEpoch: number;
 }
 
 /** Runs searches in the core (debounced, cancellable) and highlights hits in the chapter. */
@@ -104,6 +108,7 @@ export function useEpubSearchSync({
   spineIndex,
   chapter,
   processedHtml,
+  processedCss,
   stageRef,
   contentRef,
   stageWidth,
@@ -113,7 +118,11 @@ export function useEpubSearchSync({
   focusElementInStage,
   openFootnote,
   loadChapter,
+  frameEpoch,
 }: EpubSearchSyncOptions) {
+  // Read when a note pop-up opens; a style change alone must not re-run the highlighting.
+  const noteCssRef = useRef(processedCss);
+  noteCssRef.current = processedCss;
   const {
     searchReqIdRef,
     pendingSearchTargetRef,
@@ -302,6 +311,7 @@ export function useEpubSearchSync({
             anchorRect: reference ? rectOfElement(reference) : null,
             targetHidden: true,
             root: chapter.root,
+            css: noteCssRef.current,
           },
           null,
         );
@@ -331,6 +341,7 @@ export function useEpubSearchSync({
     stageRef,
     searchFootnoteKeyRef,
     pendingSearchTargetRef,
+    frameEpoch,
   ]);
 
   const jumpToSearchHit = (nextIndex: number) => {
