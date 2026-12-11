@@ -2974,6 +2974,7 @@ dependencies = [
  "omniview-core",
  "serde",
  "serde_json",
+ "ts-rs",
 ]
 
 [[package]]

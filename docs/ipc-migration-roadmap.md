@@ -12,13 +12,14 @@
 | --- | --- |
 | 通用文档命令 | `doc_open`、`doc_close`、`doc_save_reading_state`、`doc_list_recent`、书签列表／增改／删除／清空、`request_cancel`，共 9 个，使用 `CoreCommandMap` |
 | 文本会话动作 | 基础读取 8 个、搜索 1 个、洞察扩展 9 个，共 18 个 `text.*` 动作 |
+| PDF 基础只读（M1） | `pdf.get_info`、`pdf.unlock`、`pdf.prefetch_pages`、`pdf.get_page_text`、`pdf.get_page_content_box`、`pdf.get_page_links`、`pdf.get_page_annotations`、`pdf.list_all_annotations`，共 8 个 `pdf.*` 动作 |
 | 桌面命令 | `text_save_excerpt_file`，使用桌面生成器及 `DesktopCommandMap` |
 | 基础 DTO／事件 | 锚点、能力、元数据、错误、打开响应、最近文件、书签、`EngineEvent` 信封，以及文本索引完成 payload |
-| 生成与回归 | 无头生成器 4 份产物＋桌面生成器 1 份产物；只读一致性检查；真实客户端至 Rust／SQLite 的测试桥 |
+| 生成与回归 | 无头生成器 5 份产物＋桌面生成器 1 份产物；只读一致性检查；真实客户端至 Rust／SQLite／PDFium 的测试桥 |
 
 ### 尚需迁移
 
-- **文档会话动作 19 个**：PDF 10、图片 2、EPUB 4、Office 3。
+- **文档会话动作 11 个**：PDF 2（搜索）、图片 2、EPUB 4、Office 3。
 - **内置 Provider 动作 1 个**：`image.prefetch`；同时补齐 `provider_invoke` 顶层请求契约及 Provider 动作映射。
 - **顶层命令 37 个**：`provider_invoke` 1、PDF 壳命令 3、系统领域命令 8、系统平台命令 10、Snapshot Studio 15。
 - **事件与消费端收口**：PDF 搜索进度 payload、桌面事件名／payload、错误 UI 适配，以及资产路由和二进制格式的边界回归。
@@ -37,8 +38,8 @@
 
 | 切片 | 目标 | 依赖／执行条件 | 状态 |
 | --- | --- | --- | --- |
-| M1 | PDF 基础与只读信息：8 个动作 | **建议下一批**；准备已校验 PDFium 与 smoke 样本 | 待确认 |
-| M2 | PDF 搜索：2 个动作＋进度 payload | M1 完成；覆盖事件与最终响应的协作 | 待确认 |
+| M1 | PDF 基础与只读信息：8 个动作 | 复用已批准 `ts-rs` 与本地已校验 PDFium | 已验收／已提交 |
+| M2 | PDF 搜索：2 个动作＋进度 payload | **建议下一批**；M1 已验收；覆盖事件与最终响应的协作 | 待确认 |
 | M3 | PDF 附件与原生打印：3 个壳命令 | M1 完成；复用桌面生成器／平台能力替身 | 待确认 |
 | M4 | 图片：2 个会话动作＋Provider 信封及 1 个动作 | 建立 Provider 类型映射；复用 URI／缓存边界 | 待确认 |
 | M5 | Office 基础只读：3 个动作 | 先确认现有 HTML 载荷预算及传输边界 | 待确认 |

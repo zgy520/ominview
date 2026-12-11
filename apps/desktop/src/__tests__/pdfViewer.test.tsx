@@ -28,7 +28,53 @@ import {
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
-import type { DocOpenResponse } from '../types/engine';
+import type {
+  DocOpenResponse,
+  PdfDocumentInfo,
+  PdfDocumentMetadata,
+  PdfOutlineItem,
+  PdfPageMetric,
+} from '../types/engine';
+
+const emptyPdfMetadata: PdfDocumentMetadata = {
+  title: null,
+  author: null,
+  subject: null,
+  keywords: null,
+  creator: null,
+  producer: null,
+  creation_date: null,
+  mod_date: null,
+  pdf_version: null,
+  permissions: 0,
+  encrypted: false,
+};
+
+function makePdfPages(count: number, width_pt = 612, height_pt = 792): PdfPageMetric[] {
+  return Array.from({ length: count }, (_, i) => ({
+    page_index: i,
+    width_pt,
+    height_pt,
+    label: null,
+  }));
+}
+
+function makePdfInfo(
+  partial: Partial<PdfDocumentInfo> & Pick<PdfDocumentInfo, 'plugin_installed' | 'page_count' | 'title'>,
+): PdfDocumentInfo {
+  return {
+    password_required: false,
+    pages: [],
+    outline: [],
+    metadata: emptyPdfMetadata,
+    attachments: [],
+    ...partial,
+  };
+}
+
+function makeOutline(title: string, level: number, page_index: number | null, target_y: number | null = null): PdfOutlineItem {
+  return { title, level, page_index, target_y };
+}
 
 const basePdfTab: DocOpenResponse = {
   doc_id: 30,
@@ -117,10 +163,10 @@ describe('pdfGeometry helpers', () => {
 
   it('builds nested outline trees, tracks active chapter, and resolves page labels', () => {
     const flat = [
-      { title: 'Part I', level: 1, page_index: 0 },
-      { title: 'Chapter 1', level: 2, page_index: 2 },
-      { title: 'Part II (Header Only)', level: 1, page_index: null },
-      { title: 'Chapter 2', level: 2, page_index: 8 },
+      makeOutline('Part I', 1, 0),
+      makeOutline('Chapter 1', 2, 2),
+      makeOutline('Part II (Header Only)', 1, null),
+      makeOutline('Chapter 2', 2, 8),
     ];
     const tree = buildOutlineTree(flat);
     expect(tree).toHaveLength(2);
@@ -154,25 +200,18 @@ describe('PdfViewer component', () => {
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'pdfGetInfo').mockImplementation(async () =>
       installed
-        ? {
+        ? makePdfInfo({
             plugin_installed: true,
-            password_required: false,
             page_count: 2,
             title: 'standard_5p.pdf',
-            pages: [
-              { page_index: 0, width_pt: 612, height_pt: 792 },
-              { page_index: 1, width_pt: 612, height_pt: 792 },
-            ],
-            outline: [{ title: 'Chapter 1', level: 1, page_index: 0 }],
-          }
-        : {
+            pages: makePdfPages(2),
+            outline: [makeOutline('Chapter 1', 1, 0)],
+          })
+        : makePdfInfo({
             plugin_installed: false,
-            password_required: false,
             page_count: 0,
             title: 'standard_5p.pdf',
-            pages: [],
-            outline: [],
-          },
+          }),
     );
     const installSpy = vi.spyOn(engineClient, 'pluginInstall').mockImplementation(async () => {
       installed = true;
@@ -211,23 +250,20 @@ describe('PdfViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 5,
-      title: 'standard_5p.pdf',
-      pages: Array.from({ length: 5 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [
-        { title: 'Section Page 1', level: 1, page_index: 0 },
-        { title: 'Section Page 4', level: 1, page_index: 3 },
-      ],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 5,
+        title: 'standard_5p.pdf',
+        pages: makePdfPages(5),
+        outline: [
+          makeOutline('Section Page 1', 1, 0),
+          makeOutline('Section Page 4', 1, 3),
+        ],
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
-      { text: 'Selectable PDF text', x: 0.1, y: 0.1, w: 0.4, h: 0.04 },
+      { text: 'Selectable PDF text', x: 0.1, y: 0.1, w: 0.4, h: 0.04, angle_deg: 0 },
     ]);
     vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -266,26 +302,24 @@ describe('PdfViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: true,
-      page_count: 0,
-      title: 'secret.pdf',
-      pages: [],
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        password_required: true,
+        page_count: 0,
+        title: 'secret.pdf',
+      }),
+    );
     const unlockSpy = vi.spyOn(engineClient, 'pdfUnlock').mockImplementation(async (_id, pw) => {
       if (pw !== 'omniview123') {
         throw new Error('PERMISSION_DENIED');
       }
-      return {
+      return makePdfInfo({
         plugin_installed: true,
-        password_required: false,
         page_count: 1,
         title: 'secret.pdf',
-        pages: [{ page_index: 0, width_pt: 612, height_pt: 792 }],
-        outline: [],
-      };
+        pages: makePdfPages(1),
+      });
     });
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
@@ -317,18 +351,14 @@ describe('PdfViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 5,
-      title: 'standard_5p.pdf',
-      pages: Array.from({ length: 5 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 5,
+        title: 'standard_5p.pdf',
+        pages: makePdfPages(5),
+      }),
+    );
     const textSpy = vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -384,20 +414,16 @@ describe('PdfViewer component', () => {
     useAppStore.setState({ theme: 'dark', tabs: [], activeDocId: null, viewerStates: {} });
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 5,
-      title: 'paper.pdf',
-      pages: Array.from({ length: 5 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 5,
+        title: 'paper.pdf',
+        pages: makePdfPages(5),
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
-      { text: 'architec-\nture', x: 0.15, y: 0.15, w: 0.5, h: 0.05 },
+      { text: 'architec-\nture', x: 0.15, y: 0.15, w: 0.5, h: 0.05, angle_deg: 0 },
     ]);
     const trimSpy = vi
       .spyOn(engineClient, 'pdfGetPageContentBox')
@@ -499,28 +525,29 @@ describe('PdfViewer component', () => {
     useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, viewerStates: {} });
 
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 150,
-      title: 'academic.pdf',
-      pages: Array.from({ length: 150 }, (_, i) => ({
-        page_index: i,
-        width_pt: 595,
-        height_pt: 842,
-        label: i === 0 ? 'i' : i === 1 ? 'ii' : String(i - 1),
-      })),
-      outline: [
-        { title: 'Part I', level: 1, page_index: 0 },
-        { title: 'Chapter 1', level: 2, page_index: 5 },
-      ],
-      metadata: {
-        title: 'Academic Research',
-        author: 'Dr. Ada',
-        pdf_version: '1.7',
-        encrypted: false,
-      },
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 150,
+        title: 'academic.pdf',
+        pages: Array.from({ length: 150 }, (_, i) => ({
+          page_index: i,
+          width_pt: 595,
+          height_pt: 842,
+          label: i === 0 ? 'i' : i === 1 ? 'ii' : String(i - 1),
+        })),
+        outline: [
+          makeOutline('Part I', 1, 0),
+          makeOutline('Chapter 1', 2, 5),
+        ],
+        metadata: {
+          ...emptyPdfMetadata,
+          title: 'Academic Research',
+          author: 'Dr. Ada',
+          pdf_version: '1.7',
+        },
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockImplementation(async (_docId, pIdx) =>
       pIdx === 0
@@ -530,7 +557,7 @@ describe('PdfViewer component', () => {
               y: 0.1,
               w: 0.2,
               h: 0.05,
-              target: { target_kind: 'internal_page', page_index: 12 },
+              target: { target_kind: 'internal_page', page_index: 12, target_y: null },
             },
             {
               x: 0.4,
@@ -661,21 +688,18 @@ describe('PdfViewer component', () => {
     useAppStore.setState({ theme: 'light', tabs: [], activeDocId: null, viewerStates: {} });
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
 
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 6,
-      title: 'p3-suite.pdf',
-      pages: Array.from({ length: 6 }, (_, i) => ({
-        page_index: i,
-        width_pt: 595,
-        height_pt: 842,
-      })),
-      outline: [
-        { title: 'Chapter 1', level: 1, page_index: 0, target_y: 0.1 },
-        { title: 'Section 2.3 Deep Anchor', level: 1, page_index: 3, target_y: 0.55 },
-      ],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 6,
+        title: 'p3-suite.pdf',
+        pages: makePdfPages(6, 595, 842),
+        outline: [
+          makeOutline('Chapter 1', 1, 0, 0.1),
+          makeOutline('Section 2.3 Deep Anchor', 1, 3, 0.55),
+        ],
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockImplementation(async (_docId, pIdx) =>
       pIdx === 0
@@ -780,14 +804,14 @@ describe('PdfViewer component', () => {
   it('keeps Presentation Mode alive across slide turns with real async fullscreen, click-to-advance, Shift+Space, and clickable links', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 5,
-      title: 'slides.pdf',
-      pages: Array.from({ length: 5 }, (_, i) => ({ page_index: i, width_pt: 612, height_pt: 792 })),
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 5,
+        title: 'slides.pdf',
+        pages: makePdfPages(5),
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockImplementation(async (_docId, pIdx) =>
       pIdx === 0
@@ -797,7 +821,7 @@ describe('PdfViewer component', () => {
               y: 0.1,
               w: 0.3,
               h: 0.05,
-              target: { target_kind: 'internal_page', page_index: 3 },
+              target: { target_kind: 'internal_page', page_index: 3, target_y: null },
             },
           ]
         : [],
@@ -866,18 +890,14 @@ describe('PdfViewer component', () => {
   it('preserves deep zoom anchor, zoom-independent Back history, layout switch scroll, low-zoom last page, and 2-page spread stepping', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 200,
-      title: 'deep-200p.pdf',
-      pages: Array.from({ length: 200 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 200,
+        title: 'deep-200p.pdf',
+        pages: makePdfPages(200),
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
@@ -940,17 +960,14 @@ describe('PdfViewer component', () => {
     unmount();
 
     // 2-page PDF in continuous_spread with Cover Page ON -> status-bar Next Page button is enabled
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 2,
-      title: 'two-page.pdf',
-      pages: [
-        { page_index: 0, width_pt: 612, height_pt: 792 },
-        { page_index: 1, width_pt: 612, height_pt: 792 },
-      ],
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 2,
+        title: 'two-page.pdf',
+        pages: makePdfPages(2),
+      }),
+    );
     render(
       <I18nextProvider i18n={i18n}>
         <PdfViewer tab={{ ...basePdfTab, doc_id: 39 }} />
@@ -977,20 +994,16 @@ describe('PdfViewer component', () => {
     const infoSpy = vi
       .spyOn(engineClient, 'pdfGetInfo')
       .mockRejectedValueOnce(new Error('IO_ERR'))
-      .mockResolvedValue({
-        plugin_installed: true,
-        password_required: false,
-        page_count: 6,
-        title: 'slice-b.pdf',
-        pages: Array.from({ length: 6 }, (_, i) => ({
-          page_index: i,
-          width_pt: 612,
-          height_pt: 792,
-        })),
-        outline: [],
-      });
+      .mockResolvedValue(
+        makePdfInfo({
+          plugin_installed: true,
+          page_count: 6,
+          title: 'slice-b.pdf',
+          pages: makePdfPages(6),
+        }),
+      );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
-      { text: 'Rotated Span Text', x: 0.1, y: 0.1, w: 0.4, h: 0.03 },
+      { text: 'Rotated Span Text', x: 0.1, y: 0.1, w: 0.4, h: 0.03, angle_deg: 0 },
     ]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
     const trimSpy = vi
@@ -1083,27 +1096,24 @@ describe('PdfViewer component', () => {
     vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 4,
-      title: 'slice-c.pdf',
-      pages: Array.from({ length: 4 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [],
-      metadata: {
-        title: 'Slice C Doc',
-        author: 'QA',
-        creation_date: 'D:20260115103000Z',
-        mod_date: 'D:20260620144500Z',
-        pdf_version: '1.7',
-        permissions: 0x04, // Print only
-        encrypted: true,
-      },
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 4,
+        title: 'slice-c.pdf',
+        pages: makePdfPages(4),
+        metadata: {
+          ...emptyPdfMetadata,
+          title: 'Slice C Doc',
+          author: 'QA',
+          creation_date: 'D:20260115103000Z',
+          mod_date: 'D:20260620144500Z',
+          pdf_version: '1.7',
+          permissions: 0x04, // Print only
+          encrypted: true,
+        },
+      }),
+    );
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
@@ -1162,14 +1172,14 @@ describe('PdfViewer component', () => {
     unmount();
 
     // 6) PasswordGate clears error immediately upon re-typing
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: true,
-      page_count: 0,
-      title: 'locked-c.pdf',
-      pages: [],
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        password_required: true,
+        page_count: 0,
+        title: 'locked-c.pdf',
+      }),
+    );
     vi.spyOn(engineClient, 'pdfUnlock').mockRejectedValue(new Error('PERMISSION_DENIED'));
     render(
       <I18nextProvider i18n={i18n}>
@@ -1200,18 +1210,14 @@ describe('PdfViewer component', () => {
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 4,
-      title: 'slice_e_test.pdf',
-      pages: Array.from({ length: 4 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 4,
+        title: 'slice_e_test.pdf',
+        pages: makePdfPages(4),
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
       { text: 'Intrinsic90Line', x: 0.72, y: 0.12, w: 0.04, h: 0.32, angle_deg: 90 },
     ]);
@@ -1326,22 +1332,19 @@ describe('PdfViewer component', () => {
         modified_date: 'D:20260501120000Z',
       },
     ]);
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 3,
-      title: 'slice_g_test.pdf',
-      pages: Array.from({ length: 3 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [
-        { title: 'Part 1', level: 1, page_index: 0 },
-        { title: 'Section 1.1', level: 2, page_index: 1 },
-        { title: 'Part 2', level: 1, page_index: 2 },
-      ],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 3,
+        title: 'slice_g_test.pdf',
+        pages: makePdfPages(3),
+        outline: [
+          makeOutline('Part 1', 1, 0),
+          makeOutline('Section 1.1', 2, 1),
+          makeOutline('Part 2', 1, 2),
+        ],
+      }),
+    );
 
     const origWidth = window.innerWidth;
     try {
@@ -1443,21 +1446,18 @@ describe('PdfViewer component', () => {
           ]
         : [],
     );
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 4,
-      title: 'phase15_trio.pdf',
-      pages: Array.from({ length: 4 }, (_, i) => ({
-        page_index: i,
-        width_pt: 612,
-        height_pt: 792,
-      })),
-      outline: [
-        { title: '1. Introduction', level: 1, page_index: 0 },
-        { title: '2. Architecture', level: 1, page_index: 2 },
-      ],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 4,
+        title: 'phase15_trio.pdf',
+        pages: makePdfPages(4),
+        outline: [
+          makeOutline('1. Introduction', 1, 0),
+          makeOutline('2. Architecture', 1, 2),
+        ],
+      }),
+    );
 
     let resolveSearch!: (val: import('../types/engine').PdfSearchResponse) => void;
     let lastSearchReqId = 0;
@@ -1581,21 +1581,17 @@ describe('PdfViewer component', () => {
   it('supports native Print (Ctrl+P & restricted), embedded Attachments open/save, Document Annotations overview, and Scanned PDF search hint', async () => {
     const i18n = await initI18nWithManifest();
     await i18n.changeLanguage('en');
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      plugin_installed: true,
-      password_required: false,
-      page_count: 3,
-      title: 'combo-a.pdf',
-      pages: [
-        { page_index: 0, width_pt: 612, height_pt: 792 },
-        { page_index: 1, width_pt: 612, height_pt: 792 },
-        { page_index: 2, width_pt: 612, height_pt: 792 },
-      ],
-      outline: [],
-      attachments: [
-        { index: 0, name: 'invoice.csv', size_bytes: 2048, modified_date: null },
-      ],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 3,
+        title: 'combo-a.pdf',
+        pages: makePdfPages(3),
+        attachments: [
+          { index: 0, name: 'invoice.csv', size_bytes: 2048, modified_date: null },
+        ],
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
@@ -1752,19 +1748,14 @@ describe('PdfViewer component', () => {
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
-    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
-      page_count: 2,
-      title: 'selection.pdf',
-      outline: [],
-      pages: [
-        { page_index: 0, width_pt: 600, height_pt: 800 },
-        { page_index: 1, width_pt: 600, height_pt: 800 },
-      ],
-      plugin_installed: true,
-      password_required: false,
-      metadata: { encrypted: false },
-      attachments: [],
-    });
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 2,
+        title: 'selection.pdf',
+        pages: makePdfPages(2, 600, 800),
+      }),
+    );
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([
       { text: 'First selectable line', x: 0.1, y: 0.2, w: 0.4, h: 0.02, angle_deg: 0 },
       { text: 'LinkSpan', x: 0.1, y: 0.3, w: 0.2, h: 0.02, angle_deg: 0 },

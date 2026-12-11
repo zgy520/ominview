@@ -16,6 +16,12 @@ use omniview_engine::{
     DocUpsertBookmarkArgs, OmniViewEngine, RequestCancelArgs,
 };
 use omniview_ext_text_insights as insights;
+use omniview_viewer_pdf::{
+    PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo,
+    PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem, PdfPageAnnotation, PdfPageLink,
+    PdfPageMetric, PdfTextSpan, PdfViewerSession, PrefetchPagesArgs, UnlockArgs,
+    GET_INFO_ACTION as PDF_GET_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
+};
 use omniview_viewer_text::{
     FilterCombineMode, FindNextArgs, ReadContextLinesArgs, ReadFullLineArgs, ReadLinesArgs,
     ReadViewportArgs, SetEncodingArgs, TailPollKind, TextDocumentInfo, TextIndexCompleted,
@@ -55,6 +61,22 @@ fn request_action<P: TS, R: TS>(
     cfg: &Config,
     name: &str,
     _handler: fn(&TextViewerSession, P) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn pdf_action<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&PdfViewerSession, P) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn pdf_action_arc<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(Arc<PdfViewerSession>, P) -> Result<R, AppError>,
 ) -> String {
     action_entry::<P, R>(cfg, name)
 }
@@ -207,12 +229,106 @@ fn samples() -> Value {
         filtered_total_lines: if i == 0 { None } else { Some(0) },
     })
     .collect();
+    let pdf_info = PdfDocumentInfo {
+        plugin_installed: true,
+        password_required: false,
+        page_count: 1,
+        title: "示例.pdf".into(),
+        pages: vec![PdfPageMetric {
+            page_index: 0,
+            width_pt: 612.0,
+            height_pt: 792.0,
+            label: Some("i".into()),
+        }],
+        outline: vec![
+            PdfOutlineItem {
+                title: "封面".into(),
+                level: 0,
+                page_index: None,
+                target_y: None,
+            },
+            PdfOutlineItem {
+                title: "第一章".into(),
+                level: 1,
+                page_index: Some(0),
+                target_y: Some(0.25),
+            },
+        ],
+        metadata: PdfDocumentMetadata {
+            title: Some("示例".into()),
+            author: None,
+            subject: None,
+            keywords: None,
+            creator: None,
+            producer: None,
+            creation_date: None,
+            mod_date: None,
+            pdf_version: Some("1.4".into()),
+            permissions: 0,
+            encrypted: false,
+        },
+        attachments: vec![PdfAttachmentItem {
+            index: 0,
+            name: "note.txt".into(),
+            size_bytes: 5,
+            modified_date: None,
+        }],
+    };
+    let pdf_links = vec![
+        PdfPageLink {
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.05,
+            target: PdfLinkTarget::InternalPage {
+                page_index: 0,
+                target_y: Some(0.5),
+            },
+            label: None,
+        },
+        PdfPageLink {
+            x: 0.4,
+            y: 0.1,
+            w: 0.3,
+            h: 0.05,
+            target: PdfLinkTarget::ExternalUri {
+                uri: "https://example.com".into(),
+            },
+            label: Some("外链".into()),
+        },
+    ];
+    let pdf_annotations = vec![PdfDocumentAnnotationItem {
+        page_index: 0,
+        annot_index: 0,
+        x: 0.1,
+        y: 0.2,
+        w: 0.1,
+        h: 0.05,
+        kind: "note".into(),
+        contents: "批注".into(),
+        author: Some("QA".into()),
+        modified_date: None,
+    }];
+    let pdf_content_box = PdfContentBox::full();
+    let pdf_text_spans = vec![PdfTextSpan {
+        text: "Hello".into(),
+        x: 0.1,
+        y: 0.1,
+        w: 0.2,
+        h: 0.03,
+        angle_deg: 0,
+    }];
     json!({
         "documents": [empty, serde_json::to_value(doc).unwrap()],
         "anchors": anchors,
         "viewport": viewport,
         "textInfo": info,
         "tailStates": tail_states,
+        "pdfInfo": pdf_info,
+        "pdfLinks": pdf_links,
+        "pdfAnnotations": pdf_annotations,
+        "pdfContentBox": pdf_content_box,
+        "pdfTextSpans": pdf_text_spans,
         "recentFiles": [
             RecentFileSummary { file_id: "known".into(), display_name: "中文.txt".into(), local_uri: "file:///contract/known.txt".into(), mime_or_ext: "txt".into(), file_size: Some(0), last_opened_at: 1_700_000_000 },
             RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
@@ -246,6 +362,10 @@ fn outputs() -> BTreeMap<&'static str, String> {
     let _: fn(&TextViewerSession) -> TextDocumentInfo = TextViewerSession::info;
     let _: fn(&TextViewerSession) -> Result<TextTailPollResponse, AppError> =
         TextViewerSession::poll_tail;
+    let _: fn(&PdfViewerSession) -> Result<PdfDocumentInfo, AppError> =
+        PdfViewerSession::get_info_resolved;
+    let _: fn(&PdfViewerSession, &CancelToken) -> Result<Vec<PdfDocumentAnnotationItem>, AppError> =
+        PdfViewerSession::list_all_annotations;
     let core_types = [
         declaration::<Value>(&cfg),
         declaration::<AnchorCoordinate>(&cfg),
@@ -486,11 +606,61 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let insight_file = format!("{HEADER}import type {{ FilterCombineMode, TextLineSlice }} from './text';\n\n{insight_types}export type TextInsightsActionMap = {{\n{insight_actions}}};\n");
-    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let pdf_types = [
+        declaration::<PdfPageMetric>(&cfg),
+        declaration::<PdfOutlineItem>(&cfg),
+        declaration::<PdfDocumentMetadata>(&cfg),
+        declaration::<PdfAttachmentItem>(&cfg),
+        declaration::<PdfDocumentInfo>(&cfg),
+        declaration::<PdfLinkTarget>(&cfg),
+        declaration::<PdfPageLink>(&cfg),
+        declaration::<PdfPageAnnotation>(&cfg),
+        declaration::<PdfDocumentAnnotationItem>(&cfg),
+        declaration::<PdfContentBox>(&cfg),
+        declaration::<PdfTextSpan>(&cfg),
+        declaration::<UnlockArgs>(&cfg),
+        declaration::<PrefetchPagesArgs>(&cfg),
+        declaration::<PageIndexArgs>(&cfg),
+    ]
+    .concat();
+    let pdf_actions = [
+        action_entry::<(), PdfDocumentInfo>(&cfg, PDF_GET_INFO_ACTION),
+        pdf_action(&cfg, UnlockArgs::ACTION, PdfViewerSession::unlock_args),
+        pdf_action_arc(
+            &cfg,
+            PrefetchPagesArgs::ACTION,
+            PdfViewerSession::prefetch_pages_args,
+        ),
+        pdf_action(
+            &cfg,
+            PageIndexArgs::GET_PAGE_TEXT_ACTION,
+            PdfViewerSession::get_page_text_args,
+        ),
+        pdf_action(
+            &cfg,
+            PageIndexArgs::GET_PAGE_CONTENT_BOX_ACTION,
+            PdfViewerSession::get_page_content_box_args,
+        ),
+        pdf_action(
+            &cfg,
+            PageIndexArgs::GET_PAGE_LINKS_ACTION,
+            PdfViewerSession::get_page_links_args,
+        ),
+        pdf_action(
+            &cfg,
+            PageIndexArgs::GET_PAGE_ANNOTATIONS_ACTION,
+            PdfViewerSession::get_page_annotations_args,
+        ),
+        action_entry::<(), Vec<PdfDocumentAnnotationItem>>(&cfg, LIST_ALL_ANNOTATIONS_ACTION),
+    ]
+    .concat();
+    let pdf = format!("{HEADER}{pdf_types}export type PdfActionMap = {{\n{pdf_actions}}};\n");
+    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfTextSpan }} from './pdf';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
         ("insights.ts", insight_file),
+        ("pdf.ts", pdf),
         ("fixtures.ts", fixtures),
     ])
 }
@@ -594,6 +764,17 @@ impl PlatformHost for Host {
     fn register_platform_vfs_providers(&self) -> Vec<Box<dyn VfsProvider>> {
         Vec::new()
     }
+    fn bundled_resource_dir_uri(&self) -> Result<Option<ResourceUri>, AppError> {
+        let Some(dir) = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .map(|root| root.join("apps/desktop/src-tauri/resources"))
+            .filter(|dir| dir.is_dir())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(omniview_vfs::uri_from_local_path(&dir)?))
+    }
 }
 #[derive(Default)]
 struct Sink(Mutex<Vec<EngineEvent>>);
@@ -695,6 +876,73 @@ fn dispatch(
     }
 }
 
+fn assemble_pdf(objects: &[Vec<u8>], extra_trailer: &str) -> Vec<u8> {
+    let mut out = Vec::from(&b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"[..]);
+    let mut offsets = vec![0usize; objects.len() + 1];
+    for (idx, body) in objects.iter().enumerate() {
+        let id = idx + 1;
+        offsets[id] = out.len();
+        out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_pos = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for &off in &offsets[1..] {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R{extra_trailer} >>\nstartxref\n{xref_pos}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn build_rich_pdf() -> Vec<u8> {
+    let page0_stream = b"BT /F1 14 Tf 64 700 Td (Page One Link) Tj ET\n";
+    let page1_stream =
+        b"0 0 0 rg 120 200 200 200 re f\nBT /F1 14 Tf 140 500 Td (Rotated Page Two) Tj ET\n";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R /PageLabels << /Nums [0 << /S /r >> 2 << /S /D >>] >> /Names << /EmbeddedFiles 15 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Count 3 /Kids [5 0 R 7 0 R 9 0 R] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Outlines /Count 2 /First 13 0 R /Last 14 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R /Annots [10 0 R 11 0 R 12 0 R] >>".to_vec(),
+        [
+            format!("<< /Length {} >>\nstream\n", page0_stream.len()).as_bytes(),
+            page0_stream,
+            b"\nendstream",
+        ]
+        .concat(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 90 /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>".to_vec(),
+        [
+            format!("<< /Length {} >>\nstream\n", page1_stream.len()).as_bytes(),
+            page1_stream,
+            b"\nendstream",
+        ]
+        .concat(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [64 690 220 715] /Border [0 0 0] /Dest [7 0 R /XYZ 0 600 0] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [240 690 420 715] /Border [0 0 0] /A << /S /URI /URI (https://example.com/omniview) >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [100 600 124 624] /T (Alice) /Contents (Check proof) /M (D:20260501120000Z) >>".to_vec(),
+        b"<< /Title (No Destination) /Parent 4 0 R /Next 14 0 R >>".to_vec(),
+        b"<< /Title (Page 2 Target) /Parent 4 0 R /Prev 13 0 R /Dest [7 0 R /XYZ 0 400 0] >>".to_vec(),
+        b"<< /Names [(note.txt) 16 0 R] >>".to_vec(),
+        b"<< /Type /Filespec /F (note.txt) /UF (note.txt) /EF << /F 17 0 R >> >>".to_vec(),
+        b"<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream".to_vec(),
+        b"<< /Title (Contract Rich PDF) /Author (OmniView QA) /Subject (M1 Contract) /Creator (OmniView) >>".to_vec(),
+    ];
+    assemble_pdf(&objects, " /Info 18 0 R")
+}
+
+// Deterministic PDF 1.4 RC4-40 encrypted fixture (user password: "omniview").
+const ENCRYPTED_RC4_PDF: &[u8] = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [4 0 R] >>\nendobj\n3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 79 >>\nstream\n\n\xff\xa0\x9d\x13\xc04*\x99n6\x1b\xd0\\\x81\xc3k\xbe\x03I\x1b\x9bb\xb1<t}\xec5\xef\x1c\x12\xa5\xa7T\xa6\xfb\xa3\x95\xd4>\tJ\xf3\xa9\xf1\x001\x16\\\x87a\xecx\xf8\x1f\x02\\s-a\xb5`!;\x99\xdb\xce\xaeA\x90\x8dV\xac\xae\xcb\xc8\xf1!\nendstream\nendobj\n6 0 obj\n<< /Filter /Standard /V 1 /R 2 /O <8EF6025F47B0015E22883F1804485B0E722B7FB2D870D1B8E03EC0A4F01E2151> /U <3E7AB9357F2E70F3DC705121486FCD88F8D6AAEE1938EC86D0E2EFC9B0A222AD> /P -4 >>\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000015 00000 n \n0000000064 00000 n \n0000000121 00000 n \n0000000191 00000 n \n0000000317 00000 n \n0000000446 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R /Encrypt 6 0 R /ID [<31DE3CBB7191B955547362DE70752F82> <31DE3CBB7191B955547362DE70752F82>] >>\nstartxref\n641\n%%EOF\n";
+
 fn serve() -> Result<(), Box<dyn Error>> {
     let sandbox =
         Sandbox(std::env::temp_dir().join(format!("omniview-ipc-{}", uuid::Uuid::new_v4())));
@@ -739,6 +987,17 @@ fn serve() -> Result<(), Box<dyn Error>> {
         let path = sandbox.0.join(format!("{name}.txt"));
         fs::write(&path, format!("recent fixture {i}"))?;
         fixtures.insert(name, json!(omniview_vfs::uri_from_local_path(&path)?));
+    }
+    for (name, bytes) in [
+        ("pdfRich", build_rich_pdf()),
+        ("pdfEncrypted", ENCRYPTED_RC4_PDF.to_vec()),
+    ] {
+        let path = sandbox.0.join(format!("{name}.pdf"));
+        fs::write(&path, bytes)?;
+        fixtures.insert(
+            name.into(),
+            json!(omniview_vfs::uri_from_local_path(&path)?),
+        );
     }
     let sink = Arc::new(Sink::default());
     let mut engine = Some(omniview_wiring::create_desktop_engine(
@@ -893,5 +1152,38 @@ mod tests {
             false
         );
         assert!(serde_json::from_value::<TextSearchArgs>(json!({"use_regex": null})).is_err());
+    }
+
+    #[test]
+    fn pdf_input_defaults_and_nullable_fields_match_serde() {
+        let prefetch: PrefetchPagesArgs =
+            serde_json::from_value(json!({"page_indices": [0, 2], "scale": 1.5})).unwrap();
+        assert_eq!(prefetch.rotation_deg, 0);
+        assert!(serde_json::from_value::<PrefetchPagesArgs>(
+            json!({"page_indices": [0], "scale": 1.0, "rotation_deg": null})
+        )
+        .is_err());
+        let mut link = PdfPageLink {
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.05,
+            target: PdfLinkTarget::ExternalUri {
+                uri: "https://example.com".into(),
+            },
+            label: None,
+        };
+        assert!(serde_json::to_value(&link).unwrap().get("label").is_none());
+        link.label = Some("link".into());
+        assert_eq!(serde_json::to_value(&link).unwrap()["label"], "link");
+        let item = PdfOutlineItem {
+            title: "No dest".into(),
+            level: 0,
+            page_index: None,
+            target_y: None,
+        };
+        let item_json = serde_json::to_value(&item).unwrap();
+        assert_eq!(item_json["page_index"], Value::Null);
+        assert_eq!(item_json["target_y"], Value::Null);
     }
 }

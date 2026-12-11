@@ -9,14 +9,16 @@
 - 通用 DTO：`omniview-core` 的锚点、文档能力、元数据、错误、`EngineEvent`、`RecentFileSummary`；`omniview-engine` 的 `DocOpenArgs`、`DocInvokeArgs`、`DocOpenResponse`、`DocBookmarkItem`。通用文档管理新增的 8 个请求 DTO 及薄适配放在 `engine/ipc.rs`，调用原有引擎方法，命令名和返回类型由同一适配器约束生成。
 - 文本 DTO：请求结构、`TextDocumentInfo`、`TextLineSlice`、`TextViewportResponse`、`TailPollKind`、`TextTailPollResponse` 均属于 `omniview-viewer-text`。各请求的 `ACTION` 及无参数动作的常量同时用于生产分发和生成映射；生成器通过生产处理方法的函数签名推断带参数动作的请求和响应，防止独立维护返回类型。
 - 搜索参数、`FilterCombineMode` 与 `TextIndexCompleted` 仍属于文本查看器；过滤、时间分析、Minimap、JSON、摘录的请求及响应属于 `omniview-ext-text-insights`，复用已批准的默认关闭 `ipc-contract` feature，不将扩展类型移入 core。
-- 生成与测试服务：`crates/omniview-wiring/examples/ipc_contract.rs`。仅在 `ipc-contract` feature 开启时编译，提供 `--write`、只读的 `--check` 及测试用 `--serve` JSON-lines 传输。
-- 生成产物：`apps/desktop/src/generated/core.ts`、`text.ts`、`insights.ts`、`fixtures.ts`；前三者用于客户端，fixtures 由 Rust 真实 serde 序列化并作为 TypeScript `satisfies` 样例检查。
+- PDF 基础 DTO：`PdfPageMetric`、`PdfOutlineItem`、`PdfDocumentMetadata`、`PdfAttachmentItem`、`PdfDocumentInfo`、`PdfLinkTarget`、`PdfPageLink`、`PdfPageAnnotation`、`PdfDocumentAnnotationItem`、`PdfContentBox`、`PdfTextSpan`，以及 `UnlockArgs`、`PrefetchPagesArgs`、`PageIndexArgs` 和 `GET_INFO_ACTION`／`LIST_ALL_ANNOTATIONS_ACTION` 属于 `omniview-viewer-pdf`，通过可选 `ipc-contract` feature 导出。生成器同样通过生产处理函数签名约束 `PdfActionMap` 的请求与响应类型。
+- 生成与测试服务：`crates/omniview-wiring/examples/ipc_contract.rs`。仅在 `ipc-contract` feature 开启时编译，提供 `--write`、只读的 `--check` 及测试用 `--serve` JSON-lines 传输；`Host::bundled_resource_dir_uri()` 指向本地已校验 `apps/desktop/src-tauri/resources` 中的 `pdfium.dll`。
+- 生成产物：`apps/desktop/src/generated/core.ts`、`text.ts`、`insights.ts`、`pdf.ts`、`fixtures.ts`；前四者用于客户端，fixtures 由 Rust 真实 serde 序列化并作为 TypeScript `satisfies` 样例检查。
 - 桌面保存 DTO 与实际适配器：`apps/desktop/src-tauri/src/commands/text_excerpt.rs`；`commands/text.rs` 负责 Tauri 参数接收、后台调度及原生对话框。开发期入口 `examples/ipc_desktop_contract.rs` 调用同壳的 `src/ipc_contract.rs`，导出 `src/generated/desktop/text.ts`，wiring 无桌面反向依赖。
-- 客户端：`docClient` 的打开及下表 8 个通用命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`；该低层模块仅依赖 Tauri 运输与生成类型，不反向依赖 docClient。文本客户端经 `contractClient.invokeDocumentAction` 从 action 推断载荷与返回类型，对组件暴露的既有方法名与参数保持不变。
+- 客户端：`docClient` 的打开及下表 8 个通用命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`；该低层模块仅依赖 Tauri 运输与生成类型，不反向依赖 docClient。文本客户端与 PDF 基础只读客户端（`pdfClient` 8 个 M1 方法）经 `contractClient.invokeDocumentAction` 从 action 推断载荷与返回类型，对组件暴露的既有方法名、参数及非 Tauri fallback 保持不变。
 - 回归：`ipcContract.test.ts` 使用真实客户端和真实无头引擎，只替换 Tauri 的运输入口。测试用 Node 子进程通信放在 support 的 `.mjs` 中，其小型 `.d.mts` 声明仅描述进程桥，不复制 IPC DTO。
 - `ipcInsightsContract.test.ts` 覆盖搜索与洞察。测试服务将实际 `EventSink` 事件暂存，通过测试专用 `contract.take_events` 排空，再经 Tauri 的事件运输 mock 送入真实 `systemClient.onEngineEvent`；用实际任务注册表判断搜索任务释放，不假设搜索具有完成事件。
 - `ipcDesktopContract.test.ts` 调用真实 `textSaveExcerptFile` → `invokeDesktopCommand` → 桌面测试桥，执行真实引擎摘录与生产保存适配器。仅运输和原生选择器替换为测试入口；输出位置只能从固定沙箱目标中选择，不接受任意输出路径。保存后的内容由沙箱探针读取校验。
 - `ipcDocumentContract.test.ts` 每个用例独享真实 SQLite 沙箱；测试专用 `contract.restart_engine` 释放并重建引擎，复用同一数据库校验持久化。任务探针持有真实注册的 `CancelToken`，用于确定性验证客户端取消活跃任务、重复取消、预取消及请求 ID 隔离；全部探针仅存在于开发生成器。
+- `ipcPdfContract.test.ts` 调用真实 `pdfClient` → `invokeDocumentAction` → 真实无头引擎与已校验 `pdfium.dll`，覆盖富媒体 PDF、RC4-40 加密解锁、旋转与裁边页、内外链、页批注与全文档批注及预取消、预取空数组短路与 serde 默认值、畸形参数错误以及非 Tauri fallback。
 
 ### 迁移进度
 
@@ -44,9 +46,13 @@
 | `text.jump_timestamp` | 时间戳跳转及 nullable 匹配信息 |
 | `text.get_minimap` / `text.get_time_histogram` | 统计、时间范围、活动过滤器、异常桶索引与请求取消 |
 | `text.build_excerpt` | 摘录源枚举、脱敏、行数限制、可选 Markdown／书签参数 |
+| `pdf.get_info` / `pdf.unlock` | 返回完整 `PdfDocumentInfo`（含 `password_required`、`metadata`、`attachments` 及 nullable 目录目标）；错误密码返回 `PERMISSION_DENIED` |
+| `pdf.prefetch_pages` | `rotation_deg` 可省略但不可传 null；空 `page_indices` 客户端短路；响应为 `null` |
+| `pdf.get_page_text` / `pdf.get_page_content_box` | `page_index` 必传；`PdfTextSpan.angle_deg` 必返；裁边与空页行为按实际 PDFium 输出验证 |
+| `pdf.get_page_links` / `pdf.get_page_annotations` / `pdf.list_all_annotations` | `PdfPageLink.label` 使用 `skip_serializing_if` 真正可选；批注 `author`／`modified_date` 必返 nullable；支持非 Tauri fallback 与预取消 |
 | `text_save_excerpt_file`（桌面壳） | 扁平 camelCase 请求、可选／nullable options、必返保存结果及统计、取消和源文件保护 |
 
-通用文档管理 9 个命令（包含已迁移的 doc_open）、文本 `doc_invoke` 的 18 个动作及原生保存摘录命令现已迁移。待后续处理的是 provider_invoke、其他壳命令及其他格式接口；PDF 特有事件 payload 暂保留原适配，新增通用 JSON 对象检查。Markdown HTML 保持二进制资产通道。普通前端界面状态不交给生成器。
+通用文档管理 9 个命令（包含已迁移的 doc_open）、文本 `doc_invoke` 的 18 个动作、PDF 基础与只读信息 `doc_invoke` 的 8 个动作（M1）及原生保存摘录命令现已迁移。待后续处理的是 `provider_invoke`、其余 PDF/图片/Office/EPUB 动作及其他壳命令；PDF 搜索进度 payload 暂保留原适配（待 M2），新增通用 JSON 对象检查。Markdown HTML 保持二进制资产通道。普通前端界面状态不交给生成器。
 
 ## 更新方式
 
@@ -91,7 +97,14 @@ cargo test -p omniview-desktop --features ipc-contract
   - 搜索／洞察覆盖真实批次的文档与请求 ID、先于分发到达的取消、正则拒绝、过滤器替换、索引完成事件、时间／堆栈统计、JSON 条件字段与分页、摘录脱敏和 Markdown。过滤状态仍由客户端轮询；索引完成 payload 经文本客户端明确检查，错误类型不再被当作 0 行。未添加搜索完成事件或修改取消状态机。
   - 桌面保存覆盖 camelCase 组包、Unicode 内容、脱敏统计、Markdown 参数、空文件名回退、options 缺省／null、行数截断、原生选择取消、拒绝源文件覆盖、实际写入失败与重试、非法字段在选择前拒绝、非 Tauri 短路。探针与测试文件仅存在于开发期沙箱。
   - 通用文档覆盖最近文件空列表／数量限制／URI、完整状态与迟到保存的引擎重启恢复、缺省／null 保留、任意 wire JSON 和跨格式锚点、书签更新去重／预览失效／删除布尔值及清空数量／重启后不复活、关闭幂等与未知文档错误、真实活跃任务取消、非法请求和浏览器 fallback。nullable 元数据样例由 Rust serde 生成。
+- PDF M1 校验：`PdfDocumentInfo.password_required`、`metadata`、`attachments`、`PdfOutlineItem.target_y`、`PdfPageMetric.label`、`PdfPageAnnotation.author/modified_date`、`PdfTextSpan.angle_deg` 均由 Rust 总是序列化（含 `null` 或默认值），已补齐旧前端测试夹具缺失字段；仅 `PdfPageLink.label` 因 `skip_serializing_if = "Option::is_none"` 保持真正可选。`PrefetchPagesArgs.rotation_deg` 支持省略默认 `0` 但拒绝显式 `null`。
 - 该测试桥不启动 WebView，不验证 Tauri 的命令注册与宏参数提取；桌面打开／滚动的人工验收仍需执行。
+
+### PDF 基础与只读信息（M1）的人工验收
+
+1. 打开普通含目录／页码标签／批注／附件的 PDF，验证首页渲染、目录跳转、页面文本选择及批注、附件列表显示。
+2. 打开加密 PDF，先输入错误密码确认报错，再输入正确密码解锁并正常浏览。
+3. 滚动多页 PDF 验证后台预取与缩略图／页面位图资产通道正常加载。
 
 ### 保存摘录的人工验收
 

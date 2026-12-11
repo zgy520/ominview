@@ -9,8 +9,9 @@ pub use precheck::validate_pdf_structure;
 pub use provider::PdfViewerProvider;
 pub use scheduler::RenderPriority;
 pub use session::{
-    GlobalPdfRenderCache, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem,
-    PdfDocumentInfo, PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem, PdfPageAnnotation,
-    PdfPageLink, PdfPageMetric, PdfRenderCrop, PdfRenderRequest, PdfRenderedPrintPage,
-    PdfSearchMatch, PdfSearchMatchRect, PdfSearchResponse, PdfTextSpan, PdfViewerSession,
+    GlobalPdfRenderCache, PageIndexArgs, PdfAttachmentItem, PdfContentBox,
+    PdfDocumentAnnotationItem, PdfDocumentInfo, PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem,
+    PdfPageAnnotation, PdfPageLink, PdfPageMetric, PdfRenderCrop, PdfRenderRequest,
+    PdfRenderedPrintPage, PdfSearchMatch, PdfSearchMatchRect, PdfSearchResponse, PdfTextSpan,
+    PdfViewerSession, PrefetchPagesArgs, UnlockArgs, GET_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
 };

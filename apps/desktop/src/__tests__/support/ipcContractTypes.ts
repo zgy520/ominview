@@ -2,6 +2,15 @@ import { invokeDesktopCommand, invokeDocumentAction } from '../../services/contr
 import { invokeCoreCommand } from '../../services/coreContractClient';
 import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
 import type { AnchorCoordinate, DocBookmarkItem, DocOpenResponse, RecentFileSummary } from '../../generated/core';
+import type {
+  PdfContentBox,
+  PdfDocumentAnnotationItem,
+  PdfDocumentInfo,
+  PdfOutlineItem,
+  PdfPageAnnotation,
+  PdfPageLink,
+  PdfTextSpan,
+} from '../../generated/pdf';
 import type { TailPollKind, TextDocumentInfo, TextLineSlice, TextTailPollResponse, TextViewportResponse } from '../../generated/text';
 
 /** Compiled by tsc, never executed. A loosened contract makes @ts-expect-error fail. */
@@ -120,4 +129,48 @@ export function checkDocumentContractTypes(anchor: AnchorCoordinate, recent: Rec
   // @ts-expect-error bookmark preview is nullable but always serialized
   const missingPreview: DocBookmarkItem = { ...bookmark, preview: undefined };
   void closed; void items; void added; void count; void cancelled; void wrongCount; void missingSize; void missingPreview;
+}
+
+export function checkPdfBaseContractTypes(
+  info: PdfDocumentInfo,
+  outlineItem: PdfOutlineItem,
+  span: PdfTextSpan,
+  link: PdfPageLink,
+): void {
+  const docInfo: Promise<PdfDocumentInfo> = invokeDocumentAction(1, 'pdf.get_info', null);
+  const unlocked: Promise<PdfDocumentInfo> = invokeDocumentAction(1, 'pdf.unlock', { password: 'secret' });
+  const prefetched: Promise<null> = invokeDocumentAction(1, 'pdf.prefetch_pages', { page_indices: [0, 1], scale: 1.5 });
+  invokeDocumentAction(1, 'pdf.prefetch_pages', { page_indices: [0], scale: 1, rotation_deg: 90 });
+  const text: Promise<PdfTextSpan[]> = invokeDocumentAction(1, 'pdf.get_page_text', { page_index: 0 });
+  const box: Promise<PdfContentBox> = invokeDocumentAction(1, 'pdf.get_page_content_box', { page_index: 0 });
+  const links: Promise<PdfPageLink[]> = invokeDocumentAction(1, 'pdf.get_page_links', { page_index: 0 });
+  const annots: Promise<PdfPageAnnotation[]> = invokeDocumentAction(1, 'pdf.get_page_annotations', { page_index: 0 });
+  const allAnnots: Promise<PdfDocumentAnnotationItem[]> = invokeDocumentAction(1, 'pdf.list_all_annotations', null, 9);
+  const omittedLabelLink: PdfPageLink = {
+    x: 0, y: 0, w: 1, h: 1, target: { target_kind: 'external_uri', uri: 'https://example.com' },
+  };
+  const explicitNullLabelLink: PdfPageLink = { ...link, label: null };
+  // @ts-expect-error no-argument PDF actions use null
+  invokeDocumentAction(1, 'pdf.get_info', {});
+  // @ts-expect-error no-argument PDF actions use null
+  invokeDocumentAction(1, 'pdf.list_all_annotations', {});
+  // @ts-expect-error password must be a string
+  invokeDocumentAction(1, 'pdf.unlock', { password: null });
+  // @ts-expect-error rotation_deg may be omitted, but serde rejects explicit null
+  invokeDocumentAction(1, 'pdf.prefetch_pages', { page_indices: [0], scale: 1, rotation_deg: null });
+  // @ts-expect-error page_index uses Rust snake_case naming
+  invokeDocumentAction(1, 'pdf.get_page_text', { pageIndex: 0 });
+  // @ts-expect-error password_required is always serialized in PdfDocumentInfo
+  const missingPwReq: PdfDocumentInfo = { ...info, password_required: undefined };
+  // @ts-expect-error metadata is always serialized in PdfDocumentInfo
+  const missingMeta: PdfDocumentInfo = { ...info, metadata: undefined };
+  // @ts-expect-error attachments is always serialized in PdfDocumentInfo
+  const missingAttachments: PdfDocumentInfo = { ...info, attachments: undefined };
+  // @ts-expect-error target_y is nullable but always serialized on PdfOutlineItem
+  const missingTargetY: PdfOutlineItem = { ...outlineItem, target_y: undefined };
+  // @ts-expect-error angle_deg is always serialized on PdfTextSpan
+  const missingAngle: PdfTextSpan = { ...span, angle_deg: undefined };
+  void docInfo; void unlocked; void prefetched; void text; void box; void links; void annots; void allAnnots;
+  void omittedLabelLink; void explicitNullLabelLink;
+  void missingPwReq; void missingMeta; void missingAttachments; void missingTargetY; void missingAngle;
 }

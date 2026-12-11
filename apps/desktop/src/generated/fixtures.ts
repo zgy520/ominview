@@ -2,6 +2,7 @@
 
 import type { DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem } from './core';
 import type { TextViewportResponse, TextDocumentInfo, TextTailPollResponse } from './text';
+import type { PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfTextSpan } from './pdf';
 
 export const samples = {
   "anchors": [
@@ -206,6 +207,109 @@ export const samples = {
     }
   ],
   "oversizedU64Json": "9007199254740993",
+  "pdfAnnotations": [
+    {
+      "annot_index": 0,
+      "author": "QA",
+      "contents": "批注",
+      "h": 0.05000000074505806,
+      "kind": "note",
+      "modified_date": null,
+      "page_index": 0,
+      "w": 0.10000000149011612,
+      "x": 0.10000000149011612,
+      "y": 0.20000000298023224
+    }
+  ],
+  "pdfContentBox": {
+    "h": 1.0,
+    "w": 1.0,
+    "x": 0.0,
+    "y": 0.0
+  },
+  "pdfInfo": {
+    "attachments": [
+      {
+        "index": 0,
+        "modified_date": null,
+        "name": "note.txt",
+        "size_bytes": 5
+      }
+    ],
+    "metadata": {
+      "author": null,
+      "creation_date": null,
+      "creator": null,
+      "encrypted": false,
+      "keywords": null,
+      "mod_date": null,
+      "pdf_version": "1.4",
+      "permissions": 0,
+      "producer": null,
+      "subject": null,
+      "title": "示例"
+    },
+    "outline": [
+      {
+        "level": 0,
+        "page_index": null,
+        "target_y": null,
+        "title": "封面"
+      },
+      {
+        "level": 1,
+        "page_index": 0,
+        "target_y": 0.25,
+        "title": "第一章"
+      }
+    ],
+    "page_count": 1,
+    "pages": [
+      {
+        "height_pt": 792.0,
+        "label": "i",
+        "page_index": 0,
+        "width_pt": 612.0
+      }
+    ],
+    "password_required": false,
+    "plugin_installed": true,
+    "title": "示例.pdf"
+  },
+  "pdfLinks": [
+    {
+      "h": 0.05000000074505806,
+      "target": {
+        "page_index": 0,
+        "target_kind": "internal_page",
+        "target_y": 0.5
+      },
+      "w": 0.20000000298023224,
+      "x": 0.10000000149011612,
+      "y": 0.10000000149011612
+    },
+    {
+      "h": 0.05000000074505806,
+      "label": "外链",
+      "target": {
+        "target_kind": "external_uri",
+        "uri": "https://example.com"
+      },
+      "w": 0.30000001192092896,
+      "x": 0.4000000059604645,
+      "y": 0.10000000149011612
+    }
+  ],
+  "pdfTextSpans": [
+    {
+      "angle_deg": 0,
+      "h": 0.029999999329447746,
+      "text": "Hello",
+      "w": 0.20000000298023224,
+      "x": 0.10000000149011612,
+      "y": 0.10000000149011612
+    }
+  ],
   "recentFiles": [
     {
       "display_name": "中文.txt",
@@ -286,6 +390,11 @@ export const samples = {
   viewport: TextViewportResponse;
   textInfo: TextDocumentInfo;
   tailStates: TextTailPollResponse[];
+  pdfInfo: PdfDocumentInfo;
+  pdfLinks: PdfPageLink[];
+  pdfAnnotations: PdfDocumentAnnotationItem[];
+  pdfContentBox: PdfContentBox;
+  pdfTextSpans: PdfTextSpan[];
   events: EngineEvent[];
   recentFiles: RecentFileSummary[];
   bookmarks: DocBookmarkItem[];

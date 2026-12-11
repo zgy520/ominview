@@ -9,16 +9,17 @@ import type {
   PdfSearchResponse,
   PdfTextSpan,
 } from '../types/pdf';
+import { invokeDocumentAction } from './contractClient';
 import { docClient } from './docClient';
 import { isTauriRuntime } from './transport';
 
 export const pdfClient = {
   async pdfGetInfo(docId: number): Promise<PdfDocumentInfo> {
-    return docClient.docInvoke<PdfDocumentInfo>(docId, 'pdf.get_info');
+    return invokeDocumentAction(docId, 'pdf.get_info', null);
   },
 
   async pdfUnlock(docId: number, password: string): Promise<PdfDocumentInfo> {
-    return docClient.docInvoke<PdfDocumentInfo>(docId, 'pdf.unlock', { password });
+    return invokeDocumentAction(docId, 'pdf.unlock', { password });
   },
 
   async pdfPrefetchPages(
@@ -28,7 +29,7 @@ export const pdfClient = {
     rotationDeg = 0,
   ): Promise<void> {
     if (!isTauriRuntime() || pageIndices.length === 0) return;
-    await docClient.docInvoke(docId, 'pdf.prefetch_pages', {
+    await invokeDocumentAction(docId, 'pdf.prefetch_pages', {
       page_indices: pageIndices,
       scale,
       rotation_deg: rotationDeg,
@@ -36,7 +37,7 @@ export const pdfClient = {
   },
 
   async pdfGetPageText(docId: number, pageIndex: number): Promise<PdfTextSpan[]> {
-    return docClient.docInvoke<PdfTextSpan[]>(docId, 'pdf.get_page_text', {
+    return invokeDocumentAction(docId, 'pdf.get_page_text', {
       page_index: pageIndex,
     });
   },
@@ -45,21 +46,21 @@ export const pdfClient = {
     if (!isTauriRuntime()) {
       return { x: 0, y: 0, w: 1, h: 1 };
     }
-    return docClient.docInvoke<PdfContentBox>(docId, 'pdf.get_page_content_box', {
+    return invokeDocumentAction(docId, 'pdf.get_page_content_box', {
       page_index: pageIndex,
     });
   },
 
   async pdfGetPageLinks(docId: number, pageIndex: number): Promise<PdfPageLink[]> {
     if (!isTauriRuntime()) return [];
-    return docClient.docInvoke<PdfPageLink[]>(docId, 'pdf.get_page_links', {
+    return invokeDocumentAction(docId, 'pdf.get_page_links', {
       page_index: pageIndex,
     });
   },
 
   async pdfGetPageAnnotations(docId: number, pageIndex: number): Promise<PdfPageAnnotation[]> {
     if (!isTauriRuntime()) return [];
-    return docClient.docInvoke<PdfPageAnnotation[]>(docId, 'pdf.get_page_annotations', {
+    return invokeDocumentAction(docId, 'pdf.get_page_annotations', {
       page_index: pageIndex,
     });
   },
@@ -69,7 +70,7 @@ export const pdfClient = {
     requestId: number,
   ): Promise<PdfDocumentAnnotationItem[]> {
     if (!isTauriRuntime()) return [];
-    return docClient.docInvoke<PdfDocumentAnnotationItem[]>(
+    return invokeDocumentAction(
       docId,
       'pdf.list_all_annotations',
       null,

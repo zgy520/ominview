@@ -851,10 +851,23 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         { page_index: 1, width_pt: 595, height_pt: 842, label: '2' },
       ],
       outline: [
-        { title: `${LONG_KEY}${LONG_ID}`, level: 1, page_index: 0 },
-        { title: LONG_WORDS, level: 2, page_index: 1 },
+        { title: `${LONG_KEY}${LONG_ID}`, level: 1, page_index: 0, target_y: null },
+        { title: LONG_WORDS, level: 2, page_index: 1, target_y: null },
       ],
-      metadata: { title: LONG_KEY, author: LONG_ID, pdf_version: '1.7', encrypted: false },
+      metadata: {
+        title: LONG_KEY,
+        author: LONG_ID,
+        subject: null,
+        keywords: null,
+        creator: null,
+        producer: null,
+        creation_date: null,
+        mod_date: null,
+        pdf_version: '1.7',
+        permissions: 0,
+        encrypted: false,
+      },
+      attachments: [],
     });
     const pdfTab: DocOpenResponse = { ...textTab(522, `${LONG_ID}.pdf`, 'pdf'), viewer_kind: 'pdf' };
     await renderWithI18n(<PdfViewer tab={pdfTab} />);
@@ -955,6 +968,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         open
         info={{
           plugin_installed: true,
+          password_required: false,
           page_count: 2,
           title: `${LONG_ID}.pdf`,
           pages: [{ page_index: 0, width_pt: 595, height_pt: 842, label: '1' }],
@@ -966,9 +980,13 @@ describe('layout guard: viewers keep over-long real-world content inside the win
             keywords: LONG_WORDS,
             creator: LONG_ID,
             producer: LONG_KEY,
+            creation_date: null,
+            mod_date: null,
             pdf_version: '1.7',
+            permissions: 0,
             encrypted: false,
           },
+          attachments: [],
         }}
         currentPageMetric={{ page_index: 0, width_pt: 595, height_pt: 842, label: '1' }}
         fileSizeBytes={123456}

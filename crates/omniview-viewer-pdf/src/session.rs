@@ -26,7 +26,11 @@ const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024 - 1;
 
 static NEXT_PDF_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
+pub const GET_INFO_ACTION: &str = "pdf.get_info";
+pub const LIST_ALL_ANNOTATIONS_ACTION: &str = "pdf.list_all_annotations";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfPageMetric {
     pub page_index: u32,
     pub width_pt: f32,
@@ -36,6 +40,7 @@ pub struct PdfPageMetric {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfOutlineItem {
     pub title: String,
     pub level: u16,
@@ -46,6 +51,7 @@ pub struct PdfOutlineItem {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfDocumentMetadata {
     pub title: Option<String>,
     pub author: Option<String>,
@@ -61,6 +67,7 @@ pub struct PdfDocumentMetadata {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfAttachmentItem {
     pub index: u32,
     pub name: String,
@@ -70,6 +77,7 @@ pub struct PdfAttachmentItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfDocumentInfo {
     pub plugin_installed: bool,
     pub password_required: bool,
@@ -84,6 +92,7 @@ pub struct PdfDocumentInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(tag = "target_kind", rename_all = "snake_case")]
 pub enum PdfLinkTarget {
     InternalPage {
@@ -97,6 +106,7 @@ pub enum PdfLinkTarget {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfPageLink {
     pub x: f32,
     pub y: f32,
@@ -108,6 +118,7 @@ pub struct PdfPageLink {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfPageAnnotation {
     pub x: f32,
     pub y: f32,
@@ -122,6 +133,7 @@ pub struct PdfPageAnnotation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfDocumentAnnotationItem {
     pub page_index: u32,
     pub annot_index: u32,
@@ -173,6 +185,7 @@ pub struct PdfSearchResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfContentBox {
     pub x: f32,
     pub y: f32,
@@ -192,6 +205,7 @@ impl PdfContentBox {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfTextSpan {
     pub text: String,
     pub x: f32,
@@ -1106,6 +1120,57 @@ impl PdfViewerSession {
         )
     }
 
+    pub fn get_info_resolved(&self) -> Result<PdfDocumentInfo, AppError> {
+        let mut info = self.info()?;
+        if !info.plugin_installed {
+            if let Some(resolver) = &self.plugin_resolver {
+                if let Ok(entry) = resolver.resolve_verified_entry(PDFIUM_PLUGIN_ID) {
+                    info = self.attach_pdfium(&entry)?;
+                }
+            }
+        }
+        Ok(info)
+    }
+
+    pub fn unlock_args(&self, args: UnlockArgs) -> Result<PdfDocumentInfo, AppError> {
+        self.unlock(&args.password)
+    }
+
+    pub fn prefetch_pages_args(self: Arc<Self>, args: PrefetchPagesArgs) -> Result<(), AppError> {
+        if let Some(slot) = self.prefetch_slot.clone() {
+            PdfPrefetchSlot::schedule(
+                &slot,
+                self,
+                args.page_indices,
+                args.scale,
+                args.rotation_deg,
+            );
+        }
+        Ok(())
+    }
+
+    pub fn get_page_text_args(&self, args: PageIndexArgs) -> Result<Vec<PdfTextSpan>, AppError> {
+        self.get_page_text(args.page_index)
+    }
+
+    pub fn get_page_content_box_args(
+        &self,
+        args: PageIndexArgs,
+    ) -> Result<PdfContentBox, AppError> {
+        self.get_page_content_box(args.page_index)
+    }
+
+    pub fn get_page_links_args(&self, args: PageIndexArgs) -> Result<Vec<PdfPageLink>, AppError> {
+        self.get_page_links(args.page_index)
+    }
+
+    pub fn get_page_annotations_args(
+        &self,
+        args: PageIndexArgs,
+    ) -> Result<Vec<PdfPageAnnotation>, AppError> {
+        self.get_page_annotations(args.page_index)
+    }
+
     pub fn search(
         &self,
         query: &str,
@@ -1140,22 +1205,41 @@ fn read_all_bytes(
     Ok(bytes)
 }
 
-#[derive(Deserialize)]
-struct UnlockArgs {
-    password: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct UnlockArgs {
+    pub password: String,
 }
 
-#[derive(Deserialize)]
-struct PrefetchPagesArgs {
-    page_indices: Vec<u32>,
-    scale: f32,
+impl UnlockArgs {
+    pub const ACTION: &'static str = "pdf.unlock";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PrefetchPagesArgs {
+    pub page_indices: Vec<u32>,
+    pub scale: f32,
     #[serde(default)]
-    rotation_deg: u16,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub rotation_deg: u16,
 }
 
-#[derive(Deserialize)]
-struct PageIndexArgs {
-    page_index: u32,
+impl PrefetchPagesArgs {
+    pub const ACTION: &'static str = "pdf.prefetch_pages";
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PageIndexArgs {
+    pub page_index: u32,
+}
+
+impl PageIndexArgs {
+    pub const GET_PAGE_TEXT_ACTION: &'static str = "pdf.get_page_text";
+    pub const GET_PAGE_CONTENT_BOX_ACTION: &'static str = "pdf.get_page_content_box";
+    pub const GET_PAGE_LINKS_ACTION: &'static str = "pdf.get_page_links";
+    pub const GET_PAGE_ANNOTATIONS_ACTION: &'static str = "pdf.get_page_annotations";
 }
 
 #[derive(Deserialize)]
@@ -1355,63 +1439,41 @@ impl DocumentSession for PdfViewerSession {
             val.map_err(|e| AppError::internal(format!("serialize pdf response: {e}")))
         };
         match action {
-            "pdf.get_info" => {
-                let mut info = self.info()?;
-                if !info.plugin_installed {
-                    if let Some(resolver) = &self.plugin_resolver {
-                        if let Ok(entry) = resolver.resolve_verified_entry(PDFIUM_PLUGIN_ID) {
-                            info = self.attach_pdfium(&entry)?;
-                        }
-                    }
-                }
-                to_json(serde_json::to_value(info))
-            }
-            "pdf.unlock" => {
+            GET_INFO_ACTION => to_json(serde_json::to_value(self.get_info_resolved()?)),
+            UnlockArgs::ACTION => {
                 let args: UnlockArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.unlock: {e}")))?;
-                to_json(serde_json::to_value(self.unlock(&args.password)?))
+                to_json(serde_json::to_value(self.unlock_args(args)?))
             }
-            "pdf.prefetch_pages" => {
+            PrefetchPagesArgs::ACTION => {
                 let args: PrefetchPagesArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.prefetch_pages: {e}")))?;
-                if let Some(slot) = self.prefetch_slot.clone() {
-                    PdfPrefetchSlot::schedule(
-                        &slot,
-                        self,
-                        args.page_indices,
-                        args.scale,
-                        args.rotation_deg,
-                    );
-                }
+                self.prefetch_pages_args(args)?;
                 Ok(serde_json::Value::Null)
             }
-            "pdf.get_page_text" => {
+            PageIndexArgs::GET_PAGE_TEXT_ACTION => {
                 let args: PageIndexArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.get_page_text: {e}")))?;
-                to_json(serde_json::to_value(self.get_page_text(args.page_index)?))
+                to_json(serde_json::to_value(self.get_page_text_args(args)?))
             }
-            "pdf.get_page_content_box" => {
+            PageIndexArgs::GET_PAGE_CONTENT_BOX_ACTION => {
                 let args: PageIndexArgs = serde_json::from_value(payload).map_err(|e| {
                     AppError::internal(format!("invalid pdf.get_page_content_box: {e}"))
                 })?;
-                to_json(serde_json::to_value(
-                    self.get_page_content_box(args.page_index)?,
-                ))
+                to_json(serde_json::to_value(self.get_page_content_box_args(args)?))
             }
-            "pdf.get_page_links" => {
+            PageIndexArgs::GET_PAGE_LINKS_ACTION => {
                 let args: PageIndexArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.get_page_links: {e}")))?;
-                to_json(serde_json::to_value(self.get_page_links(args.page_index)?))
+                to_json(serde_json::to_value(self.get_page_links_args(args)?))
             }
-            "pdf.get_page_annotations" => {
+            PageIndexArgs::GET_PAGE_ANNOTATIONS_ACTION => {
                 let args: PageIndexArgs = serde_json::from_value(payload).map_err(|e| {
                     AppError::internal(format!("invalid pdf.get_page_annotations: {e}"))
                 })?;
-                to_json(serde_json::to_value(
-                    self.get_page_annotations(args.page_index)?,
-                ))
+                to_json(serde_json::to_value(self.get_page_annotations_args(args)?))
             }
-            "pdf.list_all_annotations" => to_json(serde_json::to_value(
+            LIST_ALL_ANNOTATIONS_ACTION => to_json(serde_json::to_value(
                 self.list_all_annotations(&ctx.cancel)?,
             )),
             "pdf.search_detailed" => {

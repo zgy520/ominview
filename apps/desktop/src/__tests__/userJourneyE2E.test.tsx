@@ -395,10 +395,25 @@ describe('E2E User Journeys across all log & viewer controls', () => {
     vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
     vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
       plugin_installed: true,
+      password_required: false,
       page_count: 1,
       title: 'e2e.pdf',
-      pages: [{ page_index: 0, width_pt: 612, height_pt: 792 }],
+      pages: [{ page_index: 0, width_pt: 612, height_pt: 792, label: null }],
       outline: [],
+      metadata: {
+        title: null,
+        author: null,
+        subject: null,
+        keywords: null,
+        creator: null,
+        producer: null,
+        creation_date: null,
+        mod_date: null,
+        pdf_version: null,
+        permissions: 0,
+        encrypted: false,
+      },
+      attachments: [],
     });
     vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
     vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
