@@ -9,6 +9,8 @@ import type {
   PdfOutlineItem,
   PdfPageAnnotation,
   PdfPageLink,
+  PdfSearchProgress,
+  PdfSearchResponse,
   PdfTextSpan,
 } from '../../generated/pdf';
 import type { TailPollKind, TextDocumentInfo, TextLineSlice, TextTailPollResponse, TextViewportResponse } from '../../generated/text';
@@ -173,4 +175,37 @@ export function checkPdfBaseContractTypes(
   void docInfo; void unlocked; void prefetched; void text; void box; void links; void annots; void allAnnots;
   void omittedLabelLink; void explicitNullLabelLink;
   void missingPwReq; void missingMeta; void missingAttachments; void missingTargetY; void missingAngle;
+}
+
+export function checkPdfSearchContractTypes(
+  searchResp: PdfSearchResponse,
+  progress: PdfSearchProgress,
+): void {
+  const legacy: Promise<null> = invokeDocumentAction(1, 'pdf.search', { query: 'term' }, 10);
+  invokeDocumentAction(1, 'pdf.search', { query: 'term', case_sensitive: true }, 11);
+  const detailed: Promise<PdfSearchResponse> = invokeDocumentAction(
+    1,
+    'pdf.search_detailed',
+    { query: 'term' },
+    12,
+  );
+  invokeDocumentAction(
+    1,
+    'pdf.search_detailed',
+    { query: 'term', case_sensitive: true, whole_word: true },
+    13,
+  );
+  // @ts-expect-error default bools may be omitted, but explicit null is rejected by serde
+  invokeDocumentAction(1, 'pdf.search', { query: 'term', case_sensitive: null });
+  // @ts-expect-error default bools may be omitted, but explicit null is rejected by serde
+  invokeDocumentAction(1, 'pdf.search_detailed', { query: 'term', whole_word: null });
+  // @ts-expect-error pdf.search_detailed uses snake_case field names
+  invokeDocumentAction(1, 'pdf.search_detailed', { query: 'term', wholeWord: true });
+  // @ts-expect-error scanned_no_text is always serialized in PdfSearchResponse
+  const missingScanned: PdfSearchResponse = { ...searchResp, scanned_no_text: undefined };
+  // @ts-expect-error done is always serialized in PdfSearchProgress
+  const missingDone: PdfSearchProgress = { ...progress, done: undefined };
+  // @ts-expect-error pdf.search returns null; matches arrive via SearchHitBatch events
+  const wrongLegacy: Promise<PdfSearchResponse> = legacy;
+  void detailed; void missingScanned; void missingDone; void wrongLegacy;
 }

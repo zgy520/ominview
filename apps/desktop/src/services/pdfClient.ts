@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { EngineEvent } from '../generated/core';
+import { PDF_EVENT_TOPICS, type PdfSearchProgress } from '../generated/pdf';
 import type {
   PdfContentBox,
   PdfDocumentAnnotationItem,
@@ -6,12 +8,79 @@ import type {
   PdfPageAnnotation,
   PdfPageLink,
   PdfPrintResult,
+  PdfSearchMatch,
+  PdfSearchMatchRect,
   PdfSearchResponse,
   PdfTextSpan,
 } from '../types/pdf';
 import { invokeDocumentAction } from './contractClient';
-import { docClient } from './docClient';
 import { isTauriRuntime } from './transport';
+
+function isPdfSearchRect(value: unknown): value is PdfSearchMatchRect {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r.x === 'number' &&
+    typeof r.y === 'number' &&
+    typeof r.w === 'number' &&
+    typeof r.h === 'number'
+  );
+}
+
+function isPdfSearchMatch(value: unknown): value is PdfSearchMatch {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const m = value as Record<string, unknown>;
+  return (
+    typeof m.page_index === 'number' &&
+    Number.isSafeInteger(m.page_index) &&
+    m.page_index >= 0 &&
+    Array.isArray(m.rects) &&
+    m.rects.every(isPdfSearchRect) &&
+    typeof m.snippet_before === 'string' &&
+    typeof m.snippet_match === 'string' &&
+    typeof m.snippet_after === 'string'
+  );
+}
+
+export function decodePdfSearchProgress(
+  event: EngineEvent,
+): { doc_id: number; request_id: number; progress: PdfSearchProgress } | null {
+  if (
+    event.event !== 'viewer_event' ||
+    event.viewer_kind !== 'pdf' ||
+    event.topic !== PDF_EVENT_TOPICS.searchProgress
+  ) {
+    return null;
+  }
+  const payload = event.payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const p = payload as Record<string, unknown>;
+  if (
+    typeof p.scanned_pages !== 'number' ||
+    !Number.isSafeInteger(p.scanned_pages) ||
+    p.scanned_pages < 0 ||
+    typeof p.total_pages !== 'number' ||
+    !Number.isSafeInteger(p.total_pages) ||
+    p.total_pages < 0 ||
+    typeof p.truncated !== 'boolean' ||
+    typeof p.done !== 'boolean' ||
+    !Array.isArray(p.matches) ||
+    !p.matches.every(isPdfSearchMatch)
+  ) {
+    return null;
+  }
+  return {
+    doc_id: event.doc_id,
+    request_id: event.request_id ?? 0,
+    progress: {
+      scanned_pages: p.scanned_pages,
+      total_pages: p.total_pages,
+      matches: p.matches,
+      truncated: p.truncated,
+      done: p.done,
+    },
+  };
+}
 
 export const pdfClient = {
   async pdfGetInfo(docId: number): Promise<PdfDocumentInfo> {
@@ -101,7 +170,7 @@ export const pdfClient = {
     caseSensitive: boolean,
     requestId: number,
   ): Promise<void> {
-    await docClient.docInvoke(
+    await invokeDocumentAction(
       docId,
       'pdf.search',
       { query, case_sensitive: caseSensitive },
@@ -117,9 +186,9 @@ export const pdfClient = {
     requestId: number,
   ): Promise<PdfSearchResponse> {
     if (!isTauriRuntime()) {
-      return { total_matches: 0, truncated: false, matches: [] };
+      return { total_matches: 0, truncated: false, matches: [], scanned_no_text: false };
     }
-    return docClient.docInvoke<PdfSearchResponse>(
+    return invokeDocumentAction(
       docId,
       'pdf.search_detailed',
       {

@@ -12,6 +12,7 @@ pub use session::{
     GlobalPdfRenderCache, PageIndexArgs, PdfAttachmentItem, PdfContentBox,
     PdfDocumentAnnotationItem, PdfDocumentInfo, PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem,
     PdfPageAnnotation, PdfPageLink, PdfPageMetric, PdfRenderCrop, PdfRenderRequest,
-    PdfRenderedPrintPage, PdfSearchMatch, PdfSearchMatchRect, PdfSearchResponse, PdfTextSpan,
-    PdfViewerSession, PrefetchPagesArgs, UnlockArgs, GET_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
+    PdfRenderedPrintPage, PdfSearchArgs, PdfSearchDetailedArgs, PdfSearchMatch, PdfSearchMatchRect,
+    PdfSearchProgress, PdfSearchResponse, PdfTextSpan, PdfViewerSession, PrefetchPagesArgs,
+    UnlockArgs, GET_INFO_ACTION, LIST_ALL_ANNOTATIONS_ACTION,
 };

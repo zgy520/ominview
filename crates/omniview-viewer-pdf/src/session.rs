@@ -159,6 +159,7 @@ pub struct PdfRenderedPrintPage {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfSearchMatchRect {
     pub x: f32,
     pub y: f32,
@@ -167,6 +168,7 @@ pub struct PdfSearchMatchRect {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfSearchMatch {
     pub page_index: u32,
     pub rects: Vec<PdfSearchMatchRect>,
@@ -176,12 +178,27 @@ pub struct PdfSearchMatch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PdfSearchResponse {
     pub total_matches: usize,
     pub truncated: bool,
     pub matches: Vec<PdfSearchMatch>,
     #[serde(default)]
     pub scanned_no_text: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PdfSearchProgress {
+    pub scanned_pages: u32,
+    pub total_pages: u32,
+    pub matches: Vec<PdfSearchMatch>,
+    pub truncated: bool,
+    pub done: bool,
+}
+
+impl PdfSearchProgress {
+    pub const TOPIC: &'static str = "search_progress";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1171,6 +1188,44 @@ impl PdfViewerSession {
         self.get_page_annotations(args.page_index)
     }
 
+    pub fn search_detailed_args(
+        &self,
+        args: PdfSearchDetailedArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<PdfSearchResponse, AppError> {
+        self.search_detailed_streaming(
+            &args.query,
+            args.case_sensitive,
+            args.whole_word,
+            ctx.doc_id,
+            ctx.request_id,
+            &ctx.cancel,
+            ctx.sink.as_ref(),
+        )
+    }
+
+    pub fn search_args(
+        self: Arc<Self>,
+        args: PdfSearchArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<(), AppError> {
+        let doc_id = ctx.doc_id;
+        let request_id = ctx.request_id;
+        let cancel = ctx.cancel.clone();
+        let sink = Arc::clone(&ctx.sink);
+        std::thread::spawn(move || {
+            let _ = self.search(
+                &args.query,
+                args.case_sensitive,
+                doc_id,
+                request_id,
+                &cancel,
+                sink.as_ref(),
+            );
+        });
+        Ok(())
+    }
+
     pub fn search(
         &self,
         query: &str,
@@ -1242,20 +1297,33 @@ impl PageIndexArgs {
     pub const GET_PAGE_ANNOTATIONS_ACTION: &'static str = "pdf.get_page_annotations";
 }
 
-#[derive(Deserialize)]
-struct PdfSearchArgs {
-    query: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PdfSearchArgs {
+    pub query: String,
     #[serde(default)]
-    case_sensitive: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub case_sensitive: bool,
 }
 
-#[derive(Deserialize)]
-struct PdfSearchDetailedArgs {
-    query: String,
+impl PdfSearchArgs {
+    pub const ACTION: &'static str = "pdf.search";
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PdfSearchDetailedArgs {
+    pub query: String,
     #[serde(default)]
-    case_sensitive: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub case_sensitive: bool,
     #[serde(default)]
-    whole_word: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
+    pub whole_word: bool,
+}
+
+impl PdfSearchDetailedArgs {
+    pub const ACTION: &'static str = "pdf.search_detailed";
 }
 
 impl AssetProvider for PdfViewerSession {
@@ -1476,37 +1544,15 @@ impl DocumentSession for PdfViewerSession {
             LIST_ALL_ANNOTATIONS_ACTION => to_json(serde_json::to_value(
                 self.list_all_annotations(&ctx.cancel)?,
             )),
-            "pdf.search_detailed" => {
+            PdfSearchDetailedArgs::ACTION => {
                 let args: PdfSearchDetailedArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.search_detailed: {e}")))?;
-                let res = self.search_detailed_streaming(
-                    &args.query,
-                    args.case_sensitive,
-                    args.whole_word,
-                    ctx.doc_id,
-                    ctx.request_id,
-                    &ctx.cancel,
-                    ctx.sink.as_ref(),
-                )?;
-                to_json(serde_json::to_value(res))
+                to_json(serde_json::to_value(self.search_detailed_args(args, ctx)?))
             }
-            "pdf.search" => {
+            PdfSearchArgs::ACTION => {
                 let args: PdfSearchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid pdf.search: {e}")))?;
-                let doc_id = ctx.doc_id;
-                let request_id = ctx.request_id;
-                let cancel = ctx.cancel.clone();
-                let sink = Arc::clone(&ctx.sink);
-                std::thread::spawn(move || {
-                    let _ = self.search(
-                        &args.query,
-                        args.case_sensitive,
-                        doc_id,
-                        request_id,
-                        &cancel,
-                        sink.as_ref(),
-                    );
-                });
+                self.search_args(args, ctx)?;
                 Ok(serde_json::Value::Null)
             }
             _ => Err(AppError::unsupported_action("pdf", action)),

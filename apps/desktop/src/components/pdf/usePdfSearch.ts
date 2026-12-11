@@ -9,16 +9,7 @@ import {
 import type { PdfSurfaceHighlightRect } from './PdfPageSurface';
 import { transformRectForRotation, type PdfRotation } from './pdfGeometry';
 import { engineClient } from '../../services/engineClient';
-import type { PdfSearchMatch } from '../../types/pdf';
-
-export interface PdfSearchProgressPayload {
-  doc_id: number;
-  request_id: number;
-  scanned_pages: number;
-  total_pages: number;
-  matches: PdfSearchMatch[];
-  truncated: boolean;
-}
+import type { PdfSearchMatch, PdfSearchProgress } from '../../types/pdf';
 
 export interface UsePdfSearchParams {
   docId: number;
@@ -85,13 +76,13 @@ export function usePdfSearch({
   }, [docId]);
 
   const handleSearchProgressEvent = useCallback(
-    (evt: PdfSearchProgressPayload) => {
-      if (evt.doc_id !== docId || evt.request_id !== activeSearchIdRef.current) return;
-      setSearchProgress({ scanned: evt.scanned_pages, total: evt.total_pages });
-      if (Array.isArray(evt.matches) && evt.matches.length > 0) {
-        setSearchMatches((prev) => [...prev, ...evt.matches]);
+    (evtDocId: number, requestId: number, progress: PdfSearchProgress) => {
+      if (evtDocId !== docId || requestId !== activeSearchIdRef.current) return;
+      setSearchProgress({ scanned: progress.scanned_pages, total: progress.total_pages });
+      if (progress.matches.length > 0) {
+        setSearchMatches((prev) => [...prev, ...progress.matches]);
       }
-      if (evt.truncated) {
+      if (progress.truncated) {
         setSearchTruncated(true);
       }
     },

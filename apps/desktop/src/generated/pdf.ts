@@ -26,11 +26,23 @@ export type PdfTextSpan = { text: string, x: number, y: number, w: number, h: nu
  */
 angle_deg: number, };
 
+export type PdfSearchMatchRect = { x: number, y: number, w: number, h: number, };
+
+export type PdfSearchMatch = { page_index: number, rects: Array<PdfSearchMatchRect>, snippet_before: string, snippet_match: string, snippet_after: string, };
+
+export type PdfSearchResponse = { total_matches: number, truncated: boolean, matches: Array<PdfSearchMatch>, scanned_no_text: boolean, };
+
+export type PdfSearchProgress = { scanned_pages: number, total_pages: number, matches: Array<PdfSearchMatch>, truncated: boolean, done: boolean, };
+
 export type UnlockArgs = { password: string, };
 
 export type PrefetchPagesArgs = { page_indices: Array<number>, scale: number, rotation_deg?: number, };
 
 export type PageIndexArgs = { page_index: number, };
+
+export type PdfSearchArgs = { query: string, case_sensitive?: boolean, };
+
+export type PdfSearchDetailedArgs = { query: string, case_sensitive?: boolean, whole_word?: boolean, };
 
 export type PdfActionMap = {
   "pdf.get_info": { request: null; response: PdfDocumentInfo };
@@ -41,4 +53,7 @@ export type PdfActionMap = {
   "pdf.get_page_links": { request: PageIndexArgs; response: Array<PdfPageLink> };
   "pdf.get_page_annotations": { request: PageIndexArgs; response: Array<PdfPageAnnotation> };
   "pdf.list_all_annotations": { request: null; response: Array<PdfDocumentAnnotationItem> };
+  "pdf.search": { request: PdfSearchArgs; response: null };
+  "pdf.search_detailed": { request: PdfSearchDetailedArgs; response: PdfSearchResponse };
 };
+export const PDF_EVENT_TOPICS = { searchProgress: "search_progress" } as const;

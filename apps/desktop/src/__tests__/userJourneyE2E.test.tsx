@@ -424,6 +424,7 @@ describe('E2E User Journeys across all log & viewer controls', () => {
     vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
       total_matches: 1,
       truncated: false,
+      scanned_no_text: false,
       matches: [
         {
           page_index: 0,

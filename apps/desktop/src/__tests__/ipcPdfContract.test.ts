@@ -1,13 +1,17 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { docClient } from '../services/docClient';
-import { pdfClient } from '../services/pdfClient';
+import { decodePdfSearchProgress, pdfClient } from '../services/pdfClient';
+import { systemClient } from '../services/systemClient';
 import { invokeDocumentAction } from '../services/contractClient';
+import type { EngineEvent, JsonValue } from '../generated/core';
 import { samples } from '../generated/fixtures';
 import { startRustContractBridge, type RustContractBridge } from './support/rustContractBridge.mjs';
 
-describe('Rust-owned PDF base IPC contracts (M1) through pdfClient and real PDFium', () => {
+describe('Rust-owned PDF IPC contracts (M1 + M2) through pdfClient and real PDFium', () => {
   let bridge: RustContractBridge;
   let fixtures: Record<string, string>;
   const requests: Array<{ command: string; args: unknown }> = [];
@@ -22,12 +26,18 @@ describe('Rust-owned PDF base IPC contracts (M1) through pdfClient and real PDFi
     mockIPC((command, args) => {
       requests.push({ command, args });
       return bridge.request(command, args);
-    });
+    }, { shouldMockEvents: true });
   });
   afterEach(() => clearMocks());
   afterAll(async () => {
     await bridge?.close();
   });
+
+  async function drainEvents(): Promise<number> {
+    const batch = await invoke<{ active_requests: number; events: EngineEvent[] }>('contract.take_events');
+    for (const event of batch.events) await emit('omniview://engine-event', event);
+    return batch.active_requests;
+  }
 
   it('opens a rich PDF with real PDFium and returns normalized metadata, labels, outlines and attachments', async () => {
     const doc = await docClient.docOpen(fixtures.pdfRich);
@@ -243,9 +253,168 @@ describe('Rust-owned PDF base IPC contracts (M1) through pdfClient and real PDFi
       expect(await pdfClient.pdfGetPageLinks(1, 0)).toEqual([]);
       expect(await pdfClient.pdfGetPageAnnotations(1, 0)).toEqual([]);
       expect(await pdfClient.pdfListAllAnnotations(1, 10)).toEqual([]);
+      expect(await pdfClient.pdfSearchDetailed(1, 'needle', false, false, 10)).toEqual({
+        total_matches: 0,
+        truncated: false,
+        matches: [],
+        scanned_no_text: false,
+      });
       expect(requests).toEqual([]);
     } finally {
       if (marker) Object.defineProperty(window, '__TAURI_INTERNALS__', marker);
     }
+  });
+
+  it('streams PDF search_progress batches, preserves case/whole-word/scanned semantics, and isolates cancellation (M2)', async () => {
+    const events: EngineEvent[] = [];
+    const unlisten = await systemClient.onEngineEvent((event) => events.push(event));
+    const streamDoc = await docClient.docOpen(fixtures.pdfSearchStream);
+    const scannedDoc = await docClient.docOpen(fixtures.pdfScanned);
+
+    // 1) Streaming detailed search across 18 pages emits intermediate done=false + final done=true batches.
+    const streamRes = await pdfClient.pdfSearchDetailed(
+      streamDoc.doc_id,
+      'StreamNeedle',
+      false,
+      false,
+      5101,
+    );
+    expect(requests.at(-1)).toEqual({
+      command: 'doc_invoke',
+      args: {
+        docId: streamDoc.doc_id,
+        action: 'pdf.search_detailed',
+        payload: { query: 'StreamNeedle', case_sensitive: false, whole_word: false },
+        requestId: 5101,
+      },
+    });
+    expect(streamRes.total_matches).toBe(2);
+    expect(streamRes.truncated).toBe(false);
+    expect(streamRes.scanned_no_text).toBe(false);
+    expect(streamRes.matches.map((m) => m.page_index)).toEqual([2, 17]);
+    expect(streamRes.matches[0].rects.length).toBeGreaterThan(0);
+    expect(streamRes.matches[0].snippet_match).toBe('StreamNeedle');
+
+    await drainEvents();
+    const progressEvents = events
+      .map(decodePdfSearchProgress)
+      .filter((p): p is NonNullable<ReturnType<typeof decodePdfSearchProgress>> => p !== null)
+      .filter((p) => p.doc_id === streamDoc.doc_id && p.request_id === 5101);
+    expect(progressEvents.length).toBeGreaterThanOrEqual(2);
+    expect(progressEvents.some((e) => !e.progress.done && e.progress.scanned_pages === 16)).toBe(true);
+    expect(progressEvents.at(-1)?.progress).toMatchObject({
+      scanned_pages: 18,
+      total_pages: 18,
+      truncated: false,
+      done: true,
+    });
+    expect(progressEvents.flatMap((e) => e.progress.matches)).toHaveLength(2);
+
+    // 2) Case-sensitive & whole-word flags filter hits accurately.
+    const ciAll = await pdfClient.pdfSearchDetailed(streamDoc.doc_id, 'AlphaNeedle', false, false, 5102);
+    expect(ciAll.total_matches).toBe(3);
+    const csOnly = await pdfClient.pdfSearchDetailed(streamDoc.doc_id, 'AlphaNeedle', true, false, 5103);
+    expect(csOnly.total_matches).toBe(2);
+    const csWhole = await pdfClient.pdfSearchDetailed(streamDoc.doc_id, 'AlphaNeedle', true, true, 5104);
+    expect(csWhole.total_matches).toBe(1);
+    expect(csWhole.matches[0].snippet_match).toBe('AlphaNeedle');
+
+    // 3) Scanned 0-character PDF sets scanned_no_text=true.
+    const scannedRes = await pdfClient.pdfSearchDetailed(scannedDoc.doc_id, 'anything', false, false, 5105);
+    expect(scannedRes).toEqual({
+      total_matches: 0,
+      truncated: false,
+      matches: [],
+      scanned_no_text: true,
+    });
+
+    // 4) Pre-cancelled search rejects with cancelled error and emits zero search_progress events.
+    await drainEvents();
+    events.length = 0;
+    await docClient.requestCancel(5106);
+    await expect(
+      pdfClient.pdfSearchDetailed(streamDoc.doc_id, 'StreamNeedle', false, false, 5106),
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_ERROR',
+      params: { detail: 'cancelled' },
+    });
+    await drainEvents();
+    expect(
+      events
+        .map(decodePdfSearchProgress)
+        .filter((p): p is NonNullable<ReturnType<typeof decodePdfSearchProgress>> => p !== null)
+        .filter((p) => p.request_id === 5106),
+    ).toEqual([]);
+
+    // 5) Legacy pdf.search acknowledges null and emits SearchHitBatch anchors correlated by doc_id/request_id.
+    events.length = 0;
+    await pdfClient.pdfSearch(streamDoc.doc_id, 'StreamNeedle', true, 5107);
+    expect(requests.at(-1)).toEqual({
+      command: 'doc_invoke',
+      args: {
+        docId: streamDoc.doc_id,
+        action: 'pdf.search',
+        payload: { query: 'StreamNeedle', case_sensitive: true },
+        requestId: 5107,
+      },
+    });
+    await waitFor(async () => {
+      await drainEvents();
+      expect(
+        events.some(
+          (e) => e.event === 'search_hit_batch' && e.doc_id === streamDoc.doc_id && e.request_id === 5107,
+        ),
+      ).toBe(true);
+    });
+    const legacyHits = events
+      .filter((e) => e.event === 'search_hit_batch' && e.doc_id === streamDoc.doc_id && e.request_id === 5107)
+      .flatMap((e) => (e.event === 'search_hit_batch' ? e.anchors : []));
+    expect(legacyHits).toHaveLength(2);
+    expect(legacyHits.every((a) => a.kind === 'pdf_page_rect')).toBe(true);
+
+    // 6) Serde defaults & malformed request/event payload rejection.
+    expect(
+      await invokeDocumentAction(scannedDoc.doc_id, 'pdf.search_detailed', { query: 'x' }, 5108),
+    ).toMatchObject({ total_matches: 0, scanned_no_text: true });
+    for (const [action, payload] of [
+      ['pdf.search', {}],
+      ['pdf.search', { query: 'x', case_sensitive: null }],
+      ['pdf.search_detailed', {}],
+      ['pdf.search_detailed', { query: 'x', whole_word: null }],
+    ] as const) {
+      await expect(
+        invoke('doc_invoke', { docId: streamDoc.doc_id, action, payload }),
+      ).rejects.toMatchObject({ code: 'INTERNAL_ERROR', recoverable: false });
+    }
+
+    const decodedSample = decodePdfSearchProgress(samples.pdfSearchProgressEvent);
+    expect(decodedSample).toEqual({
+      doc_id: 4,
+      request_id: 8,
+      progress: samples.pdfSearchProgress,
+    });
+    const badPayloads: JsonValue[] = [
+      null,
+      [],
+      {},
+      { scanned_pages: -1, total_pages: 1, matches: [], truncated: false, done: false },
+      { scanned_pages: 1, total_pages: 1, matches: [{ page_index: '0' }], truncated: false, done: false },
+    ];
+    for (const payload of badPayloads) {
+      expect(
+        decodePdfSearchProgress({
+          event: 'viewer_event',
+          viewer_kind: 'pdf',
+          topic: 'search_progress',
+          doc_id: 4,
+          request_id: 8,
+          payload,
+        }),
+      ).toBeNull();
+    }
+
+    unlisten();
+    await docClient.docClose(streamDoc.doc_id);
+    await docClient.docClose(scannedDoc.doc_id);
   });
 });

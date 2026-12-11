@@ -431,6 +431,7 @@ describe('PdfViewer component', () => {
     const searchSpy = vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
       total_matches: 1,
       truncated: false,
+      scanned_no_text: false,
       matches: [
         {
           page_index: 0,
@@ -583,6 +584,7 @@ describe('PdfViewer component', () => {
     const richSearchSpy = vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
       total_matches: 2,
       truncated: false,
+      scanned_no_text: false,
       matches: [
         {
           page_index: 0,
@@ -1012,6 +1014,7 @@ describe('PdfViewer component', () => {
     const searchSpy = vi.spyOn(engineClient, 'pdfSearchDetailed').mockImplementation(async (_id, q) => ({
       total_matches: 2,
       truncated: false,
+      scanned_no_text: false,
       matches: [
         { page_index: 2, rects: [{ x: 0.1, y: 0.85, w: 0.2, h: 0.03 }], snippet_before: '', snippet_match: q, snippet_after: ' 1' },
         { page_index: 4, rects: [{ x: 0.1, y: 0.2, w: 0.2, h: 0.03 }], snippet_before: '', snippet_match: q, snippet_after: ' 2' },
@@ -1545,6 +1548,7 @@ describe('PdfViewer component', () => {
       resolveSearch({
         total_matches: 1,
         truncated: false,
+        scanned_no_text: false,
         matches: [
           {
             page_index: 0,

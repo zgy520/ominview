@@ -2,7 +2,7 @@
 
 import type { DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem } from './core';
 import type { TextViewportResponse, TextDocumentInfo, TextTailPollResponse } from './text';
-import type { PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfTextSpan } from './pdf';
+import type { PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan } from './pdf';
 
 export const samples = {
   "anchors": [
@@ -300,6 +300,78 @@ export const samples = {
       "y": 0.10000000149011612
     }
   ],
+  "pdfSearchProgress": {
+    "done": false,
+    "matches": [
+      {
+        "page_index": 0,
+        "rects": [
+          {
+            "h": 0.03999999910593033,
+            "w": 0.30000001192092896,
+            "x": 0.10000000149011612,
+            "y": 0.20000000298023224
+          }
+        ],
+        "snippet_after": " 1",
+        "snippet_before": "See ",
+        "snippet_match": "Theorem"
+      }
+    ],
+    "scanned_pages": 1,
+    "total_pages": 3,
+    "truncated": false
+  },
+  "pdfSearchProgressEvent": {
+    "doc_id": 4,
+    "event": "viewer_event",
+    "payload": {
+      "done": false,
+      "matches": [
+        {
+          "page_index": 0,
+          "rects": [
+            {
+              "h": 0.03999999910593033,
+              "w": 0.30000001192092896,
+              "x": 0.10000000149011612,
+              "y": 0.20000000298023224
+            }
+          ],
+          "snippet_after": " 1",
+          "snippet_before": "See ",
+          "snippet_match": "Theorem"
+        }
+      ],
+      "scanned_pages": 1,
+      "total_pages": 3,
+      "truncated": false
+    },
+    "request_id": 8,
+    "topic": "search_progress",
+    "viewer_kind": "pdf"
+  },
+  "pdfSearchResponse": {
+    "matches": [
+      {
+        "page_index": 0,
+        "rects": [
+          {
+            "h": 0.03999999910593033,
+            "w": 0.30000001192092896,
+            "x": 0.10000000149011612,
+            "y": 0.20000000298023224
+          }
+        ],
+        "snippet_after": " 1",
+        "snippet_before": "See ",
+        "snippet_match": "Theorem"
+      }
+    ],
+    "scanned_no_text": false,
+    "total_matches": 1,
+    "truncated": false
+  },
   "pdfTextSpans": [
     {
       "angle_deg": 0,
@@ -395,6 +467,9 @@ export const samples = {
   pdfAnnotations: PdfDocumentAnnotationItem[];
   pdfContentBox: PdfContentBox;
   pdfTextSpans: PdfTextSpan[];
+  pdfSearchResponse: PdfSearchResponse;
+  pdfSearchProgress: PdfSearchProgress;
+  pdfSearchProgressEvent: EngineEvent;
   events: EngineEvent[];
   recentFiles: RecentFileSummary[];
   bookmarks: DocBookmarkItem[];

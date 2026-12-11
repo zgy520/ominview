@@ -9,6 +9,10 @@ export type {
   PdfPageAnnotation,
   PdfPageLink,
   PdfPageMetric,
+  PdfSearchMatch,
+  PdfSearchMatchRect,
+  PdfSearchProgress,
+  PdfSearchResponse,
   PdfTextSpan,
 } from '../generated/pdf';
 
@@ -45,28 +49,6 @@ export interface PdfPrintResult {
   printed: boolean;
   pages_printed: number;
   restricted: boolean;
-}
-
-export interface PdfSearchMatchRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-export interface PdfSearchMatch {
-  page_index: number;
-  rects: PdfSearchMatchRect[];
-  snippet_before: string;
-  snippet_match: string;
-  snippet_after: string;
-}
-
-export interface PdfSearchResponse {
-  total_matches: number;
-  truncated: boolean;
-  matches: PdfSearchMatch[];
-  scanned_no_text?: boolean;
 }
 
 export interface PdfRenderCrop {

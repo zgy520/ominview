@@ -3,7 +3,7 @@ use crate::scheduler::{PdfiumScheduler, RenderPriority};
 use crate::session::{
     PdfAttachmentItem, PdfContentBox, PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem,
     PdfPageAnnotation, PdfPageLink, PdfPageMetric, PdfRenderCrop, PdfRenderedPrintPage,
-    PdfSearchMatch, PdfSearchMatchRect, PdfSearchResponse, PdfTextSpan,
+    PdfSearchMatch, PdfSearchMatchRect, PdfSearchProgress, PdfSearchResponse, PdfTextSpan,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -1955,20 +1955,20 @@ impl PdfiumDoc {
                 if !cancel.is_cancelled()
                     && (pending_batch.len() >= 12 || scanned_pages.is_multiple_of(16))
                 {
-                    let batch_val = serde_json::to_value(std::mem::take(&mut pending_batch))
-                        .unwrap_or(serde_json::Value::Array(Vec::new()));
+                    let payload = serde_json::to_value(PdfSearchProgress {
+                        scanned_pages,
+                        total_pages: page_count,
+                        matches: std::mem::take(&mut pending_batch),
+                        truncated,
+                        done: false,
+                    })
+                    .map_err(|e| AppError::internal(format!("serialize pdf progress: {e}")))?;
                     sink.emit(EngineEvent::viewer_event(
                         doc_id,
                         "pdf",
-                        "search_progress",
+                        PdfSearchProgress::TOPIC,
                         Some(request_id),
-                        serde_json::json!({
-                            "scanned_pages": scanned_pages,
-                            "total_pages": page_count,
-                            "matches": batch_val,
-                            "truncated": truncated,
-                            "done": false,
-                        }),
+                        payload,
                     ));
                 }
             }
@@ -1976,20 +1976,20 @@ impl PdfiumDoc {
 
         if let Some((doc_id, request_id, sink)) = stream_ctx {
             if !cancel.is_cancelled() {
-                let batch_val = serde_json::to_value(std::mem::take(&mut pending_batch))
-                    .unwrap_or(serde_json::Value::Array(Vec::new()));
+                let payload = serde_json::to_value(PdfSearchProgress {
+                    scanned_pages,
+                    total_pages: page_count,
+                    matches: std::mem::take(&mut pending_batch),
+                    truncated,
+                    done: true,
+                })
+                .map_err(|e| AppError::internal(format!("serialize pdf progress: {e}")))?;
                 sink.emit(EngineEvent::viewer_event(
                     doc_id,
                     "pdf",
-                    "search_progress",
+                    PdfSearchProgress::TOPIC,
                     Some(request_id),
-                    serde_json::json!({
-                        "scanned_pages": scanned_pages,
-                        "total_pages": page_count,
-                        "matches": batch_val,
-                        "truncated": truncated,
-                        "done": true,
-                    }),
+                    payload,
                 ));
             }
         }

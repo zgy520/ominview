@@ -53,6 +53,7 @@ import { PDFIUM_PLUGIN_ID, usePdfDocumentActions } from './pdf/usePdfDocumentAct
 import { usePdfNavigation } from './pdf/usePdfNavigation';
 import { usePdfSearch } from './pdf/usePdfSearch';
 import { engineClient, nextEngineRequestId } from '../services/engineClient';
+import { decodePdfSearchProgress } from '../services/pdfClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
@@ -670,25 +671,11 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       .onEngineEvent((evt) => {
         if (evt.event === 'plugin_download_progress' && evt.plugin_id === PDFIUM_PLUGIN_ID) {
           handlePluginProgressEvent(evt.received_bytes);
-        } else if (
-          evt.event === 'viewer_event' &&
-          evt.viewer_kind === 'pdf' &&
-          evt.topic === 'search_progress'
-        ) {
-          const payload = evt.payload;
-          if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return;
-          // Keep the existing PDF-specific adapter until its contract slice is migrated.
-          const p: Record<string, unknown> = payload;
-          handleSearchProgressEvent({
-            doc_id: evt.doc_id,
-            request_id: evt.request_id ?? 0,
-            scanned_pages: Number(p.scanned_pages ?? 0),
-            total_pages: Number(p.total_pages ?? 0),
-            matches: Array.isArray(p.matches)
-              ? (p.matches as import('../types/pdf').PdfSearchMatch[])
-              : [],
-            truncated: Boolean(p.truncated),
-          });
+        } else {
+          const decoded = decodePdfSearchProgress(evt);
+          if (decoded) {
+            handleSearchProgressEvent(decoded.doc_id, decoded.request_id, decoded.progress);
+          }
         }
       })
       .then((fn) => {
