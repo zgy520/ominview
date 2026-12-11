@@ -13,9 +13,14 @@ use omniview_core::{
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
-    DocUpsertBookmarkArgs, OmniViewEngine, RequestCancelArgs,
+    DocUpsertBookmarkArgs, OmniViewEngine, ProviderInvokeArgs, RequestCancelArgs,
 };
 use omniview_ext_text_insights as insights;
+use omniview_viewer_image::{
+    ImageDocumentInfo, ImageExifMetadata, ImagePrefetchArgs, ImageSiblingItem, ImageViewerProvider,
+    ImageViewerSession, GET_INFO_ACTION as IMAGE_GET_INFO_ACTION,
+    LIST_SIBLINGS_ACTION as IMAGE_LIST_SIBLINGS_ACTION,
+};
 use omniview_viewer_pdf::{
     PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo,
     PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem, PdfPageAnnotation, PdfPageLink,
@@ -98,6 +103,14 @@ fn pdf_action_arc_ctx<P: TS, R: TS>(
         P,
         &omniview_core::InvokeContext<'_>,
     ) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn image_provider_action<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&ImageViewerProvider, P) -> Result<R, AppError>,
 ) -> String {
     action_entry::<P, R>(cfg, name)
 }
@@ -364,6 +377,50 @@ fn samples() -> Value {
         truncated: false,
         done: false,
     };
+    let image_info = ImageDocumentInfo {
+        width: 16,
+        height: 8,
+        format: "jpeg".into(),
+        color_space: "Luma8".into(),
+        color_profile: None,
+        bit_depth: Some(8),
+        has_alpha: false,
+        file_size: 337,
+        is_animated: false,
+        is_svg: false,
+        is_tiled: false,
+        tile_size: 0,
+        tile_cols: 0,
+        tile_rows: 0,
+        preview_width: 16,
+        preview_height: 8,
+        exif: ImageExifMetadata {
+            orientation: 6,
+            camera_make: Some("OmniCam".into()),
+            camera_model: Some("OV-1".into()),
+            lens_model: None,
+            date_time: Some("2026:12:01 12:00:00".into()),
+            exposure_time: Some("1/125 s".into()),
+            f_number: Some("f/2.8".into()),
+            iso: Some("200".into()),
+            focal_length: Some("35 mm".into()),
+            gps_coords: None,
+        },
+    };
+    let image_siblings = vec![
+        ImageSiblingItem {
+            uri: "file:///contract/images/alpha.png".into(),
+            display_name: "alpha.png".into(),
+            size_bytes: Some(75),
+            modified_at: Some(1_700_000_000),
+        },
+        ImageSiblingItem {
+            uri: "file:///contract/images/stream.svg".into(),
+            display_name: "stream.svg".into(),
+            size_bytes: None,
+            modified_at: None,
+        },
+    ];
     json!({
         "documents": [empty, serde_json::to_value(doc).unwrap()],
         "anchors": anchors,
@@ -384,6 +441,8 @@ fn samples() -> Value {
             Some(8),
             serde_json::to_value(pdf_search_progress).unwrap(),
         ),
+        "imageInfo": image_info,
+        "imageSiblings": image_siblings,
         "recentFiles": [
             RecentFileSummary { file_id: "known".into(), display_name: "中文.txt".into(), local_uri: "file:///contract/known.txt".into(), mime_or_ext: "txt".into(), file_size: Some(0), last_opened_at: 1_700_000_000 },
             RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
@@ -421,6 +480,11 @@ fn outputs() -> BTreeMap<&'static str, String> {
         PdfViewerSession::get_info_resolved;
     let _: fn(&PdfViewerSession, &CancelToken) -> Result<Vec<PdfDocumentAnnotationItem>, AppError> =
         PdfViewerSession::list_all_annotations;
+    let _: fn(&OmniViewEngine, ProviderInvokeArgs) -> Result<Value, AppError> =
+        OmniViewEngine::provider_invoke_args;
+    let _: fn(&ImageViewerSession) -> ImageDocumentInfo = ImageViewerSession::info;
+    let _: fn(&ImageViewerSession, &ResourceUri) -> Result<Vec<ImageSiblingItem>, AppError> =
+        ImageViewerSession::list_siblings;
     let core_types = [
         declaration::<Value>(&cfg),
         declaration::<AnchorCoordinate>(&cfg),
@@ -430,6 +494,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<AppError>(&cfg),
         declaration::<DocOpenArgs>(&cfg),
         declaration::<DocInvokeArgs>(&cfg),
+        declaration::<ProviderInvokeArgs>(&cfg),
         declaration::<DocOpenResponse>(&cfg),
         declaration::<EngineEvent>(&cfg),
         declaration::<RecentFileSummary>(&cfg),
@@ -487,6 +552,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     let command_names = [
         ("docOpen", DocOpenArgs::COMMAND),
         ("docInvoke", DocInvokeArgs::COMMAND),
+        ("providerInvoke", ProviderInvokeArgs::COMMAND),
         ("docClose", DocCloseArgs::COMMAND),
         ("docSaveReadingState", DocSaveReadingStateArgs::COMMAND),
         ("docListRecent", DocListRecentArgs::COMMAND),
@@ -722,12 +788,34 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let pdf = format!("{HEADER}{pdf_types}export type PdfActionMap = {{\n{pdf_actions}}};\nexport const PDF_EVENT_TOPICS = {{ searchProgress: {:?} }} as const;\n", PdfSearchProgress::TOPIC);
-    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let image_types = [
+        declaration::<ImageExifMetadata>(&cfg),
+        declaration::<ImageDocumentInfo>(&cfg),
+        declaration::<ImageSiblingItem>(&cfg),
+        declaration::<ImagePrefetchArgs>(&cfg),
+    ]
+    .concat();
+    let image_actions = [
+        action_entry::<(), ImageDocumentInfo>(&cfg, IMAGE_GET_INFO_ACTION),
+        action_entry::<(), Vec<ImageSiblingItem>>(&cfg, IMAGE_LIST_SIBLINGS_ACTION),
+    ]
+    .concat();
+    let image_provider_actions = [image_provider_action(
+        &cfg,
+        ImagePrefetchArgs::ACTION,
+        ImageViewerProvider::prefetch_args,
+    )]
+    .concat();
+    let image = format!(
+        "{HEADER}{image_types}export type ImageActionMap = {{\n{image_actions}}};\nexport type ImageProviderActionMap = {{\n{image_provider_actions}}};\n"
+    );
+    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
         ("insights.ts", insight_file),
         ("pdf.ts", pdf),
+        ("image.ts", image),
         ("fixtures.ts", fixtures),
     ])
 }
@@ -911,6 +999,9 @@ fn dispatch(
         DocInvokeArgs::COMMAND => {
             engine.doc_invoke_args(serde_json::from_value(args).map_err(invalid)?)
         }
+        ProviderInvokeArgs::COMMAND => {
+            engine.provider_invoke_args(serde_json::from_value(args).map_err(invalid)?)
+        }
         DocCloseArgs::COMMAND => {
             engine.doc_close_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)
@@ -1054,6 +1145,12 @@ fn build_scanned_pdf() -> Vec<u8> {
 // Deterministic PDF 1.4 RC4-40 encrypted fixture (user password: "omniview").
 const ENCRYPTED_RC4_PDF: &[u8] = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 1 /Kids [4 0 R] >>\nendobj\n3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 79 >>\nstream\n\n\xff\xa0\x9d\x13\xc04*\x99n6\x1b\xd0\\\x81\xc3k\xbe\x03I\x1b\x9bb\xb1<t}\xec5\xef\x1c\x12\xa5\xa7T\xa6\xfb\xa3\x95\xd4>\tJ\xf3\xa9\xf1\x001\x16\\\x87a\xecx\xf8\x1f\x02\\s-a\xb5`!;\x99\xdb\xce\xaeA\x90\x8dV\xac\xae\xcb\xc8\xf1!\nendstream\nendobj\n6 0 obj\n<< /Filter /Standard /V 1 /R 2 /O <8EF6025F47B0015E22883F1804485B0E722B7FB2D870D1B8E03EC0A4F01E2151> /U <3E7AB9357F2E70F3DC705121486FCD88F8D6AAEE1938EC86D0E2EFC9B0A222AD> /P -4 >>\nendobj\nxref\n0 7\n0000000000 65535 f \n0000000015 00000 n \n0000000064 00000 n \n0000000121 00000 n \n0000000191 00000 n \n0000000317 00000 n \n0000000446 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R /Encrypt 6 0 R /ID [<31DE3CBB7191B955547362DE70752F82> <31DE3CBB7191B955547362DE70752F82>] >>\nstartxref\n641\n%%EOF\n";
 
+// Compact deterministic image fixtures (2x2 RGBA PNG, 16x8 EXIF JPEG, 4x4 animated GIF).
+const IMAGE_PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x06\x00\x00\x00r\xb6\r$\x00\x00\x00\x12IDATx\x9cc\xf8\xcf\xc0\xd0\xc0\xf0\x1f\x0c!\x0c\x00<_\x06\xfbC\x98B>\x00\x00\x00\x00IEND\xaeB`\x82";
+const IMAGE_EXIF_JPG_BYTES: &[u8] = b"\xff\xd8\xff\xe1\x00\xc2Exif\x00\x00II*\x00\x08\x00\x00\x00\x05\x00\x0f\x01\x02\x00\x08\x00\x00\x00J\x00\x00\x00\x10\x01\x02\x00\x05\x00\x00\x00R\x00\x00\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x002\x01\x02\x00\x14\x00\x00\x00X\x00\x00\x00i\x87\x04\x00\x01\x00\x00\x00l\x00\x00\x00\x00\x00\x00\x00OmniCam\x00OV-1\x00\x002026:12:01 12:00:00\x00\x04\x00\x9a\x82\x05\x00\x01\x00\x00\x00\xa2\x00\x00\x00\x9d\x82\x05\x00\x01\x00\x00\x00\xaa\x00\x00\x00'\x88\x03\x00\x01\x00\x00\x00\xc8\x00\x00\x00\n\x92\x05\x00\x01\x00\x00\x00\xb2\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00}\x00\x00\x00\x1c\x00\x00\x00\n\x00\x00\x00#\x00\x00\x00\x01\x00\x00\x00\xff\xdb\x00C\x00\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\x10\xff\xc0\x00\x0b\x08\x00\x08\x00\x10\x01\x01\x11\x00\xff\xc4\x00\x14\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x08\x01\x01\x00\x00?\x00\x00\xff\xd9";
+const IMAGE_GIF_BYTES: &[u8] = b"GIF89a\x04\x00\x04\x00\x91\x00\x00%c\xeb\xf5\x9e\x0b\x10\xb9\x81\xff\xff\xff!\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00!\xf9\x04\x04#\x00\x00\x00,\x00\x00\x00\x00\x04\x00\x04\x00\x00\x02\n\x04\x08\x10 @\x80\x00\x01\x02\x05\x00!\xf9\x04\x04#\x00\x00\x00,\x00\x00\x00\x00\x04\x00\x04\x00\x00\x02\nL\x980a\xc2\x84\t\x13&\x05\x00;";
+const IMAGE_SVG_BYTES: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"16\"><rect width=\"32\" height=\"16\" fill=\"blue\"/></svg>";
+
 fn serve() -> Result<(), Box<dyn Error>> {
     let sandbox =
         Sandbox(std::env::temp_dir().join(format!("omniview-ipc-{}", uuid::Uuid::new_v4())));
@@ -1109,6 +1206,22 @@ fn serve() -> Result<(), Box<dyn Error>> {
         fs::write(&path, bytes)?;
         fixtures.insert(
             name.into(),
+            json!(omniview_vfs::uri_from_local_path(&path)?),
+        );
+    }
+    let img_dir = sandbox.0.join("images");
+    fs::create_dir(&img_dir)?;
+    fs::write(img_dir.join("ignore.txt"), b"not an image")?;
+    for (fixture_name, filename, bytes) in [
+        ("imagePng", "alpha.png", IMAGE_PNG_BYTES),
+        ("imageExifJpg", "photo.jpg", IMAGE_EXIF_JPG_BYTES),
+        ("imageGif", "anim.gif", IMAGE_GIF_BYTES),
+        ("imageSvg", "vector.svg", IMAGE_SVG_BYTES),
+    ] {
+        let path = img_dir.join(filename);
+        fs::write(&path, bytes)?;
+        fixtures.insert(
+            fixture_name.into(),
             json!(omniview_vfs::uri_from_local_path(&path)?),
         );
     }
@@ -1311,5 +1424,32 @@ mod tests {
             json!({"query": "x", "whole_word": null})
         )
         .is_err());
+    }
+
+    #[test]
+    fn provider_invoke_and_image_contracts_match_serde() {
+        let omitted: ProviderInvokeArgs = serde_json::from_value(
+            json!({"viewerKind": "image", "action": ImagePrefetchArgs::ACTION}),
+        )
+        .unwrap();
+        assert!(omitted.payload.is_none());
+        assert!(omitted.request_id.is_none());
+        let null_opts: ProviderInvokeArgs = serde_json::from_value(json!({
+            "viewerKind": "image",
+            "action": ImagePrefetchArgs::ACTION,
+            "payload": null,
+            "requestId": null
+        }))
+        .unwrap();
+        assert!(null_opts.payload.is_none() && null_opts.request_id.is_none());
+        assert!(serde_json::from_value::<ProviderInvokeArgs>(json!({
+            "viewer_kind": "image",
+            "action": ImagePrefetchArgs::ACTION
+        }))
+        .is_err());
+        let prefetch: ImagePrefetchArgs =
+            serde_json::from_value(json!({"uris": ["file:///a.png"]})).unwrap();
+        assert_eq!(prefetch.uris, vec!["file:///a.png"]);
+        assert!(serde_json::from_value::<ImagePrefetchArgs>(json!({"uris": null})).is_err());
     }
 }

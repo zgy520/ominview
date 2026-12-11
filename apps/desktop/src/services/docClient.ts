@@ -54,7 +54,7 @@ export const docClient = {
     payload: unknown = null,
     requestId = 0,
   ): Promise<T> {
-    return invoke<T>('provider_invoke', {
+    return invoke<T>(CORE_COMMANDS.providerInvoke, {
       viewerKind,
       action,
       payload,

@@ -11,6 +11,7 @@ ipc-contract = [
     "omniview-viewer-text/ipc-contract",
     "omniview-ext-text-insights/ipc-contract",
     "omniview-viewer-pdf/ipc-contract",
+    "omniview-viewer-image/ipc-contract",
 ]
 
 [[example]]

@@ -207,6 +207,9 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
       height: 1200,
       format: 'PNG',
       color_space: 'Rgba8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: true,
       file_size: 4096,
       is_animated: false,
       is_svg: false,
@@ -220,15 +223,17 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: imageTab.uri, display_name: 'hero shot.png' },
+      { uri: imageTab.uri, display_name: 'hero shot.png', size_bytes: 4096, modified_at: null },
     ]);
 
     useAppStore.setState({
@@ -493,15 +498,17 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     };
 
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: aTab.uri, display_name: 'a.png' },
-      { uri: 'file:///D:/images/corrupted.png', display_name: 'corrupted.png' },
-      { uri: webpTab.uri, display_name: 'sample.webp' },
+      { uri: aTab.uri, display_name: 'a.png', size_bytes: 512, modified_at: null },
+      { uri: 'file:///D:/images/corrupted.png', display_name: 'corrupted.png', size_bytes: 512, modified_at: null },
+      { uri: webpTab.uri, display_name: 'sample.webp', size_bytes: 512, modified_at: null },
     ]);
     vi.spyOn(engineClient, 'imageGetInfo').mockImplementation(async (docId) => ({
       width: docId === webpTab.doc_id ? 16 : 64,
       height: docId === webpTab.doc_id ? 16 : 64,
       format: docId === webpTab.doc_id ? 'WebP' : 'PNG',
       color_space: 'Rgba8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: true,
       file_size: 512,
       is_animated: false,
@@ -516,11 +523,13 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     }));
 

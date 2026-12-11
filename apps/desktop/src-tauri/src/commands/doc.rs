@@ -3,7 +3,7 @@ use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
-    DocUpsertBookmarkArgs, RequestCancelArgs,
+    DocUpsertBookmarkArgs, ProviderInvokeArgs, RequestCancelArgs,
 };
 use tauri::State;
 
@@ -54,10 +54,13 @@ pub(crate) async fn provider_invoke(
     payload: Option<serde_json::Value>,
     request_id: Option<u64>,
 ) -> Result<serde_json::Value, AppError> {
-    let payload = payload.unwrap_or(serde_json::Value::Null);
-    let req_id = request_id.unwrap_or(0);
     spawn_engine(&state, move |engine| {
-        engine.provider_invoke(&viewer_kind, &action, payload, req_id)
+        engine.provider_invoke_args(ProviderInvokeArgs {
+            viewer_kind,
+            action,
+            payload,
+            request_id,
+        })
     })
     .await
 }

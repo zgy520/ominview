@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct ImageExifMetadata {
     pub orientation: u32,
     pub camera_make: Option<String>,

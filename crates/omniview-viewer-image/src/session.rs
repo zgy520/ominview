@@ -25,7 +25,11 @@ const MAX_SVG_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) type SharedThumbCache = Arc<Mutex<ByteLruCache<String>>>;
 
+pub const GET_INFO_ACTION: &str = "image.get_info";
+pub const LIST_SIBLINGS_ACTION: &str = "image.list_siblings";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct ImageDocumentInfo {
     pub width: u32,
     pub height: u32,
@@ -67,6 +71,7 @@ enum ImagePayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct ImageSiblingItem {
     pub uri: String,
     pub display_name: String,
@@ -385,6 +390,18 @@ impl ImageViewerSession {
 
     pub fn info(&self) -> ImageDocumentInfo {
         self.info.clone()
+    }
+
+    pub fn list_siblings(&self, doc_uri: &ResourceUri) -> Result<Vec<ImageSiblingItem>, AppError> {
+        match &self.vfs {
+            Some(vfs) => crate::provider::list_siblings_via_vfs(vfs.as_ref(), doc_uri),
+            None => Ok(vec![ImageSiblingItem {
+                uri: doc_uri.as_str().to_string(),
+                display_name: self.title.clone(),
+                size_bytes: Some(self.info.file_size),
+                modified_at: None,
+            }]),
+        }
     }
 
     pub fn read_asset(&self, kind: ImageAssetKind) -> Result<(Vec<u8>, &'static str), AppError> {
@@ -734,19 +751,8 @@ impl DocumentSession for ImageViewerSession {
             val.map_err(|e| AppError::internal(format!("serialize image response: {e}")))
         };
         match action {
-            "image.get_info" => to_json(serde_json::to_value(self.info())),
-            "image.list_siblings" => {
-                let siblings = match &self.vfs {
-                    Some(vfs) => crate::provider::list_siblings_via_vfs(vfs.as_ref(), ctx.doc_uri)?,
-                    None => vec![ImageSiblingItem {
-                        uri: ctx.doc_uri.as_str().to_string(),
-                        display_name: self.title.clone(),
-                        size_bytes: Some(self.info.file_size),
-                        modified_at: None,
-                    }],
-                };
-                to_json(serde_json::to_value(siblings))
-            }
+            GET_INFO_ACTION => to_json(serde_json::to_value(self.info())),
+            LIST_SIBLINGS_ACTION => to_json(serde_json::to_value(self.list_siblings(ctx.doc_uri)?)),
             _ => Err(AppError::unsupported_action("image", action)),
         }
     }

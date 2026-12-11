@@ -1,5 +1,5 @@
 //! Shared document command arguments. The shell and contract runner use the same thin adapters.
-use super::{DocBookmarkItem, OmniViewEngine};
+use super::{DocBookmarkItem, OmniViewEngine, ProviderInvokeArgs};
 use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
 use serde::{Deserialize, Serialize};
 
@@ -137,5 +137,17 @@ impl OmniViewEngine {
 
     pub fn request_cancel_args(&self, args: RequestCancelArgs) {
         self.request_cancel(args.request_id);
+    }
+
+    pub fn provider_invoke_args(
+        &self,
+        args: ProviderInvokeArgs,
+    ) -> Result<serde_json::Value, AppError> {
+        self.provider_invoke(
+            &args.viewer_kind,
+            &args.action,
+            args.payload.unwrap_or(serde_json::Value::Null),
+            args.request_id.unwrap_or(0),
+        )
     }
 }

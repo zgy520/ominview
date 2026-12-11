@@ -312,6 +312,9 @@ describe('Full workspace session & per-file view state restoration', () => {
       height: 64,
       format: 'png',
       color_space: 'RGBA8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: true,
       file_size: 1024,
       is_animated: false,
       is_svg: false,
@@ -325,11 +328,13 @@ describe('Full workspace session & per-file view state restoration', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);

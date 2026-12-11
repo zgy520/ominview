@@ -3,6 +3,7 @@
 import type { DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem } from './core';
 import type { TextViewportResponse, TextDocumentInfo, TextTailPollResponse } from './text';
 import type { PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan } from './pdf';
+import type { ImageDocumentInfo, ImageSiblingItem } from './image';
 
 export const samples = {
   "anchors": [
@@ -204,6 +205,50 @@ export const samples = {
       "doc_id": 3,
       "event": "document_external_modified",
       "uri": "file:///contract/example.txt"
+    }
+  ],
+  "imageInfo": {
+    "bit_depth": 8,
+    "color_profile": null,
+    "color_space": "Luma8",
+    "exif": {
+      "camera_make": "OmniCam",
+      "camera_model": "OV-1",
+      "date_time": "2026:12:01 12:00:00",
+      "exposure_time": "1/125 s",
+      "f_number": "f/2.8",
+      "focal_length": "35 mm",
+      "gps_coords": null,
+      "iso": "200",
+      "lens_model": null,
+      "orientation": 6
+    },
+    "file_size": 337,
+    "format": "jpeg",
+    "has_alpha": false,
+    "height": 8,
+    "is_animated": false,
+    "is_svg": false,
+    "is_tiled": false,
+    "preview_height": 8,
+    "preview_width": 16,
+    "tile_cols": 0,
+    "tile_rows": 0,
+    "tile_size": 0,
+    "width": 16
+  },
+  "imageSiblings": [
+    {
+      "display_name": "alpha.png",
+      "modified_at": 1700000000,
+      "size_bytes": 75,
+      "uri": "file:///contract/images/alpha.png"
+    },
+    {
+      "display_name": "stream.svg",
+      "modified_at": null,
+      "size_bytes": null,
+      "uri": "file:///contract/images/stream.svg"
     }
   ],
   "oversizedU64Json": "9007199254740993",
@@ -470,6 +515,8 @@ export const samples = {
   pdfSearchResponse: PdfSearchResponse;
   pdfSearchProgress: PdfSearchProgress;
   pdfSearchProgressEvent: EngineEvent;
+  imageInfo: ImageDocumentInfo;
+  imageSiblings: ImageSiblingItem[];
   events: EngineEvent[];
   recentFiles: RecentFileSummary[];
   bookmarks: DocBookmarkItem[];

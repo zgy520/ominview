@@ -1,8 +1,9 @@
-import { invokeDesktopCommand, invokeDocumentAction } from '../../services/contractClient';
+import { invokeDesktopCommand, invokeDocumentAction, invokeProviderAction } from '../../services/contractClient';
 import { invokeCoreCommand } from '../../services/coreContractClient';
 import type { DesktopPdfCommandMap, PdfAttachmentArgs, PdfPrintDocumentArgs, PdfPrintResult } from '../../generated/desktop/pdf';
 import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
 import type { AnchorCoordinate, DocBookmarkItem, DocOpenResponse, RecentFileSummary } from '../../generated/core';
+import type { ImageDocumentInfo, ImageExifMetadata, ImageSiblingItem } from '../../generated/image';
 import type {
   PdfContentBox,
   PdfDocumentAnnotationItem,
@@ -228,4 +229,45 @@ export function checkPdfSearchContractTypes(
   // @ts-expect-error pdf.search returns null; matches arrive via SearchHitBatch events
   const wrongLegacy: Promise<PdfSearchResponse> = legacy;
   void detailed; void missingScanned; void missingDone; void wrongLegacy;
+}
+
+export function checkImageAndProviderContractTypes(
+  info: ImageDocumentInfo,
+  exif: ImageExifMetadata,
+  sibling: ImageSiblingItem,
+): void {
+  const imageInfo: Promise<ImageDocumentInfo> = invokeDocumentAction(1, 'image.get_info', null);
+  const siblings: Promise<ImageSiblingItem[]> = invokeDocumentAction(1, 'image.list_siblings', null);
+  const prefetched: Promise<null> = invokeProviderAction('image', 'image.prefetch', {
+    uris: ['file:///D:/images/a.png'],
+  });
+  // @ts-expect-error no-argument image actions require null payload
+  invokeDocumentAction(1, 'image.get_info', {});
+  // @ts-expect-error no-argument image actions require null payload
+  invokeDocumentAction(1, 'image.list_siblings', {});
+  // @ts-expect-error image.prefetch is a provider action, not a doc_invoke session action
+  invokeDocumentAction(1, 'image.prefetch', { uris: ['file:///D:/images/a.png'] });
+  // @ts-expect-error provider kind is a generated closed set
+  invokeProviderAction('pdf', 'image.prefetch', { uris: [] });
+  // @ts-expect-error image.prefetch requires an array of string URIs
+  invokeProviderAction('image', 'image.prefetch', { uris: [123] });
+  // @ts-expect-error image.prefetch does not accept missing uris
+  invokeProviderAction('image', 'image.prefetch', {});
+  // @ts-expect-error has_alpha is always serialized in ImageDocumentInfo
+  const missingAlpha: ImageDocumentInfo = { ...info, has_alpha: undefined };
+  // @ts-expect-error color_profile is nullable but always serialized in ImageDocumentInfo
+  const missingProfile: ImageDocumentInfo = { ...info, color_profile: undefined };
+  // @ts-expect-error bit_depth is nullable but always serialized in ImageDocumentInfo
+  const missingBitDepth: ImageDocumentInfo = { ...info, bit_depth: undefined };
+  // @ts-expect-error lens_model is nullable but always serialized in ImageExifMetadata
+  const missingLens: ImageExifMetadata = { ...exif, lens_model: undefined };
+  // @ts-expect-error gps_coords is nullable but always serialized in ImageExifMetadata
+  const missingGps: ImageExifMetadata = { ...exif, gps_coords: undefined };
+  // @ts-expect-error size_bytes is nullable but always serialized in ImageSiblingItem
+  const missingSize: ImageSiblingItem = { ...sibling, size_bytes: undefined };
+  // @ts-expect-error modified_at is nullable but always serialized in ImageSiblingItem
+  const missingModified: ImageSiblingItem = { ...sibling, modified_at: undefined };
+  void imageInfo; void siblings; void prefetched;
+  void missingAlpha; void missingProfile; void missingBitDepth;
+  void missingLens; void missingGps; void missingSize; void missingModified;
 }

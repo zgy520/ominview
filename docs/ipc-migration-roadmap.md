@@ -10,18 +10,19 @@
 
 | 层级 | 已完成内容 |
 | --- | --- |
-| 通用文档命令 | `doc_open`、`doc_close`、`doc_save_reading_state`、`doc_list_recent`、书签列表／增改／删除／清空、`request_cancel`，共 9 个，使用 `CoreCommandMap` |
+| 通用文档与 Provider 命令 | `doc_open`、`doc_close`、`doc_save_reading_state`、`doc_list_recent`、书签列表／增改／删除／清空、`request_cancel`、`provider_invoke`（M4），使用 `CoreCommandMap` / `CORE_COMMANDS` |
 | 文本会话动作 | 基础读取 8 个、搜索 1 个、洞察扩展 9 个，共 18 个 `text.*` 动作 |
-| PDF 基础只读与搜索（M1–M2） | `pdf.get_info`、`pdf.unlock`、`pdf.prefetch_pages`、`pdf.get_page_text`、`pdf.get_page_content_box`、`pdf.get_page_links`、`pdf.get_page_annotations`、`pdf.list_all_annotations`、`pdf.search`、`pdf.search_detailed` 及 `PdfSearchProgress`，共 10 个 `pdf.*` 动作（M1 已提交 `e4d31f6`） |
-| 桌面命令 | `text_save_excerpt_file` 及 PDF 壳命令 `pdf_save_attachment`、`pdf_open_attachment`、`pdf_print_document`（M3），使用桌面生成器及 `DesktopTextCommandMap`／`DesktopPdfCommandMap` |
+| PDF 基础只读与搜索（M1–M2） | `pdf.get_info`、`pdf.unlock`、`pdf.prefetch_pages`、`pdf.get_page_text`、`pdf.get_page_content_box`、`pdf.get_page_links`、`pdf.get_page_annotations`、`pdf.list_all_annotations`、`pdf.search`、`pdf.search_detailed` 及 `PdfSearchProgress`，共 10 个 `pdf.*` 动作（M1 已提交 `e4d31f6`，M2 已提交 `aefc2cc`） |
+| 图片会话与 Provider（M4） | `image.get_info`、`image.list_siblings` 及 `image.prefetch`（经 `ProviderInvokeArgs` / `ImageProviderActionMap`），共 3 个图片动作 |
+| 桌面命令 | `text_save_excerpt_file` 及 PDF 壳命令 `pdf_save_attachment`、`pdf_open_attachment`、`pdf_print_document`（M3 已提交 `03b74a6`），使用桌面生成器及 `DesktopTextCommandMap`／`DesktopPdfCommandMap` |
 | 基础 DTO／事件 | 锚点、能力、元数据、错误、打开响应、最近文件、书签、`EngineEvent` 信封，以及文本索引完成／PDF 搜索进度 payload |
-| 生成与回归 | 无头生成器 5 份产物＋桌面生成器 2 份产物；只读一致性检查；真实客户端至 Rust／SQLite／PDFium 的测试桥 |
+| 生成与回归 | 无头生成器 6 份产物＋桌面生成器 2 份产物；只读一致性检查；真实客户端至 Rust／SQLite／PDFium 的测试桥 |
 
 ### 尚需迁移
 
-- **文档会话动作 9 个**：图片 2、EPUB 4、Office 3。
-- **内置 Provider 动作 1 个**：`image.prefetch`；同时补齐 `provider_invoke` 顶层请求契约及 Provider 动作映射。
-- **顶层命令 34 个**：`provider_invoke` 1、系统领域命令 8、系统平台命令 10、Snapshot Studio 15。
+- **文档会话动作 7 个**：EPUB 4、Office 3。
+- **内置 Provider 动作 0 个**：`image.prefetch` 已完成，后续新增插件 Provider 按契约接入。
+- **顶层命令 33 个**：系统领域命令 8、系统平台命令 10、Snapshot Studio 15。
 - **事件与消费端收口**：桌面事件名／payload、错误 UI 适配，以及资产路由和二进制格式的边界回归。
 
 以上按层计数：格式动作通过 `doc_invoke`／`provider_invoke` 承载，不能将动作数与顶层命令数相加当作同一层的完成率。`doc_invoke` 的通用信封已经生成，但剩余格式的 action 映射仍需逐一迁移。
@@ -41,8 +42,8 @@
 | M1 | PDF 基础与只读信息：8 个动作 | 复用已批准 `ts-rs` 与本地已校验 PDFium（`e4d31f6`） | 已验收／已提交 |
 | M2 | PDF 搜索：2 个动作＋进度 payload | `PdfSearchProgress` 已同源化，覆盖事件与最终响应协作（`aefc2cc`） | 已验收／已提交 |
 | M3 | PDF 附件与原生打印：3 个壳命令 | `generated/desktop/pdf.ts` 已落盘，覆盖沙箱保存／临时目录清理／打印权限拦截 | 已验收／已提交 |
-| M4 | 图片：2 个会话动作＋Provider 信封及 1 个动作 | **建议下一批**；M1–M3 已提交；建立 Provider 类型映射；复用 URI／缓存边界 | 待确认 |
-| M5 | Office 基础只读：3 个动作 | 先确认现有 HTML 载荷预算及传输边界 | 待确认 |
+| M4 | 图片：2 个会话动作＋Provider 信封及 1 个动作 | 已落地 `generated/image.ts`、`ProviderInvokeArgs` 与 `ipcImageContract.test.ts` | 已验收／已提交 |
+| M5 | Office 基础只读：3 个动作 | **建议下一批**；先确认现有 HTML 载荷预算及传输边界 | 待确认 |
 | M6 | EPUB：4 个动作 | [ADR-006](adr/006-epub-chapter-transport-and-iframe-isolation.md) 相关章节传输／iframe 切片稳定并验收后实施 | 待确认 |
 | M7 | 偏好、权益、赞助配置：6 个领域命令 | 复用 core／engine 的 DTO，明确任意 JSON 边界 | 待确认 |
 | M8 | 插件状态与安装：2 个领域命令 | 复用可信 pin、平台插件策略及已有下载事件 | 待确认 |

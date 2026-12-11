@@ -1,3 +1,4 @@
+import type { ImageActionMap, ImageProviderActionMap } from '../generated/image';
 import type { PdfActionMap } from '../generated/pdf';
 import type { TextActionMap } from '../generated/text';
 import { invoke } from '@tauri-apps/api/core';
@@ -7,7 +8,10 @@ import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
 
 type DesktopCommandMap = DesktopTextCommandMap & DesktopPdfCommandMap;
-type DocumentActionMap = TextActionMap & TextInsightsActionMap & PdfActionMap;
+type DocumentActionMap = TextActionMap & TextInsightsActionMap & PdfActionMap & ImageActionMap;
+type ProviderActionMap = {
+  image: ImageProviderActionMap;
+};
 
 /** Native shell commands have their own Rust-owned contract and keep flat IPC arguments. */
 export function invokeDesktopCommand<K extends keyof DesktopCommandMap>(
@@ -25,4 +29,18 @@ export function invokeDocumentAction<K extends keyof DocumentActionMap>(
   requestId = 0,
 ): Promise<DocumentActionMap[K]['response']> {
   return docClient.docInvoke<DocumentActionMap[K]['response']>(docId, action, payload, requestId);
+}
+
+/** Built-in provider actions migrated to the Rust-owned contract. */
+export function invokeProviderAction<
+  V extends keyof ProviderActionMap,
+  K extends keyof ProviderActionMap[V] & string,
+>(
+  viewerKind: V,
+  action: K,
+  payload: ProviderActionMap[V][K] extends { request: infer Req } ? Req : never,
+  requestId = 0,
+): Promise<ProviderActionMap[V][K] extends { response: infer Res } ? Res : never> {
+  type Res = ProviderActionMap[V][K] extends { response: infer R } ? R : never;
+  return docClient.providerInvoke<Res>(viewerKind, action, payload, requestId);
 }

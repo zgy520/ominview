@@ -69,6 +69,8 @@ describe('ImageViewer component', () => {
       height: 1200,
       format: 'JPEG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 102400,
       is_animated: false,
@@ -83,16 +85,18 @@ describe('ImageViewer component', () => {
         orientation: 6,
         camera_make: 'OmniCam',
         camera_model: 'OV-1',
+        lens_model: null,
         date_time: '2026:12:01 12:00:00',
         exposure_time: '1/125 s',
         f_number: 'f/2.8',
         iso: '200',
         focal_length: '35 mm',
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/b.png', display_name: 'b.png' },
-      { uri: 'file:///D:/images/a.png', display_name: 'a.png' },
+      { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 1024, modified_at: null },
+      { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 1024, modified_at: null },
     ]);
     const prefetchSpy = vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
 
@@ -193,6 +197,8 @@ describe('ImageViewer component', () => {
       height: 2400,
       format: 'PNG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 40960,
       is_animated: false,
@@ -207,16 +213,18 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/a.png', display_name: 'a.png' },
-      { uri: 'file:///D:/images/b.png', display_name: 'b.png' },
+      { uri: 'file:///D:/images/a.png', display_name: 'a.png', size_bytes: 40960, modified_at: null },
+      { uri: 'file:///D:/images/b.png', display_name: 'b.png', size_bytes: 40960, modified_at: null },
     ]);
     vi.spyOn(engineClient, 'imagePrefetch').mockResolvedValue();
 
@@ -277,6 +285,8 @@ describe('ImageViewer component', () => {
       height: 512,
       format: 'PNG',
       color_space: 'Rgba8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: true,
       file_size: 24576,
       is_animated: false,
@@ -291,11 +301,13 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
@@ -320,6 +332,8 @@ describe('ImageViewer component', () => {
       height: 8000,
       format: 'PNG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 5543434,
       is_animated: false,
@@ -334,15 +348,17 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([
-      { uri: 'file:///D:/images/huge.png', display_name: 'huge.png' },
+      { uri: 'file:///D:/images/huge.png', display_name: 'huge.png', size_bytes: 5543434, modified_at: null },
     ]);
 
     render(
@@ -377,6 +393,8 @@ describe('ImageViewer component', () => {
     const manySiblings = Array.from({ length: 55 }, (_, i) => ({
       uri: `file:///D:/images/img_${String(i + 1).padStart(2, '0')}.png`,
       display_name: `img_${String(i + 1).padStart(2, '0')}.png`,
+      size_bytes: 20480,
+      modified_at: null,
     }));
 
     vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
@@ -384,6 +402,8 @@ describe('ImageViewer component', () => {
       height: 800,
       format: 'PNG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 20480,
       is_animated: false,
@@ -398,11 +418,13 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue(manySiblings);
@@ -634,6 +656,8 @@ describe('ImageViewer component', () => {
       height: 4500,
       format: 'PNG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 40960,
       is_animated: false,
@@ -648,11 +672,13 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
@@ -722,6 +748,8 @@ describe('ImageViewer component', () => {
       height: 8000,
       format: 'PNG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 5543434,
       is_animated: false,
@@ -736,11 +764,13 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     // Keep imageListSiblings unresolved to prove base image renders immediately from imageGetInfo.
@@ -788,6 +818,8 @@ describe('ImageViewer component', () => {
       height: 800,
       format: 'PNG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 48000,
       is_animated: false,
@@ -802,11 +834,13 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
@@ -832,8 +866,8 @@ describe('ImageViewer component', () => {
 
   it('caches sibling directories and deduplicates thumbnail blob fetches across docId changes', async () => {
     const items = [
-      { uri: 'file:///D:/album/01.jpg', display_name: '01.jpg' },
-      { uri: 'file:///D:/album/02.jpg', display_name: '02.jpg' },
+      { uri: 'file:///D:/album/01.jpg', display_name: '01.jpg', size_bytes: 1024, modified_at: null },
+      { uri: 'file:///D:/album/02.jpg', display_name: '02.jpg', size_bytes: 1024, modified_at: null },
     ];
     setCachedImageSiblings('file:///D:/album/01.jpg', items);
     expect(getCachedImageSiblings('file:///D:/album/02.jpg')?.items).toEqual(items);
@@ -877,6 +911,8 @@ describe('ImageViewer component', () => {
       height: 20000,
       format: 'PNG',
       color_space: 'Rgb8',
+      color_profile: null,
+      bit_depth: 8,
       has_alpha: false,
       file_size: 16_000_000,
       is_animated: false,
@@ -891,11 +927,13 @@ describe('ImageViewer component', () => {
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     };
     const z2Tiles = computeVisibleImageTiles(hugeInfo, 0.22, 450, 310, 0, 900, 620);

@@ -8,7 +8,7 @@ use omniview_core::{
     AppError, CancelToken, DocumentProvider, DocumentSession, OpenRequest, ProviderInvokeContext,
     ResourceHandle, ResourceUri, VfsAccessor,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -111,11 +111,20 @@ impl ImageViewerProvider {
             }
         });
     }
+    pub fn prefetch_args(&self, args: ImagePrefetchArgs) -> Result<(), AppError> {
+        self.prefetch(args.uris);
+        Ok(())
+    }
 }
 
-#[derive(Deserialize)]
-struct PrefetchArgs {
-    uris: Vec<String>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ImagePrefetchArgs {
+    pub uris: Vec<String>,
+}
+
+impl ImagePrefetchArgs {
+    pub const ACTION: &'static str = "image.prefetch";
 }
 
 impl DocumentProvider for ImageViewerProvider {
@@ -179,10 +188,10 @@ impl DocumentProvider for ImageViewerProvider {
         _ctx: &ProviderInvokeContext,
     ) -> Result<serde_json::Value, AppError> {
         match action {
-            "image.prefetch" => {
-                let args: PrefetchArgs = serde_json::from_value(payload)
+            ImagePrefetchArgs::ACTION => {
+                let args: ImagePrefetchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid image.prefetch: {e}")))?;
-                self.prefetch(args.uris);
+                self.prefetch_args(args)?;
                 Ok(serde_json::Value::Null)
             }
             _ => Err(AppError::unsupported_action("image", action)),

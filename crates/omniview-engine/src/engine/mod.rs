@@ -81,6 +81,24 @@ impl DocInvokeArgs {
     pub const COMMAND: &'static str = "doc_invoke";
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInvokeArgs {
+    pub viewer_kind: String,
+    pub action: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub payload: Option<serde_json::Value>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub request_id: Option<u64>,
+}
+
+impl ProviderInvokeArgs {
+    pub const COMMAND: &'static str = "provider_invoke";
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocBookmarkItem {

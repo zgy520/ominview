@@ -1,0 +1,208 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { docClient } from '../services/docClient';
+import { imageClient } from '../services/imageClient';
+import { samples } from '../generated/fixtures';
+import { startRustContractBridge, type RustContractBridge } from './support/rustContractBridge.mjs';
+
+describe('Rust-owned Image + Provider IPC contracts (M4)', () => {
+  let bridge: RustContractBridge;
+  let fixtures: Record<string, string>;
+  const requests: Array<{ command: string; args: unknown }> = [];
+
+  beforeAll(async () => {
+    bridge = await startRustContractBridge();
+    fixtures = bridge.fixtures;
+  }, 180_000);
+
+  beforeEach(() => {
+    requests.length = 0;
+    mockIPC((command, args) => {
+      requests.push({ command, args });
+      return bridge.request(command, args);
+    });
+  });
+
+  afterEach(() => clearMocks());
+  afterAll(async () => {
+    await bridge?.close();
+  });
+
+  it('decodes PNG, EXIF JPEG, animated GIF, and SVG via image.get_info with exact Rust fields', async () => {
+    const pngDoc = await docClient.docOpen(fixtures.imagePng);
+    expect(pngDoc.viewer_kind).toBe('image');
+    const pngInfo = await imageClient.imageGetInfo(pngDoc.doc_id);
+    expect(requests.at(-1)).toEqual({
+      command: 'doc_invoke',
+      args: { docId: pngDoc.doc_id, action: 'image.get_info', payload: null, requestId: 0 },
+    });
+    expect(pngInfo).toMatchObject({
+      width: 2,
+      height: 2,
+      format: 'PNG',
+      has_alpha: true,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+    });
+    expect(pngInfo).toHaveProperty('color_profile');
+    expect(pngInfo).toHaveProperty('bit_depth');
+    expect(pngInfo.exif).toEqual({
+      orientation: 1,
+      camera_make: null,
+      camera_model: null,
+      lens_model: null,
+      date_time: null,
+      exposure_time: null,
+      f_number: null,
+      iso: null,
+      focal_length: null,
+      gps_coords: null,
+    });
+    await docClient.docClose(pngDoc.doc_id);
+
+    const jpgDoc = await docClient.docOpen(fixtures.imageExifJpg);
+    const jpgInfo = await imageClient.imageGetInfo(jpgDoc.doc_id);
+    expect(jpgInfo).toMatchObject({
+      width: 8,
+      height: 16,
+      format: 'JPEG',
+      is_animated: false,
+      is_svg: false,
+    });
+    expect(jpgInfo.exif).toEqual({
+      orientation: 6,
+      camera_make: 'OmniCam',
+      camera_model: 'OV-1',
+      lens_model: null,
+      date_time: '2026-12-01 12:00:00',
+      exposure_time: '1/125 s',
+      f_number: 'f/2.8',
+      iso: '200',
+      focal_length: '35 mm',
+      gps_coords: null,
+    });
+    await docClient.docClose(jpgDoc.doc_id);
+
+    const gifDoc = await docClient.docOpen(fixtures.imageGif);
+    const gifInfo = await imageClient.imageGetInfo(gifDoc.doc_id);
+    expect(gifInfo).toMatchObject({
+      width: 4,
+      height: 4,
+      format: 'GIF',
+      is_animated: true,
+      is_svg: false,
+    });
+    await docClient.docClose(gifDoc.doc_id);
+
+    const svgDoc = await docClient.docOpen(fixtures.imageSvg);
+    const svgInfo = await imageClient.imageGetInfo(svgDoc.doc_id);
+    expect(svgInfo).toMatchObject({
+      width: 32,
+      height: 16,
+      format: 'SVG',
+      color_profile: 'sRGB',
+      bit_depth: null,
+      has_alpha: true,
+      is_animated: false,
+      is_svg: true,
+    });
+    await docClient.docClose(svgDoc.doc_id);
+  });
+
+  it('lists image siblings in the directory while filtering non-image files', async () => {
+    const pngDoc = await docClient.docOpen(fixtures.imagePng);
+    const siblings = await imageClient.imageListSiblings(pngDoc.doc_id);
+    expect(requests.at(-1)).toEqual({
+      command: 'doc_invoke',
+      args: { docId: pngDoc.doc_id, action: 'image.list_siblings', payload: null, requestId: 0 },
+    });
+
+    expect(siblings.map((item) => item.display_name).sort()).toEqual([
+      'alpha.png',
+      'anim.gif',
+      'photo.jpg',
+      'vector.svg',
+    ]);
+    for (const sibling of siblings) {
+      expect(sibling.uri.startsWith('file://')).toBe(true);
+      expect(typeof sibling.size_bytes).toBe('number');
+      expect(sibling.size_bytes).toBeGreaterThan(0);
+      expect(sibling).toHaveProperty('modified_at');
+      expect(sibling.modified_at === null || typeof sibling.modified_at === 'number').toBe(true);
+    }
+    await docClient.docClose(pngDoc.doc_id);
+  });
+
+  it('dispatches provider_invoke for image.prefetch, skips empty lists, and validates errors', async () => {
+    await imageClient.imagePrefetch([]);
+    expect(requests).toHaveLength(0);
+
+    await imageClient.imagePrefetch([fixtures.imageExifJpg, fixtures.imageSvg]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toEqual({
+      command: 'provider_invoke',
+      args: {
+        viewerKind: 'image',
+        action: 'image.prefetch',
+        payload: { uris: [fixtures.imageExifJpg, fixtures.imageSvg] },
+        requestId: 0,
+      },
+    });
+
+    // Optional requestId/payload omitted directly against ProviderInvokeArgs wire format
+    const omittedResp = await invoke('provider_invoke', {
+      viewerKind: 'image',
+      action: 'image.prefetch',
+      payload: { uris: [] },
+    });
+    expect(omittedResp).toBeNull();
+
+    // Opening a prefetched sibling succeeds cleanly
+    const prefetchedDoc = await docClient.docOpen(fixtures.imageExifJpg);
+    expect(prefetchedDoc.viewer_kind).toBe('image');
+    await docClient.docClose(prefetchedDoc.doc_id);
+
+    // Malformed payload
+    await expect(
+      invoke('provider_invoke', {
+        viewerKind: 'image',
+        action: 'image.prefetch',
+        payload: {},
+      }),
+    ).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+
+    // Unknown provider
+    await expect(
+      docClient.providerInvoke('unknown-viewer', 'image.prefetch', { uris: [] }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_FORMAT' });
+
+    // Unknown action on image provider
+    await expect(
+      docClient.providerInvoke('image', 'image.unknown_action', null),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_FORMAT' });
+  });
+
+  it('keeps browser fallback safe for imagePrefetch and validates Rust fixture samples', async () => {
+    clearMocks();
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const prevTauri = win.__TAURI_INTERNALS__;
+    delete win.__TAURI_INTERNALS__;
+    try {
+      await expect(imageClient.imagePrefetch([fixtures.imagePng])).resolves.toBeUndefined();
+    } finally {
+      if (prevTauri !== undefined) {
+        win.__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
+
+    expect(samples.imageInfo.exif).toHaveProperty('lens_model');
+    expect(samples.imageInfo.exif).toHaveProperty('gps_coords');
+    expect(samples.imageInfo).toHaveProperty('color_profile');
+    expect(samples.imageInfo).toHaveProperty('bit_depth');
+    expect(samples.imageInfo).toHaveProperty('has_alpha');
+    expect(samples.imageSiblings[0]).toHaveProperty('size_bytes');
+    expect(samples.imageSiblings[0]).toHaveProperty('modified_at');
+  });
+});

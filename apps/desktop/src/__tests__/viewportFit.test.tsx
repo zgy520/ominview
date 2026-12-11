@@ -85,6 +85,9 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
       height: 3000,
       format: 'png',
       color_space: 'sRGB',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: true,
       file_size: 4096,
       is_animated: false,
       is_svg: false,
@@ -98,11 +101,13 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
         orientation: 1,
         camera_make: null,
         camera_model: null,
+        lens_model: null,
         date_time: null,
         exposure_time: null,
         f_number: null,
         iso: null,
         focal_length: null,
+        gps_coords: null,
       },
     });
     vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);

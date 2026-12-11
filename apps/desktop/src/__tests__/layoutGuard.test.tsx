@@ -791,6 +791,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       color_space: 'Rgb8',
       color_profile: `Display_P3_${LONG_ID}`,
       bit_depth: 10,
+      has_alpha: false,
       file_size: 102400,
       is_animated: false,
       is_svg: false,
