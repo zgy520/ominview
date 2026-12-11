@@ -24,10 +24,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install pinned Rust toolchain
+        # With no toolchain argument, rustup reads rust-toolchain.toml.
+        run: rustup toolchain install --no-self-update
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -78,3 +77,6 @@ jobs:
 
       - name: Architecture & i18n integrity checks
         run: python tests/scripts/check_architecture.py
+
+      - name: Test artifact pin guard
+        run: python -m unittest discover -s tests/scripts -p "test_*.py"

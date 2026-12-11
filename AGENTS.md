@@ -41,7 +41,7 @@
 
 ## 2. 锁定技术栈与依赖策略 (Locked Tech Stack)
 
-- **核心引擎**：Rust（Edition 2021，Cargo Workspace；`crates/*` 的三方依赖版本统一登记在根 `Cargo.toml` 的 `[workspace.dependencies]`）；序列化统一用 `serde` + `serde_json`
+- **核心引擎**：Rust（Edition 2021，Cargo Workspace；工具链由根 `rust-toolchain.toml` 固定为 1.100.1，含 rustfmt / clippy，本地、CI 与发布共用；`crates/*` 的三方依赖版本统一登记在根 `Cargo.toml` 的 `[workspace.dependencies]`）；序列化统一用 `serde` + `serde_json`
 - **资源寻址与 VFS**：`url` crate（RFC 3986 / 8089 `ResourceUri` 规范化，统一抽象 `file://`、`disk://`、`https://`、`archive://`）
 - **桌面外壳**：Tauri v2（复用 Windows 系统 WebView2；启用 `tray-icon` feature，插件为 `tauri-plugin-dialog` 与 `tauri-plugin-single-instance`）
 - **前端界面**：TypeScript（`strict: true`）、React 19、Vite、Tailwind CSS v4（仅使用逻辑属性）、Zustand；前端测试为 Vitest + jsdom + Testing Library
@@ -78,6 +78,7 @@
 OmniView/
 ├── AGENTS.md                        # 本工程契约
 ├── Cargo.toml                       # Workspace 成员与 [workspace.dependencies] 统一版本表
+├── rust-toolchain.toml              # 精确工具链版本与最小组件集，升级时显式更新并验证
 ├── .github/workflows/               # ci.yml（Windows：格式、Clippy、测试、前端构建、架构校验）、release.yml（打 tag 时构建并发布 NSIS 安装包）
 ├── docs/
 │   ├── architecture.md              # 权威接口、Schema、IPC/FFI、插件与权益契约
@@ -91,7 +92,7 @@ OmniView/
 │   └── fetch_pdfium.py              # 下载并按固定 SHA-256 校验 pdfium.dll，放入 src-tauri/resources/（不入库）
 ├── tests/
 │   ├── generators/                  # Python 测试数据构造脚本（按需生成大文本与各格式样本）
-│   ├── scripts/                     # check_architecture.py（依赖方向与 i18n 守卫，CI 执行）、check_fitness.py（安装包体积检查，尚未接入 CI）
+│   ├── scripts/                     # check_architecture.py（依赖/i18n/PDFium 固定值一致性，CI 执行）、test_artifact_pins.py（固定值守卫测试）、check_fitness.py（发布构建后检查安装包体积）
 │   ├── bench/                       # 开发用基准脚本（不进 CI）
 │   ├── fixtures/                    # [预留，尚未创建] 少量轻量脱敏静态样本（纳入版本管理）
 │   └── .generated/                  # 脚本产出的大文件/基准样本（强制 .gitignore，严禁入库或打包）
@@ -229,7 +230,7 @@ OmniView/
 
 ### 标准验证命令（Windows PowerShell）
 
-CI（`.github/workflows/ci.yml`）执行下列除 `tauri build` 与 `check_fitness.py` 之外的各项。前两条是前置准备：缺少 `pdfium.dll` 或生成样本时，依赖它们的部分 Rust 测试会提前返回并计为通过。
+CI（`.github/workflows/ci.yml`）执行下列除 `tauri build` 与 `check_fitness.py` 之外的各项。发布工作流在 `tauri build` 后、上传安装包前运行 `check_fitness.py`，超出体积红线即阻断发布。两个工作流均以 `rustup toolchain install --no-self-update` 读取根 `rust-toolchain.toml`，不跟随浮动 stable。前两条是前置准备：缺少 `pdfium.dll` 或生成样本时，依赖它们的部分 Rust 测试会提前返回并计为通过。
 
 - `python scripts/fetch_pdfium.py`（下载并校验 `pdfium.dll`；`tauri build` 打包也需要它）
 - `python tests/generators/generate_all.py --out tests/.generated --profile smoke`（完整性能压测改用 `--profile bench`）
@@ -239,5 +240,6 @@ CI（`.github/workflows/ci.yml`）执行下列除 `tauri build` 与 `check_fitne
 - `pnpm --dir apps/desktop typecheck`
 - `pnpm --dir apps/desktop test`
 - `python tests/scripts/check_architecture.py`
+- `python -m unittest discover -s tests/scripts -p "test_*.py"`
 - `pnpm --dir apps/desktop tauri build`
 - `python tests/scripts/check_fitness.py`（须在 `tauri build` 之后运行，核对安装包 `< 15 MB`）

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -25,6 +26,46 @@ def flatten_dict(obj: dict, prefix: str = "") -> dict[str, str]:
 
 def extract_vars(template: str) -> set[str]:
     return set(ICU_VAR_RE.findall(template))
+
+
+def check_pdfium_pin_values(fetch_source: str, descriptor_source: str) -> list[str]:
+    """Compare build-time and runtime pins without executing the download script."""
+    values: dict[str, str] = {}
+    for node in ast.parse(fetch_source).body:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    values[target.id] = value.value
+
+    errors = []
+    for python_name, rust_name in (
+        ("PDFIUM_VERSION", "PDFIUM_RELEASE"),
+        ("EXPECTED_DLL_SHA256", "PDFIUM_WINDOWS_X64_SHA256"),
+    ):
+        match = re.search(rf'\bconst\s+{rust_name}\s*:\s*&str\s*=\s*"([^"]+)"\s*;', descriptor_source)
+        expected = values.get(python_name)
+        if expected is None or match is None or match.group(1) != expected:
+            errors.append(f"PDFium build/runtime pin mismatch: {python_name} / {rust_name}")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", values.get("EXPECTED_DLL_SHA256", "")):
+        errors.append("PDFium entry SHA-256 pin must contain 64 hexadecimal digits")
+    if not re.fullmatch(r"chromium/[0-9]+", values.get("PDFIUM_VERSION", "")):
+        errors.append("PDFium release must be a fixed chromium build")
+    if "/releases/latest/" in fetch_source or "/releases/latest/" in descriptor_source:
+        errors.append("PDFium downloads must not follow releases/latest")
+    return errors
+
+
+def check_pdfium_pins() -> list[str]:
+    return check_pdfium_pin_values(
+        (ROOT / "scripts/fetch_pdfium.py").read_text(encoding="utf-8"),
+        (ROOT / "crates/omniview-plugin-host/src/descriptor.rs").read_text(encoding="utf-8"),
+    )
 
 
 def check_crates() -> list[str]:
@@ -256,6 +297,7 @@ def main() -> int:
     failures.extend(check_crates())
     failures.extend(check_locales())
     failures.extend(check_frontend_antipatterns())
+    failures.extend(check_pdfium_pins())
     if failures:
         for f in failures:
             print(f"[FAIL] {f}", file=sys.stderr)

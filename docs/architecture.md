@@ -651,7 +651,7 @@ CREATE TABLE IF NOT EXISTS preferences (
 
 ### 5.1 插件目录与 Manifest 契约
 
-- 插件根目录由 `PlatformHost::plugin_dir_uri()` 注入（Windows 桌面壳默认映射至 `%LOCALAPPDATA%\OmniView\plugins\<plugin-id>\<version>\`）。
+- 插件根目录由 `PlatformHost::plugin_dir_uri()` 注入。每次安装先在根目录的独立暂存目录校验，成功后将包含入口文件与 manifest 的完整目录重命名发布到 `<plugin-id>/<version>-<唯一后缀>/`；失败清理暂存，不覆盖已有版本。发现逻辑兼容已有的 `<plugin-id>/<version>/` 目录。
 - `manifest.json` 标准结构：
 
 ```json
@@ -672,6 +672,8 @@ CREATE TABLE IF NOT EXISTS preferences (
 1. **默认内置与按需扩展分级**：
    - **PDFium（桌面端默认内置）**：为保障高频核心 PDF 格式开箱即用、`0 下载 / 0 弹窗`，桌面端随安装包附带轻量 `pdfium.dll`（压缩增量 ~2-3 MB，整包依然 `< 15 MB`）。`PluginManager` 按「用户目录已验证版本 -> 应用内置资源目录 (`bundled_resource_dir_uri`)」优先发现；仅在内置组件被意外删除或损坏时触发异常恢复提示与按需修复下载/本地导入。
    - **重型可选扩展（`PluginPolicy::DynamicDownload`）**：高保真 Office、OFD、音视频 (`mpv`/FFmpeg)、本地 AI 模型等按需下载，下载后强制校验 `sha256` 与 `abi_version` 才允许挂载。
+   - **可信版本与哈希**：`PluginDescriptor.expected_sha256` 是宿主登记的入口二进制 SHA-256，不能从下载文件或其 manifest 自行建立信任；缺失或格式非法时拒绝在线安装和本地导入。调用方额外提供的哈希只可收紧校验，不能覆盖描述符的固定值。内置 PDFium 的 Windows x64 下载固定为 `chromium/8193`，入口哈希与 `scripts/fetch_pdfium.py` 中的固定值一致，CI 架构检查校验两处登记不漂移；其他平台补齐可信哈希前不开放安装。
+   - **离线与加载一致性**：本地 `.dll` / `.tgz` 与在线下载使用同一入口哈希校验；加载已有用户目录副本和随包副本时也对照可信哈希。用户目录副本被篡改、版本不再匹配或 manifest 平台/入口/隔离方式不匹配时跳过，可回退到验证通过的随包副本；不删除用户旧副本。`abi_version` 校验的是插件清单协议版本，不代表对任意 DLL 完成了 ABI 探测。
 2. **App Store / 移动端合规模式**：在 iOS / iPadOS 等禁止运行时下载可执行机器码的平台，通过 `PlatformHost::plugin_policy()` 自动切换为 `StaticBundled` 或 `HostNativeBridge`（例如复用系统原生 PDFKit / 媒体框架），核心查看接口保持不变。
 3. **通用描述符与隔离模式分级（Wave C）**：
    - `omniview-core::PluginHostPort` 与 `omniview-plugin-host::PluginDescriptor` 采用数据驱动插件注册表（PDFium 仅为默认注册描述符之一，内核零插件 ID 硬编码），支持通用 `status / list / install / uninstall`。

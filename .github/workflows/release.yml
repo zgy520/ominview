@@ -19,8 +19,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned Rust toolchain
+        # With no toolchain argument, rustup reads rust-toolchain.toml.
+        run: rustup toolchain install --no-self-update
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -48,14 +49,20 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir apps/desktop install --frozen-lockfile
 
-      - name: Verify frontend & architecture checks
-        run: |
-          pnpm --dir apps/desktop typecheck
-          pnpm --dir apps/desktop test
-          python tests/scripts/check_architecture.py
+      - name: Frontend TypeScript check
+        run: pnpm --dir apps/desktop typecheck
+
+      - name: Frontend Vitest suite
+        run: pnpm --dir apps/desktop test
+
+      - name: Architecture & artifact pin checks
+        run: python tests/scripts/check_architecture.py
 
       - name: Build Tauri NSIS installer
         run: pnpm --dir apps/desktop tauri build
+
+      - name: Enforce release size budget
+        run: python tests/scripts/check_fitness.py
 
       - name: Generate SHA-256 checksums
         run: |
