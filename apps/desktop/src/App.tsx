@@ -36,6 +36,7 @@ import {
   type DefaultViewportFitMode,
   type ThemeId,
 } from './store/appStore';
+import { sameShellTabs, useAppStoreEq } from './store/useAppStoreEq';
 import type {
   AppErrorPayload,
   DocOpenResponse,
@@ -63,6 +64,7 @@ import {
   type ViewportFitAction,
 } from './utils/viewportFitRegistry';
 import { getViewerComponent } from './viewers/registry';
+import { ActiveViewerHost } from './viewers/ActiveViewerHost';
 
 const THEME_SWATCHES: { id: ThemeId; bg: string; fg: string }[] = [
   { id: 'light', bg: '#ffffff', fg: '#111827' },
@@ -98,21 +100,24 @@ function extFromName(name: string): string {
 
 export function App() {
   const { t, i18n } = useTranslation('common');
+  // Only what the shell shows. A viewer saving its reading position rewrites its tab, which
+  // must not re-render the shell (and through it the viewer): `tabs` changes for the shell only
+  // when a shown field does (see sameShellTabs). Actions never change and are not subscribed.
+  const tabs = useAppStoreEq((s) => s.tabs, sameShellTabs);
+  const activeDocId = useAppStore((s) => s.activeDocId);
+  const recentFiles = useAppStore((s) => s.recentFiles);
+  const theme = useAppStore((s) => s.theme);
+  const locale = useAppStore((s) => s.locale);
+  const defaultFitMode = useAppStore((s) => s.defaultFitMode);
+  const tocSide = useAppStore((s) => s.tocSide);
+  const entitlement = useAppStore((s) => s.entitlement);
+  const adConfig = useAppStore((s) => s.adConfig);
+  const adDelayElapsed = useAppStore((s) => s.adDelayElapsed);
+  const lastError = useAppStore((s) => s.lastError);
+  const zenMode = useAppStore((s) => s.zenMode);
+  const snapshotTriggerSeq = useAppStore((s) => s.snapshotTriggerSeq);
   const {
-    tabs,
-    activeDocId,
-    recentFiles,
-    theme,
-    locale,
-    defaultFitMode,
-    tocSide,
     setTocSide,
-    entitlement,
-    adConfig,
-    adDelayElapsed,
-    lastError,
-    zenMode,
-    snapshotTriggerSeq,
     setLocale,
     setTheme,
     setDefaultFitMode,
@@ -127,7 +132,7 @@ export function App() {
     selectTab,
     closeTab,
     updateCanonicalHash,
-  } = useAppStore();
+  } = useAppStore.getState();
 
   const activeTab = tabs.find((tab) => tab.doc_id === activeDocId) ?? null;
   const activeLocation = activeTab
@@ -194,6 +199,21 @@ export function App() {
     const active_uri = state.tabs.find((tb) => tb.doc_id === state.activeDocId)?.uri ?? null;
     await engineClient.prefsSet('workspace_session', { open_uris, active_uri });
   }, []);
+
+  // Callbacks of the active viewer: stable, so the memoized host skips the viewer when only the
+  // shell re-renders; they call the handlers of the latest render.
+  const viewerHandlersRef = useRef({ handleOpenUri, handleRevealInFolder, handleReplaceTabUri });
+  viewerHandlersRef.current = { handleOpenUri, handleRevealInFolder, handleReplaceTabUri };
+  const viewerCallbacks = useMemo(
+    () => ({
+      onOpenUri: (uri: string, options?: { fragment?: string | null }) =>
+        void viewerHandlersRef.current.handleOpenUri(uri, options?.fragment),
+      onRevealUri: (uri: string) => void viewerHandlersRef.current.handleRevealInFolder(uri),
+      onReplaceTabUri: (oldDocId: number, uri: string, fallbackUris?: string[]) =>
+        void viewerHandlersRef.current.handleReplaceTabUri(oldDocId, uri, fallbackUris),
+    }),
+    [],
+  );
 
   useEffect(() => {
     setLocale(i18n.language);
@@ -361,10 +381,16 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // What the next start restores: the open files and the active one. Reloading a file (a new
+  // doc id for the same URI) or a viewer saving its position changes neither.
+  const sessionKey = JSON.stringify([
+    tabs.map((tb) => tb.uri),
+    tabs.find((tb) => tb.doc_id === activeDocId)?.uri ?? null,
+  ]);
   useEffect(() => {
     if (!sessionHydratedRef.current || closingWindowRef.current) return;
     void persistWorkspaceSession();
-  }, [tabs, activeDocId, persistWorkspaceSession]);
+  }, [sessionKey, persistWorkspaceSession]);
 
   // The desktop shell holds no dictionaries, so the tray texts are sent in the active language:
   // once to create the icon, then again whenever the language changes.
@@ -422,11 +448,42 @@ export function App() {
     [i18n, setLocale],
   );
 
+  // Viewers re-register their fit actions often (an image viewer on every resize step). The
+  // shell shows only which actions the active document offers and its current mode, so it
+  // re-renders only when those change.
+  const activeDocIdRef = useRef(activeDocId);
+  activeDocIdRef.current = activeDocId;
+  const fitSignatureRef = useRef('');
   useEffect(() => {
-    return subscribeViewportFitRegistry(() => {
+    let cancelled = false;
+    let scheduled = false;
+    const check = () => {
+      scheduled = false;
+      if (cancelled) return;
+      const ctrl = getViewportFitController(activeDocIdRef.current);
+      const signature = ctrl
+        ? `${Boolean(ctrl.fitWidth)}|${Boolean(ctrl.fitPage)}|${Boolean(ctrl.actualSize)}|${
+            ctrl.getActiveMode?.() ?? 'custom'
+          }`
+        : '';
+      if (signature === fitSignatureRef.current) return;
+      fitSignatureRef.current = signature;
       setFitRegistryVersion((v) => v + 1);
-    });
-  }, []);
+    };
+    // Re-registering is an unregister followed at once by a register (an effect's cleanup and
+    // setup): checked after both, it changes nothing.
+    const schedule = () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(check);
+    };
+    check();
+    const unsubscribe = subscribeViewportFitRegistry(schedule);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [activeDocId]);
 
   const handleDefaultFitChange = useCallback(
     async (mode: DefaultViewportFitMode) => {
@@ -1358,14 +1415,13 @@ export function App() {
                 );
               }
               return (
-                <ActiveViewer
+                <ActiveViewerHost
                   key={activeTab.doc_id}
+                  viewer={ActiveViewer}
                   tab={activeTab}
-                  onOpenUri={(uri, options) => void handleOpenUri(uri, options?.fragment)}
-                  onRevealUri={(uri) => void handleRevealInFolder(uri)}
-                  onReplaceTabUri={(oldDocId, uri, fallbackUris) =>
-                    void handleReplaceTabUri(oldDocId, uri, fallbackUris)
-                  }
+                  onOpenUri={viewerCallbacks.onOpenUri}
+                  onRevealUri={viewerCallbacks.onRevealUri}
+                  onReplaceTabUri={viewerCallbacks.onReplaceTabUri}
                 />
               );
             })()}

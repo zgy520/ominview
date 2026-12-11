@@ -66,7 +66,8 @@ export const useAppStore = create<AppState>((set) => ({
   locale: 'en',
   defaultFitMode: 'auto',
   tocSide: 'left',
-  setTocSide: (tocSide) => set({ tocSide }),
+  // Writes that change nothing return the current state: Zustand then notifies no subscriber.
+  setTocSide: (tocSide) => set((s) => (s.tocSide === tocSide ? s : { tocSide })),
   entitlement: { tier: 'free', offline_grace_active: false },
   adConfig: { enabled: true, delay_ms: 1500, consent_required: false, payload_ready: true },
   adDelayElapsed: false,
@@ -74,27 +75,32 @@ export const useAppStore = create<AppState>((set) => ({
   zenMode: false,
   snapshotTriggerSeq: 0,
 
-  setLocale: (locale) => set({ locale }),
+  setLocale: (locale) => set((s) => (s.locale === locale ? s : { locale })),
   setTheme: (theme) => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', theme);
     }
-    set({ theme });
+    set((s) => (s.theme === theme ? s : { theme }));
   },
-  setDefaultFitMode: (defaultFitMode) => set({ defaultFitMode }),
-  setZenMode: (zenMode) => set({ zenMode }),
+  setDefaultFitMode: (defaultFitMode) =>
+    set((s) => (s.defaultFitMode === defaultFitMode ? s : { defaultFitMode })),
+  setZenMode: (zenMode) => set((s) => (s.zenMode === zenMode ? s : { zenMode })),
   requestSnapshot: () => set((s) => ({ snapshotTriggerSeq: s.snapshotTriggerSeq + 1 })),
   setRecentFiles: (recentFiles) => set({ recentFiles }),
   setEntitlement: (entitlement) => set({ entitlement }),
   setAdConfig: (adConfig) => set({ adConfig }),
-  setAdDelayElapsed: (adDelayElapsed) => set({ adDelayElapsed }),
-  setLastError: (lastError) => set({ lastError }),
+  setAdDelayElapsed: (adDelayElapsed) =>
+    set((s) => (s.adDelayElapsed === adDelayElapsed ? s : { adDelayElapsed })),
+  setLastError: (lastError) =>
+    set((s) => (s.lastError === null && lastError === null ? s : { lastError })),
 
   openTab: (doc) =>
     set((state) => {
       const existing = state.tabs.find((t) => t.uri === doc.uri);
       if (existing) {
-        return { activeDocId: existing.doc_id, lastError: null };
+        return state.activeDocId === existing.doc_id && state.lastError === null
+          ? state
+          : { activeDocId: existing.doc_id, lastError: null };
       }
       return {
         tabs: [...state.tabs, doc],
@@ -103,7 +109,12 @@ export const useAppStore = create<AppState>((set) => ({
       };
     }),
 
-  selectTab: (activeDocId) => set({ activeDocId, lastError: null }),
+  selectTab: (activeDocId) =>
+    set((state) =>
+      state.activeDocId === activeDocId && state.lastError === null
+        ? state
+        : { activeDocId, lastError: null },
+    ),
 
   replaceTab: (oldDocId, newDoc) =>
     set((state) => {
@@ -166,9 +177,15 @@ export const useAppStore = create<AppState>((set) => ({
   },
 
   updateTabOpenMs: (docId, openMs) =>
-    set((state) => ({
-      tabs: state.tabs.map((tab) => (tab.doc_id === docId ? { ...tab, open_ms: openMs } : tab)),
-    })),
+    set((state) =>
+      state.tabs.some((tab) => tab.doc_id === docId && tab.open_ms !== openMs)
+        ? {
+            tabs: state.tabs.map((tab) =>
+              tab.doc_id === docId ? { ...tab, open_ms: openMs } : tab,
+            ),
+          }
+        : state,
+    ),
 
   updateTabAnchor: (docId, anchor) =>
     set((state) => ({
@@ -189,9 +206,15 @@ export const useAppStore = create<AppState>((set) => ({
     })),
 
   updateCanonicalHash: (fileId, canonicalKey) =>
-    set((state) => ({
-      tabs: state.tabs.map((tab) => (tab.file_id === fileId ? { ...tab, canonical_key: canonicalKey } : tab)),
-    })),
+    set((state) =>
+      state.tabs.some((tab) => tab.file_id === fileId && tab.canonical_key !== canonicalKey)
+        ? {
+            tabs: state.tabs.map((tab) =>
+              tab.file_id === fileId ? { ...tab, canonical_key: canonicalKey } : tab,
+            ),
+          }
+        : state,
+    ),
 }));
 
 export function getViewerState<T>(docId: number): T | undefined {

@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 export interface ShellSlotsValue {
@@ -22,11 +22,10 @@ export function ShellSlotsProvider({
   statusSlot,
   children,
 }: ShellSlotsProviderProps) {
-  return (
-    <ShellSlotsContext.Provider value={{ menuSlot, statusSlot }}>
-      {children}
-    </ShellSlotsContext.Provider>
-  );
+  // A new value would re-render every slot consumer (the viewer's menu and status items) on
+  // each shell render.
+  const value = useMemo(() => ({ menuSlot, statusSlot }), [menuSlot, statusSlot]);
+  return <ShellSlotsContext.Provider value={value}>{children}</ShellSlotsContext.Provider>;
 }
 
 /**

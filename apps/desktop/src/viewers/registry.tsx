@@ -1,6 +1,12 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
+import { lazy, useCallback, type ComponentType, type LazyExoticComponent } from 'react';
 import type { DocOpenResponse } from '../types/core';
 
+/**
+ * Props of a registered viewer. The host (ActiveViewerHost) passes the tab as it was when the
+ * viewer mounted and stable callbacks: a viewer reads the tab's saved reading state
+ * (`view_state`, `last_anchor`, `zoom_scale`) when it mounts or switches documents, never as an
+ * update, and keeps its own position in state.
+ */
 export interface ViewerHostProps {
   tab: DocOpenResponse;
   /** Opens a resource in a tab; `fragment` is a spot to show once it is rendered. */
@@ -10,7 +16,7 @@ export interface ViewerHostProps {
   onReplaceTabUri?: (oldDocId: number, primaryUri: string, fallbackUris?: string[]) => void;
 }
 
-type RegisteredViewerComponent =
+export type RegisteredViewerComponent =
   | ComponentType<ViewerHostProps>
   | LazyExoticComponent<ComponentType<ViewerHostProps>>;
 
@@ -21,12 +27,13 @@ const TextViewerEntry = lazy(() =>
 const ImageViewerEntry = lazy(() =>
   import('../components/ImageViewer').then((m) => ({
     default: function RegisteredImageViewer({ tab, onReplaceTabUri }: ViewerHostProps) {
-      return (
-        <m.ImageViewer
-          tab={tab}
-          onNavigateUri={(uri, fallbackUris) => onReplaceTabUri?.(tab.doc_id, uri, fallbackUris)}
-        />
+      const docId = tab.doc_id;
+      // Stable: the image viewer re-installs its keyboard handling whenever this changes.
+      const onNavigateUri = useCallback(
+        (uri: string, fallbackUris?: string[]) => onReplaceTabUri?.(docId, uri, fallbackUris),
+        [docId, onReplaceTabUri],
       );
+      return <m.ImageViewer tab={tab} onNavigateUri={onNavigateUri} />;
     },
   })),
 );

@@ -39,8 +39,16 @@ interface CommandPaletteProps {
   onViewportFit?: (action: ViewportFitAction) => void;
 }
 
-export function CommandPalette({
-  open,
+/**
+ * Command palette. Nothing is built while it is closed: the shell re-renders far more often than
+ * the palette opens, and its items need about fifty translations.
+ */
+export function CommandPalette(props: CommandPaletteProps) {
+  return props.open ? <CommandPaletteDialog {...props} /> : null;
+}
+
+/** The open palette; mounted on opening, so the query and the selection start empty. */
+function CommandPaletteDialog({
   onClose,
   tabs,
   activeDocId,
@@ -64,12 +72,9 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setSelectedIdx(0);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  }, [open]);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const items = useMemo<PaletteItem[]>(() => {
     const out: PaletteItem[] = [
@@ -189,7 +194,6 @@ export function CommandPalette({
   }, [items, query]);
 
   useEffect(() => {
-    if (!open) return;
     const onCaptureKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -200,9 +204,7 @@ export function CommandPalette({
     };
     window.addEventListener('keydown', onCaptureKeyDown, true);
     return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
-  }, [open, onClose]);
-
-  if (!open) return null;
+  }, [onClose]);
 
   const clampedIdx = filtered.length === 0 ? 0 : Math.min(selectedIdx, filtered.length - 1);
 
