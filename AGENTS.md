@@ -83,6 +83,7 @@ OmniView/
 │   ├── architecture.md              # 权威接口、Schema、IPC/FFI、插件与权益契约
 │   ├── phase1-design.md             # Phase 1（纯只读·极致体验）详细设计基线
 │   ├── snapshot-studio.md           # Snapshot Studio 交互规格与验收
+│   ├── markdown-reader.md           # Markdown 阅读器的渲染输出、安全清洗、数学公式与性能约定
 │   ├── reader-navigation-plan.md    # 阅读界面目录与工具栏规划
 │   └── adr/                         # 架构决策记录 (NNN-short-title.md)，现有 001~004
 ├── locales/                         # 数据驱动 i18n 清单 (manifest.json) 与各语种词典 ({bcp47}/common.json)
