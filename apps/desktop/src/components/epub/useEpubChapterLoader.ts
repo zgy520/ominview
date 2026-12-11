@@ -1,0 +1,330 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useTranslation } from 'react-i18next';
+import { engineClient } from '../../services/engineClient';
+import { getViewerState } from '../../store/appStore';
+import type {
+  DocOpenResponse,
+  EpubBookInfo,
+  EpubChapterContent,
+  EpubTabViewState,
+} from '../../types/engine';
+import type { EpubFootnoteData } from './EpubFootnotePopover';
+import { parsePersistedEpubState } from './epubPagination';
+import { reconcileSavedWritingMode, resolveBookLayout } from './epubWritingMode';
+import type { EpubPositionState } from './useEpubPositionState';
+import type { EpubViewState } from './useEpubViewState';
+
+const CHAPTER_CACHE_SIZE = 6;
+
+export interface EpubLoadError {
+  message: string;
+  retry: () => void;
+}
+
+interface EpubChapterLoaderOptions {
+  tab: DocOpenResponse;
+  view: EpubViewState;
+  pos: EpubPositionState;
+  setFootnote: Dispatch<SetStateAction<EpubFootnoteData | null>>;
+}
+
+/**
+ * Book metadata, the current chapter and how chapters get there: the initial load (saved state
+ * or CFI), `loadChapter` with its pending intents, a small chapter cache, adjacent-chapter
+ * prefetch and the fixed-layout partner page.
+ */
+export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapterLoaderOptions) {
+  const { t, i18n } = useTranslation('common');
+  const {
+    initialMetaRef,
+    writingModeSourceRef,
+    setTextDirection,
+    setWritingMode,
+    setLayout,
+    setVerticalStepMode,
+    fxlSpreadEnabled,
+    setFxlSpreadEnabled,
+  } = view;
+  const {
+    spineIndex,
+    setSpineIndex,
+    setBlockIndex,
+    setPageIndex,
+    setScrollRatio,
+    setActiveFragment,
+    setLayoutTick,
+    pendingTargetSpineRef,
+    pendingBlockRef,
+    pendingFragmentRef,
+    pendingPageEdgeRef,
+    preservedVerticalAnchorRef,
+    pendingVerticalRestoreRef,
+    scrollAtBottomSinceRef,
+    stableAnchorRef,
+  } = pos;
+
+  const [book, setBook] = useState<EpubBookInfo | null>(null);
+  const [chapter, setChapter] = useState<EpubChapterContent | null>(null);
+  const [loadError, setLoadError] = useState<EpubLoadError | null>(null);
+  const [initRetryTick, setInitRetryTick] = useState(0);
+  const [fxlPartnerChapter, setFxlPartnerChapter] = useState<EpubChapterContent | null>(null);
+  const chapterLoadSeqRef = useRef<number>(0);
+
+  const isFixedLayout =
+    Boolean(chapter?.is_fixed_layout) || book?.rendition_layout === 'pre-paginated';
+
+  const chapterCacheRef = useRef<{ docId: number; map: Map<number, EpubChapterContent> }>({
+    docId: tab.doc_id,
+    map: new Map(),
+  });
+  if (chapterCacheRef.current.docId !== tab.doc_id) {
+    chapterCacheRef.current = { docId: tab.doc_id, map: new Map() };
+  }
+
+  const cacheChapter = useCallback((ch: EpubChapterContent) => {
+    const cache = chapterCacheRef.current.map;
+    if (cache.has(ch.spine_index)) {
+      cache.delete(ch.spine_index);
+    }
+    cache.set(ch.spine_index, ch);
+    while (cache.size > CHAPTER_CACHE_SIZE) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }, []);
+
+  const formatEpubLoadError = useCallback(
+    (err: unknown): string => {
+      if (err && typeof err === 'object') {
+        const code = (err as { code?: unknown }).code;
+        const params = (err as { params?: Record<string, unknown> }).params ?? {};
+        if (typeof code === 'string' && i18n.exists(`errors.${code}`)) {
+          return t(`errors.${code}`, params);
+        }
+      }
+      return t('errors.CORRUPTED_DOCUMENT');
+    },
+    [i18n, t],
+  );
+
+  const loadChapter = useCallback(
+    async (
+      targetSpine: number,
+      targetBlock = 0,
+      targetFragment: string | null = null,
+      targetPageEdge: 'start' | 'end' | null = null,
+    ) => {
+      const seq = ++chapterLoadSeqRef.current;
+      pendingTargetSpineRef.current = targetSpine;
+      pendingBlockRef.current = targetBlock;
+      pendingFragmentRef.current = targetFragment;
+      pendingPageEdgeRef.current = targetPageEdge;
+      preservedVerticalAnchorRef.current = null;
+      pendingVerticalRestoreRef.current = null;
+      scrollAtBottomSinceRef.current = null;
+      stableAnchorRef.current = { spineIndex: targetSpine, blockIndex: targetBlock };
+      setLoadError(null);
+      setFootnote(null);
+      setFxlPartnerChapter(null);
+      setActiveFragment(targetFragment);
+      if (targetSpine === spineIndex && chapter && (targetFragment || targetBlock >= 0)) {
+        // Same-chapter target jump
+        setBlockIndex(targetBlock);
+        setLayoutTick((n) => n + 1);
+        return chapter;
+      }
+      const cached = chapterCacheRef.current.map.get(targetSpine);
+      if (cached) {
+        cacheChapter(cached);
+        setSpineIndex(cached.spine_index);
+        setBlockIndex(targetBlock);
+        setPageIndex(0);
+        setScrollRatio(0);
+        setChapter(cached);
+        return cached;
+      }
+      try {
+        const nextChapter = await engineClient.epubReadChapter(tab.doc_id, targetSpine);
+        if (seq !== chapterLoadSeqRef.current) return null;
+        cacheChapter(nextChapter);
+        setSpineIndex(nextChapter.spine_index);
+        setBlockIndex(targetBlock);
+        setPageIndex(0);
+        setScrollRatio(0);
+        setChapter(nextChapter);
+        return nextChapter;
+      } catch (err) {
+        if (seq !== chapterLoadSeqRef.current) return null;
+        pendingTargetSpineRef.current = null;
+        pendingPageEdgeRef.current = null;
+        setLoadError({
+          message: formatEpubLoadError(err),
+          retry: () => {
+            void loadChapter(targetSpine, targetBlock, targetFragment, targetPageEdge);
+          },
+        });
+        return null;
+      }
+    },
+    // Refs and state setters are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tab.doc_id, spineIndex, chapter, cacheChapter, formatEpubLoadError],
+  );
+
+  // Background prefetch adjacent chapters (`next_index` & `prev_index`) into bounded LRU cache
+  useEffect(() => {
+    if (!chapter || !book) return;
+    const rawTargets = [chapter.next_index, chapter.prev_index];
+    if (isFixedLayout && chapter.next_index !== null && chapter.next_index + 1 < book.spine.length) {
+      rawTargets.push(chapter.next_index + 1);
+    }
+    const targets = rawTargets.filter(
+      (idx): idx is number =>
+        idx !== null && idx !== undefined && !chapterCacheRef.current.map.has(idx),
+    );
+    if (targets.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      for (const targetIdx of targets) {
+        if (cancelled) break;
+        void engineClient
+          .epubReadChapter(tab.doc_id, targetIdx)
+          .then((ch) => {
+            if (!cancelled) cacheChapter(ch);
+          })
+          .catch(() => {});
+      }
+    }, 80);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab.doc_id, book, chapter, isFixedLayout, cacheChapter]);
+
+  // Load FXL partner page when two-page fixed-layout spread is active
+  useEffect(() => {
+    if (!isFixedLayout || !fxlSpreadEnabled || !chapter || !book) {
+      setFxlPartnerChapter(null);
+      return;
+    }
+    // Keep page 0 (cover) standalone; pair subsequent pages (1+2, 3+4, ...)
+    if (chapter.spine_index === 0 || chapter.spine_index % 2 === 0 || chapter.next_index === null) {
+      setFxlPartnerChapter(null);
+      return;
+    }
+    const partnerIdx = chapter.next_index;
+    const cached = chapterCacheRef.current.map.get(partnerIdx);
+    if (cached) {
+      setFxlPartnerChapter(cached);
+      return;
+    }
+    let cancelled = false;
+    void engineClient
+      .epubReadChapter(tab.doc_id, partnerIdx)
+      .then((ch) => {
+        if (cancelled) return;
+        cacheChapter(ch);
+        setFxlPartnerChapter(ch);
+      })
+      .catch(() => {
+        if (!cancelled) setFxlPartnerChapter(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab.doc_id, isFixedLayout, fxlSpreadEnabled, chapter, book, cacheChapter]);
+
+  // Initial load: book metadata + CFI resolution
+  useEffect(() => {
+    let cancelled = false;
+    async function initBook() {
+      setLoadError(null);
+      try {
+        const info = await engineClient.epubGetBookInfo(tab.doc_id);
+        if (cancelled) return;
+        setBook(info);
+        if (info.rendition_spread === 'both' || info.rendition_spread === 'landscape') {
+          setFxlSpreadEnabled(true);
+        }
+
+        const curSaved =
+          getViewerState<EpubTabViewState>(tab.doc_id) ??
+          parsePersistedEpubState(initialMetaRef.current.viewState);
+        const autoLayout = resolveBookLayout(info);
+        setTextDirection(autoLayout.direction);
+        if (!curSaved) {
+          writingModeSourceRef.current.source = 'auto';
+          if (autoLayout.writingMode === 'vertical') {
+            setWritingMode('vertical');
+            setLayout('single');
+            setVerticalStepMode('page');
+          }
+        } else {
+          const corrected = reconcileSavedWritingMode(curSaved, autoLayout);
+          if (corrected) {
+            writingModeSourceRef.current.source = 'auto';
+            setWritingMode(corrected);
+          }
+        }
+
+        let startSpine = curSaved?.spineIndex ?? 0;
+        let startBlock = curSaved?.blockIndex ?? 0;
+        let startFragment: string | null = null;
+        const initialAnchor = initialMetaRef.current.anchor;
+        if (!curSaved && initialAnchor?.kind === 'epub_cfi') {
+          const resolved = await engineClient.epubResolveCfi(tab.doc_id, initialAnchor.cfi);
+          if (cancelled) return;
+          startSpine = resolved.spine_index;
+          startBlock = resolved.block_index;
+          startFragment = resolved.fragment ?? null;
+        }
+        await loadChapter(startSpine, startBlock, startFragment);
+      } catch (err) {
+        if (cancelled) return;
+        setLoadError({
+          message: formatEpubLoadError(err),
+          retry: () => {
+            setInitRetryTick((n) => n + 1);
+          },
+        });
+      }
+    }
+    void initBook();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.doc_id, initRetryTick]);
+
+  const loadChapterForSplit = useCallback(
+    async (targetIdx: number): Promise<EpubChapterContent | null> => {
+      const cached = chapterCacheRef.current.map.get(targetIdx);
+      if (cached) return cached;
+      try {
+        const ch = await engineClient.epubReadChapter(tab.doc_id, targetIdx);
+        cacheChapter(ch);
+        return ch;
+      } catch {
+        return null;
+      }
+    },
+    [tab.doc_id, cacheChapter],
+  );
+
+  return {
+    book,
+    chapter,
+    loadError,
+    setLoadError,
+    fxlPartnerChapter,
+    isFixedLayout,
+    chapterCacheRef,
+    cacheChapter,
+    loadChapter,
+    loadChapterForSplit,
+  };
+}
+
+export type EpubChapterLoader = ReturnType<typeof useEpubChapterLoader>;
+export type EpubLoadChapter = EpubChapterLoader['loadChapter'];

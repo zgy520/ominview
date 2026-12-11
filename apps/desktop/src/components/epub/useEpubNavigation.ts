@@ -1,0 +1,585 @@
+import { useCallback, useEffect, useRef, type MouseEvent, type RefObject, type WheelEvent } from 'react';
+import type {
+  EpubChapterContent,
+  EpubLayoutMode,
+  EpubVerticalStepMode,
+  EpubWritingMode,
+} from '../../types/engine';
+import { captureVerticalLineAnchor, captureVisibleBlockIndex, DEFAULT_EPUB_FONT_SIZE } from './epubPagination';
+import type { EpubLoadChapter } from './useEpubChapterLoader';
+import type { EpubLayoutApi } from './useEpubLayout';
+import { useEpubNavigationHistory } from './useEpubNavigationHistory';
+import type { EpubPositionState } from './useEpubPositionState';
+import type { EpubViewState } from './useEpubViewState';
+
+interface EpubNavigationOptions {
+  view: EpubViewState;
+  pos: EpubPositionState;
+  chapter: EpubChapterContent | null;
+  fxlPartnerChapter: EpubChapterContent | null;
+  isPaginated: boolean;
+  isFixedLayout: boolean;
+  loadChapter: EpubLoadChapter;
+  layoutApi: EpubLayoutApi;
+  closeFootnote: (restoreFocus?: boolean) => void;
+  setSearchOpen: (open: boolean) => void;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+}
+
+/**
+ * Moving through the book: pages, screens and vertical lines, chapter edges, back/forward
+ * history, layout and writing-mode switches that keep the reading position, and the keyboard,
+ * wheel and click-zone bindings.
+ */
+export function useEpubNavigation({
+  view,
+  pos,
+  chapter,
+  fxlPartnerChapter,
+  isPaginated,
+  isFixedLayout,
+  loadChapter,
+  layoutApi,
+  closeFootnote,
+  setSearchOpen,
+  searchInputRef,
+}: EpubNavigationOptions) {
+  const {
+    layout,
+    setLayout,
+    writingMode,
+    setWritingMode,
+    verticalStepMode,
+    setVerticalStepMode,
+    fontSize,
+    setFontSize,
+    lineHeight,
+    writingModeSourceRef,
+    fxlSpreadEnabled,
+    stepFxlZoom,
+  } = view;
+  const {
+    stageRef,
+    contentRef,
+    spineIndex,
+    blockIndex,
+    activeFragment,
+    pageIndexRef,
+    blockIndexRef,
+    setBlockIndex,
+    totalPages,
+    stageSize,
+    setScrollRatio,
+    setTrackWidth,
+    pendingTargetSpineRef,
+    pendingBlockRef,
+    pendingFragmentRef,
+    pendingPageEdgeRef,
+    preservedVerticalAnchorRef,
+    pendingVerticalRestoreRef,
+    scrollAtBottomSinceRef,
+  } = pos;
+  const { scrollToPage, scrollToVerticalPixel, armIgnoreScrollSync } = layoutApi;
+
+  const history = useEpubNavigationHistory();
+  const lastWheelFlipRef = useRef<number>(0);
+
+  const currentNavLocation = useCallback(
+    () => ({
+      spineIndex,
+      blockIndex,
+      pageIndex: pageIndexRef.current,
+      fragment: activeFragment,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [spineIndex, blockIndex, activeFragment],
+  );
+
+  const navigateWithHistory = useCallback(
+    (targetSpine: number, targetBlock = 0, targetFragment: string | null = null) => {
+      history.pushLocation(currentNavLocation());
+      void loadChapter(targetSpine, targetBlock, targetFragment, 'start');
+    },
+    [history, currentNavLocation, loadChapter],
+  );
+
+  const handleGoBack = useCallback(() => {
+    const dest = history.popBack(currentNavLocation());
+    if (!dest) return;
+    void loadChapter(dest.spineIndex, dest.blockIndex, dest.fragment, 'start');
+  }, [history, currentNavLocation, loadChapter]);
+
+  const handleGoForward = useCallback(() => {
+    const dest = history.popForward(currentNavLocation());
+    if (!dest) return;
+    void loadChapter(dest.spineIndex, dest.blockIndex, dest.fragment, 'start');
+  }, [history, currentNavLocation, loadChapter]);
+
+  const stepPageOrChapter = useCallback(
+    (delta: number) => {
+      if (!chapter) return;
+      closeFootnote(false);
+      preservedVerticalAnchorRef.current = null;
+      if (isPaginated && !(writingMode === 'vertical' && verticalStepMode === 'line')) {
+        const nextPage = pageIndexRef.current + delta;
+        if (nextPage >= 0 && nextPage < totalPages) {
+          scrollToPage(nextPage);
+          return;
+        }
+        if (delta > 0 && chapter.next_index !== null) {
+          void loadChapter(chapter.next_index, 0, null, 'start');
+        } else if (delta < 0 && chapter.prev_index !== null) {
+          void loadChapter(chapter.prev_index, 0, null, 'end');
+        }
+        return;
+      }
+      if (writingMode === 'vertical' && stageRef.current) {
+        const stage = stageRef.current;
+        const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
+        const contentW = Math.max(contentRef.current?.scrollWidth ?? 0, stage.scrollWidth);
+        const maxScroll = Math.max(0, contentW - pageStride);
+        const curAbs = Math.abs(stage.scrollLeft);
+        if (delta > 0 && curAbs >= maxScroll - 2) {
+          if (chapter.next_index !== null) {
+            void loadChapter(chapter.next_index, 0, null, 'start');
+          }
+          return;
+        }
+        if (delta < 0 && curAbs <= 2) {
+          if (chapter.prev_index !== null) {
+            void loadChapter(chapter.prev_index, 0, null, 'end');
+          }
+          return;
+        }
+        const nextAbs = Math.max(0, Math.min(maxScroll, curAbs + delta * pageStride));
+        scrollToVerticalPixel(nextAbs, pageStride, Math.max(1, totalPages));
+        if (!isPaginated) {
+          setScrollRatio(maxScroll > 0 ? Math.min(1, nextAbs / maxScroll) : 0);
+        }
+        return;
+      }
+      if (delta > 0 && isFixedLayout && fxlSpreadEnabled && fxlPartnerChapter) {
+        if (fxlPartnerChapter.next_index !== null) {
+          void loadChapter(fxlPartnerChapter.next_index, 0, null, 'start');
+        }
+        return;
+      }
+      if (delta < 0 && isFixedLayout && fxlSpreadEnabled && chapter.prev_index !== null && chapter.prev_index > 1) {
+        const pairLeft = chapter.prev_index % 2 === 0 ? chapter.prev_index - 1 : chapter.prev_index;
+        void loadChapter(pairLeft, 0, null, 'end');
+        return;
+      }
+      if (delta > 0 && chapter.next_index !== null) {
+        void loadChapter(chapter.next_index, 0, null, 'start');
+      } else if (delta < 0 && chapter.prev_index !== null) {
+        // Horizontal scroll mode treats this as "previous chapter" (opened at its start);
+        // paging layouts continue from the previous chapter's last page.
+        const scrollMode = !isPaginated && !isFixedLayout && writingMode === 'horizontal';
+        void loadChapter(chapter.prev_index, 0, null, scrollMode ? 'start' : 'end');
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      chapter,
+      isPaginated,
+      isFixedLayout,
+      fxlSpreadEnabled,
+      fxlPartnerChapter,
+      totalPages,
+      writingMode,
+      verticalStepMode,
+      stageSize.w,
+      loadChapter,
+      scrollToPage,
+      scrollToVerticalPixel,
+      closeFootnote,
+    ],
+  );
+
+  /**
+   * Horizontal scroll mode: scroll one screen (keeping one line of overlap). At the end of the
+   * chapter, continue at the start of the next one; at the top, at the end of the previous one.
+   */
+  const scrollByScreen = useCallback(
+    (delta: number) => {
+      const stage = stageRef.current;
+      if (!stage || !chapter) return;
+      closeFootnote(false);
+      const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      if (delta > 0 && stage.scrollTop >= maxScroll - 2) {
+        if (chapter.next_index !== null) {
+          void loadChapter(chapter.next_index, 0, null, 'start');
+        }
+        return;
+      }
+      if (delta < 0 && stage.scrollTop <= 2) {
+        if (chapter.prev_index !== null) {
+          void loadChapter(chapter.prev_index, 0, null, 'end');
+        }
+        return;
+      }
+      const overlap = Math.round(fontSize * lineHeight);
+      const step = Math.max(40, stage.clientHeight - overlap);
+      stage.scrollTop = Math.max(0, Math.min(maxScroll, stage.scrollTop + delta * step));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chapter, fontSize, lineHeight, loadChapter, closeFootnote],
+  );
+
+  const stepVerticalLines = useCallback(
+    (deltaLines: number) => {
+      if (!chapter || writingMode !== 'vertical') return;
+      const stage = stageRef.current;
+      if (!stage) return;
+      closeFootnote(false);
+      preservedVerticalAnchorRef.current = null;
+      const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
+      const contentW = Math.max(contentRef.current?.scrollWidth ?? 0, stage.scrollWidth);
+      const maxScroll = Math.max(0, contentW - pageStride);
+      const curAbs = Math.abs(stage.scrollLeft);
+      if (deltaLines > 0 && curAbs >= maxScroll - 2) {
+        if (chapter.next_index !== null) {
+          void loadChapter(chapter.next_index, 0, null, 'start');
+        }
+        return;
+      }
+      if (deltaLines < 0 && curAbs <= 2) {
+        if (chapter.prev_index !== null) {
+          void loadChapter(chapter.prev_index, 0, null, 'end');
+        }
+        return;
+      }
+      const linePx = Math.max(18, Math.round(fontSize * lineHeight));
+      const nextAbs = Math.max(0, Math.min(maxScroll, curAbs + deltaLines * linePx));
+      scrollToVerticalPixel(nextAbs, pageStride, Math.max(1, totalPages));
+      if (!isPaginated) {
+        setScrollRatio(maxScroll > 0 ? Math.min(1, nextAbs / maxScroll) : 0);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      chapter,
+      writingMode,
+      stageSize.w,
+      fontSize,
+      lineHeight,
+      totalPages,
+      isPaginated,
+      loadChapter,
+      scrollToVerticalPixel,
+      closeFootnote,
+    ],
+  );
+
+  const handleVerticalStepModeChange = useCallback(
+    (nextStepMode: EpubVerticalStepMode) => {
+      if (nextStepMode === verticalStepMode) return;
+      const stage = stageRef.current;
+      const article = contentRef.current;
+      if (stage && article && chapter) {
+        const anchor =
+          preservedVerticalAnchorRef.current?.spineIndex === chapter.spine_index
+            ? preservedVerticalAnchorRef.current.anchor
+            : captureVerticalLineAnchor(stage, article, blockIndexRef.current);
+        preservedVerticalAnchorRef.current = { spineIndex: chapter.spine_index, anchor };
+        pendingVerticalRestoreRef.current = {
+          spineIndex: chapter.spine_index,
+          anchor,
+          targetStepMode: nextStepMode,
+        };
+      }
+      setVerticalStepMode(nextStepMode);
+      if (nextStepMode === 'page' && layout === 'scroll') {
+        setLayout('single');
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [verticalStepMode, chapter, layout],
+  );
+
+  function captureAndLockLiveBlock(): number {
+    const stage = stageRef.current;
+    const article = contentRef.current;
+    const liveBlock =
+      stage && article && chapter
+        ? captureVisibleBlockIndex(stage, article, writingMode, isPaginated, blockIndexRef.current)
+        : blockIndexRef.current;
+    if (liveBlock !== blockIndexRef.current) {
+      blockIndexRef.current = liveBlock;
+      setBlockIndex(liveBlock);
+    }
+    pendingTargetSpineRef.current = chapter?.spine_index ?? null;
+    pendingBlockRef.current = liveBlock > 0 ? liveBlock : null;
+    pendingFragmentRef.current = null;
+    pendingPageEdgeRef.current = null;
+    return liveBlock;
+  }
+
+  function handleLayoutChange(nextLayout: EpubLayoutMode) {
+    if (nextLayout === layout) return;
+    const stage = stageRef.current;
+    const article = contentRef.current;
+    const liveBlock = captureAndLockLiveBlock();
+    if (writingMode === 'vertical' && stage && article && chapter) {
+      const anchor =
+        preservedVerticalAnchorRef.current?.spineIndex === chapter.spine_index
+          ? preservedVerticalAnchorRef.current.anchor
+          : captureVerticalLineAnchor(stage, article, liveBlock);
+      preservedVerticalAnchorRef.current = { spineIndex: chapter.spine_index, anchor };
+      pendingVerticalRestoreRef.current = {
+        spineIndex: chapter.spine_index,
+        anchor,
+        targetStepMode: nextLayout === 'scroll' ? 'line' : verticalStepMode,
+      };
+    }
+    armIgnoreScrollSync(160, { left: 0, top: 0 });
+    if (stage) {
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+    }
+    setTrackWidth(null);
+    setLayout(nextLayout);
+  }
+
+  function handleWritingModeChange(nextMode: EpubWritingMode) {
+    if (nextMode === writingMode) return;
+    const stage = stageRef.current;
+    captureAndLockLiveBlock();
+    preservedVerticalAnchorRef.current = null;
+    pendingVerticalRestoreRef.current = null;
+    armIgnoreScrollSync(160, { left: 0, top: 0 });
+    if (stage) {
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+    }
+    setTrackWidth(null);
+    writingModeSourceRef.current.source = 'user';
+    setWritingMode(nextMode);
+    if (nextMode === 'vertical' && verticalStepMode === 'page' && layout === 'scroll') {
+      setLayout('single');
+    }
+  }
+
+  // Keyboard shortcuts: Ctrl+F search, Alt+ArrowLeft/Right history, Ctrl+0 reset, Arrow page/line turns
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.setTimeout(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }, 0);
+        return;
+      }
+      const targetEl = e.target instanceof Element ? e.target : null;
+      if (
+        targetEl &&
+        ((targetEl as HTMLElement).isContentEditable ||
+          ['INPUT', 'TEXTAREA', 'SELECT'].includes(targetEl.tagName))
+      ) {
+        return;
+      }
+      const isInteractiveControl =
+        targetEl !== null &&
+        (['BUTTON', 'A'].includes(targetEl.tagName) || targetEl.getAttribute('role') === 'button');
+      if (isInteractiveControl) {
+        // Keep Enter/Space activating the focused button/link and let menus/dialogs/TOC handle arrows.
+        if (
+          e.key === ' ' ||
+          e.key === 'Enter' ||
+          targetEl.closest(
+            '[role="menu"], [role="dialog"], .ov-popover, [data-testid="epub-toc-sidebar"]',
+          )
+        ) {
+          return;
+        }
+      }
+      const horizontalScroll = !isPaginated && !isFixedLayout && writingMode === 'horizontal';
+      if (e.key === ' ' && (isPaginated || isFixedLayout)) {
+        e.preventDefault();
+        stepPageOrChapter(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.key === ' ' && horizontalScroll) {
+        e.preventDefault();
+        scrollByScreen(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleGoBack();
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleGoForward();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+        e.preventDefault();
+        setFontSize(DEFAULT_EPUB_FONT_SIZE);
+        return;
+      }
+      if (e.key === 'PageDown') {
+        e.preventDefault();
+        if (horizontalScroll) {
+          scrollByScreen(1);
+        } else {
+          stepPageOrChapter(1);
+        }
+        return;
+      }
+      if (e.key === 'PageUp') {
+        e.preventDefault();
+        if (horizontalScroll) {
+          scrollByScreen(-1);
+        } else {
+          stepPageOrChapter(-1);
+        }
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (writingMode === 'vertical') {
+          if (e.shiftKey) {
+            stepVerticalLines(-1);
+          } else if (verticalStepMode === 'line') {
+            stepVerticalLines(-2);
+          } else {
+            stepPageOrChapter(-1);
+          }
+        } else {
+          stepPageOrChapter(1);
+        }
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (writingMode === 'vertical') {
+          if (e.shiftKey) {
+            stepVerticalLines(1);
+          } else if (verticalStepMode === 'line') {
+            stepVerticalLines(2);
+          } else {
+            stepPageOrChapter(1);
+          }
+        } else {
+          stepPageOrChapter(-1);
+        }
+      } else if (
+        e.key === 'ArrowDown' &&
+        writingMode === 'vertical' &&
+        (verticalStepMode === 'line' || !isPaginated)
+      ) {
+        e.preventDefault();
+        stepVerticalLines(1);
+      } else if (
+        e.key === 'ArrowUp' &&
+        writingMode === 'vertical' &&
+        (verticalStepMode === 'line' || !isPaginated)
+      ) {
+        e.preventDefault();
+        stepVerticalLines(-1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    stepPageOrChapter,
+    stepVerticalLines,
+    scrollByScreen,
+    writingMode,
+    verticalStepMode,
+    isPaginated,
+    isFixedLayout,
+    handleGoBack,
+    handleGoForward,
+  ]);
+
+  function handleWheelPageTurn(e: WheelEvent<HTMLDivElement>) {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 1 : e.deltaY > 0 ? -1 : 0;
+      if (delta !== 0) {
+        if (isFixedLayout) {
+          stepFxlZoom(delta);
+        } else {
+          setFontSize((prev) => Math.min(30, Math.max(12, prev + delta)));
+        }
+      }
+      return;
+    }
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if (writingMode === 'vertical' && (verticalStepMode === 'line' || e.shiftKey)) {
+      if (Math.abs(e.deltaY) > 6) {
+        e.preventDefault();
+        stepVerticalLines(e.deltaY > 0 ? 1 : -1);
+      }
+      return;
+    }
+    if (!isPaginated && writingMode !== 'vertical') {
+      const stage = stageRef.current;
+      if (!isFixedLayout && stage && chapter?.next_index !== null && chapter && e.deltaY > 18) {
+        const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2;
+        if (atBottom) {
+          const now = Date.now();
+          if (scrollAtBottomSinceRef.current === null) {
+            scrollAtBottomSinceRef.current = now;
+          } else if (now - scrollAtBottomSinceRef.current >= 220) {
+            scrollAtBottomSinceRef.current = null;
+            void loadChapter(chapter.next_index, 0, null, 'start');
+          }
+        } else {
+          scrollAtBottomSinceRef.current = null;
+        }
+      }
+      return;
+    }
+    const now = Date.now();
+    if (now - lastWheelFlipRef.current < 160) return;
+    if (e.deltaY > 12) {
+      lastWheelFlipRef.current = now;
+      stepPageOrChapter(1);
+    } else if (e.deltaY < -12) {
+      lastWheelFlipRef.current = now;
+      stepPageOrChapter(-1);
+    }
+  }
+
+  function handleStageClick(e: MouseEvent<HTMLDivElement>) {
+    if (!isPaginated && !isFixedLayout) return;
+    if (writingMode === 'vertical' && verticalStepMode === 'line') return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('a, button, img, svg, input, pre, summary, [role="button"]')) {
+      return;
+    }
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width < 120) return;
+    const ratioX = (e.clientX - rect.left) / rect.width;
+    if (ratioX <= 0.14) {
+      stepPageOrChapter(writingMode === 'vertical' ? 1 : -1);
+    } else if (ratioX >= 0.86) {
+      stepPageOrChapter(writingMode === 'vertical' ? -1 : 1);
+    }
+  }
+
+  return {
+    history,
+    navigateWithHistory,
+    handleGoBack,
+    handleGoForward,
+    stepPageOrChapter,
+    stepVerticalLines,
+    handleVerticalStepModeChange,
+    handleLayoutChange,
+    handleWritingModeChange,
+    handleWheelPageTurn,
+    handleStageClick,
+  };
+}
+
+export type EpubNavigationApi = ReturnType<typeof useEpubNavigation>;

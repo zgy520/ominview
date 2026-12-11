@@ -1,0 +1,173 @@
+import { useCallback, useEffect, useRef } from 'react';
+import { engineClient } from '../../services/engineClient';
+import { useAppStore } from '../../store/appStore';
+import {
+  EPUB_TYPOGRAPHY_VERSION,
+  type AnchorCoordinate,
+  type EpubBookInfo,
+  type EpubChapterContent,
+  type EpubTabViewState,
+} from '../../types/engine';
+import { registerViewerFlusher } from '../../utils/viewerFlush';
+import { formatEpubCfi } from './epubPagination';
+import type { EpubPositionState } from './useEpubPositionState';
+import type { EpubViewState } from './useEpubViewState';
+
+interface EpubPersistenceOptions {
+  docId: number;
+  view: EpubViewState;
+  pos: EpubPositionState;
+  book: EpubBookInfo | null;
+  chapter: EpubChapterContent | null;
+}
+
+/** Saves the reading position and settings: debounced while reading, and when the tab closes. */
+export function useEpubPersistence({ docId, view, pos, book, chapter }: EpubPersistenceOptions) {
+  const {
+    layout,
+    writingMode,
+    verticalStepMode,
+    fontSize,
+    lineHeight,
+    marginLevel,
+    fontFamily,
+    styleMode,
+    textAlign,
+    hyphens,
+    orphanTighten,
+    measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    footnoteDisplay,
+    splitOpen,
+    splitSpineIndex,
+    tocOpen,
+    writingModeSourceRef,
+  } = view;
+  const { spineIndex, blockIndex, pageIndex } = pos;
+
+  const latest = {
+    spineIndex,
+    blockIndex,
+    layout,
+    writingMode,
+    verticalStepMode,
+    fontSize,
+    lineHeight,
+    marginLevel,
+    fontFamily,
+    styleMode,
+    textAlign,
+    hyphens,
+    orphanTighten,
+    measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    footnoteDisplay,
+    splitSpineIndex: splitOpen ? splitSpineIndex : null,
+    tocOpen,
+    pageIndex,
+    ready: book !== null && chapter !== null,
+  };
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
+
+  const persistEpubState = useCallback(async () => {
+    const s = latestRef.current;
+    if (!s.ready) return;
+    const store = useAppStore.getState();
+    const viewSnapshot: EpubTabViewState = {
+      spineIndex: s.spineIndex,
+      blockIndex: s.blockIndex,
+      layout: s.layout,
+      writingMode: s.writingMode,
+      ...(writingModeSourceRef.current.source
+        ? { writingModeSource: writingModeSourceRef.current.source }
+        : {}),
+      verticalStepMode: s.verticalStepMode,
+      fontSize: s.fontSize,
+      lineHeight: s.lineHeight,
+      marginLevel: s.marginLevel,
+      fontFamily: s.fontFamily,
+      styleMode: s.styleMode,
+      textAlign: s.textAlign,
+      hyphens: s.hyphens,
+      orphanTighten: s.orphanTighten,
+      measureWidth: s.measureWidth,
+      paragraphSpacing: s.paragraphSpacing,
+      fontWeight: s.fontWeight,
+      codeLineNumbers: s.codeLineNumbers,
+      footnoteDisplay: s.footnoteDisplay,
+      typographyVersion: EPUB_TYPOGRAPHY_VERSION,
+      splitSpineIndex: s.splitSpineIndex,
+      tocOpen: s.tocOpen,
+      pageIndex: s.pageIndex,
+    };
+    store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
+    const anchor: AnchorCoordinate = {
+      kind: 'epub_cfi',
+      spine_index: s.spineIndex,
+      cfi: formatEpubCfi(s.spineIndex, s.blockIndex),
+    };
+    store.updateTabAnchor(docId, anchor);
+    store.updateTabViewState(
+      docId,
+      viewSnapshot as unknown as Record<string, unknown>,
+      s.fontSize / 16,
+    );
+    await engineClient.docSaveReadingState(
+      docId,
+      anchor,
+      s.fontSize / 16,
+      viewSnapshot as unknown as Record<string, unknown>,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docId]);
+
+  // Register flusher & persist reading state and CFI on unmount
+  useEffect(() => {
+    const unregister = registerViewerFlusher(docId, persistEpubState);
+    return () => {
+      unregister();
+      void persistEpubState();
+    };
+  }, [docId, persistEpubState]);
+
+  // Debounced CFI & full view state save
+  useEffect(() => {
+    if (!book || !chapter) return;
+    const timer = window.setTimeout(() => {
+      void persistEpubState();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    docId,
+    book,
+    chapter,
+    spineIndex,
+    blockIndex,
+    layout,
+    writingMode,
+    verticalStepMode,
+    fontSize,
+    lineHeight,
+    marginLevel,
+    fontFamily,
+    styleMode,
+    textAlign,
+    hyphens,
+    orphanTighten,
+    measureWidth,
+    paragraphSpacing,
+    fontWeight,
+    codeLineNumbers,
+    footnoteDisplay,
+    splitOpen,
+    splitSpineIndex,
+    tocOpen,
+    pageIndex,
+    persistEpubState,
+  ]);
+}

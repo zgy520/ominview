@@ -1,0 +1,297 @@
+import { useCallback, useEffect, useRef } from 'react';
+import type { EpubChapterContent } from '../../types/engine';
+import type { EpubFootnoteData } from './EpubFootnotePopover';
+import {
+  captureVisibleBlockIndex,
+  COLUMN_GAP,
+  resolvePageFromScrollLeft,
+  resolvePageScrollLeft,
+} from './epubPagination';
+import { FOOTNOTE_SCROLL_GRACE_MS } from './useEpubFootnotes';
+import type { EpubPositionState } from './useEpubPositionState';
+import type { EpubViewState } from './useEpubViewState';
+
+export interface EpubScrollSyncOptions {
+  view: EpubViewState;
+  pos: EpubPositionState;
+  chapter: EpubChapterContent | null;
+  isPaginated: boolean;
+  hidePaginatedScrollbar: boolean;
+  footnote: EpubFootnoteData | null;
+  footnoteOpenedAtRef: { current: number };
+  closeFootnote: (restoreFocus?: boolean) => void;
+}
+
+/**
+ * Programmatic scrolling of the stage (to a page, a vertical offset or an element) and the
+ * reverse direction: turning the reader's own scrolling into page / block position, while
+ * ignoring the scroll events the programmatic moves cause.
+ */
+export function useEpubScrollSync({
+  view,
+  pos,
+  chapter,
+  isPaginated,
+  hidePaginatedScrollbar,
+  footnote,
+  footnoteOpenedAtRef,
+  closeFootnote,
+}: EpubScrollSyncOptions) {
+  const { writingMode } = view;
+  const {
+    stageRef,
+    contentRef,
+    pendingBlockRef,
+    setBlockIndex,
+    setPageIndex,
+    totalPages,
+    stageSize,
+    setScrollRatio,
+    scrollAtBottomSinceRef,
+    stableAnchorRef,
+    pageIndexRef,
+    blockIndexRef,
+    preservedVerticalAnchorRef,
+  } = pos;
+
+  const ignoreScrollSyncRef = useRef<boolean>(false);
+  const ignoreScrollTimerRef = useRef<number | null>(null);
+  const expectedScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const scrollSnapTimerRef = useRef<number | null>(null);
+  /** Until this time, scroll sync keeps the stable anchor (the stage is being resized). */
+  const resizeLockUntilRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (ignoreScrollTimerRef.current !== null) {
+        window.clearTimeout(ignoreScrollTimerRef.current);
+        ignoreScrollTimerRef.current = null;
+      }
+      if (scrollSnapTimerRef.current !== null) {
+        window.clearTimeout(scrollSnapTimerRef.current);
+        scrollSnapTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const armIgnoreScrollSync = useCallback(
+    (durationMs = 140, expected?: { left: number; top: number } | null) => {
+      if (ignoreScrollTimerRef.current !== null) {
+        window.clearTimeout(ignoreScrollTimerRef.current);
+        ignoreScrollTimerRef.current = null;
+      }
+      if (scrollSnapTimerRef.current !== null) {
+        window.clearTimeout(scrollSnapTimerRef.current);
+        scrollSnapTimerRef.current = null;
+      }
+      expectedScrollRef.current = expected ?? null;
+      ignoreScrollSyncRef.current = true;
+      ignoreScrollTimerRef.current = window.setTimeout(() => {
+        ignoreScrollSyncRef.current = false;
+        expectedScrollRef.current = null;
+        ignoreScrollTimerRef.current = null;
+      }, durationMs);
+    },
+    [],
+  );
+
+  const syncVisibleBlock = useCallback(
+    (stage: HTMLElement, article: HTMLElement, updateStableAnchor = true) => {
+      const parsed = captureVisibleBlockIndex(
+        stage,
+        article,
+        writingMode,
+        isPaginated,
+        blockIndexRef.current,
+      );
+      if (parsed !== blockIndexRef.current) {
+        blockIndexRef.current = parsed;
+        setBlockIndex(parsed);
+      }
+      if (updateStableAnchor && chapter) {
+        stableAnchorRef.current = { spineIndex: chapter.spine_index, blockIndex: parsed };
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isPaginated, writingMode, chapter],
+  );
+
+  const scrollToPage = useCallback(
+    (targetPage: number, strideOverride?: number, preserveStableAnchor = false) => {
+      const stage = stageRef.current;
+      pageIndexRef.current = targetPage;
+      setPageIndex(targetPage);
+      if (stage) {
+        const stride =
+          strideOverride ??
+          (writingMode === 'horizontal'
+            ? Math.max(240, stage.clientWidth || stageSize.w) + COLUMN_GAP
+            : Math.max(200, stage.clientWidth || stageSize.w));
+        const nextLeft = resolvePageScrollLeft(targetPage, stride, writingMode);
+        armIgnoreScrollSync(140, { left: nextLeft, top: 0 });
+        stage.scrollTop = 0;
+        stage.scrollLeft = nextLeft;
+        if (contentRef.current) {
+          syncVisibleBlock(stage, contentRef.current, !preserveStableAnchor);
+        }
+      } else {
+        armIgnoreScrollSync(140, null);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [armIgnoreScrollSync, writingMode, stageSize.w, syncVisibleBlock],
+  );
+
+  const scrollToVerticalPixel = useCallback(
+    (
+      targetAbsOffset: number,
+      pageStride: number,
+      totalPageCount: number,
+      preserveStableAnchor = false,
+    ) => {
+      const stage = stageRef.current;
+      const maxScroll = stage
+        ? Math.max(
+            0,
+            Math.max(contentRef.current?.scrollWidth ?? 0, stage.scrollWidth) -
+              Math.max(200, stage.clientWidth || stageSize.w),
+          )
+        : targetAbsOffset;
+      const clampedAbs = Math.max(0, Math.min(maxScroll, targetAbsOffset));
+      const nextLeft = clampedAbs > 0 ? -clampedAbs : 0;
+      armIgnoreScrollSync(140, { left: nextLeft, top: 0 });
+      if (stage) {
+        stage.scrollTop = 0;
+        stage.scrollLeft = nextLeft;
+        if (contentRef.current) {
+          syncVisibleBlock(stage, contentRef.current, !preserveStableAnchor);
+        }
+      }
+      const snapped = resolvePageFromScrollLeft(-clampedAbs, pageStride, totalPageCount);
+      pageIndexRef.current = snapped;
+      setPageIndex(snapped);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [armIgnoreScrollSync, stageSize.w, syncVisibleBlock],
+  );
+
+  // Scroll/snap an arbitrary element inside the stage (used by CFI/fragment restore & search hits)
+  const focusElementInStage = useCallback(
+    (
+      el: HTMLElement,
+      totalPageCount: number,
+      pageStride: number,
+      preserveStableAnchor = false,
+    ) => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      if (isPaginated && writingMode === 'horizontal') {
+        const rects =
+          typeof el.getClientRects === 'function' ? Array.from(el.getClientRects()) : [];
+        const firstRect = rects.find((r) => r.width > 0 || r.height > 0);
+        const rectLeft = firstRect ? firstRect.left : el.getBoundingClientRect().left;
+        const leftOffset = rectLeft - stage.getBoundingClientRect().left + stage.scrollLeft;
+        const targetPage = Math.max(
+          0,
+          Math.min(totalPageCount - 1, Math.floor(Math.max(0, leftOffset + 4) / pageStride)),
+        );
+        scrollToPage(targetPage, pageStride, preserveStableAnchor);
+      } else if (isPaginated) {
+        const stageRect = stage.getBoundingClientRect();
+        const targetRect = el.getBoundingClientRect();
+        const rightOffset =
+          stageRect.right > 0
+            ? stageRect.right - targetRect.right + Math.abs(stage.scrollLeft)
+            : Math.max(0, targetRect.left);
+        const targetPage = Math.max(
+          0,
+          Math.min(totalPageCount - 1, Math.floor(Math.max(0, rightOffset) / pageStride)),
+        );
+        scrollToPage(targetPage, pageStride, preserveStableAnchor);
+      } else {
+        el.scrollIntoView?.({ block: 'center' });
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isPaginated, writingMode, scrollToPage],
+  );
+
+  function handleStageScroll() {
+    const stage = stageRef.current;
+    const article = contentRef.current;
+    if (!stage || !article || !chapter) return;
+
+    if (isPaginated && stage.scrollTop !== 0) {
+      stage.scrollTop = 0;
+    }
+    if (ignoreScrollSyncRef.current) {
+      const exp = expectedScrollRef.current;
+      const matchesExpected =
+        exp !== null &&
+        Math.abs(stage.scrollLeft - exp.left) <= 2 &&
+        Math.abs(stage.scrollTop - exp.top) <= 2;
+      if (matchesExpected || pendingBlockRef.current !== null) {
+        return;
+      }
+      // Genuine user/test scroll moved away from programmatic offset -> resume sync.
+      ignoreScrollSyncRef.current = false;
+      expectedScrollRef.current = null;
+    }
+
+    // Reading on moves away from the reference a pop-up is attached to.
+    if (footnote && Date.now() - footnoteOpenedAtRef.current > FOOTNOTE_SCROLL_GRACE_MS) {
+      closeFootnote(false);
+    }
+
+    preservedVerticalAnchorRef.current = null;
+
+    if (isPaginated) {
+      const innerW = Math.max(240, stage.clientWidth || stageSize.w);
+      const pageStride = writingMode === 'horizontal' ? innerW + COLUMN_GAP : Math.max(200, innerW);
+      const snapped = resolvePageFromScrollLeft(stage.scrollLeft, pageStride, totalPages);
+      if (snapped !== pageIndexRef.current) {
+        pageIndexRef.current = snapped;
+        setPageIndex(snapped);
+      }
+      if (hidePaginatedScrollbar && totalPages > 1) {
+        if (scrollSnapTimerRef.current !== null) {
+          window.clearTimeout(scrollSnapTimerRef.current);
+        }
+        scrollSnapTimerRef.current = window.setTimeout(() => {
+          scrollSnapTimerRef.current = null;
+          const activeStage = stageRef.current;
+          if (!activeStage || ignoreScrollSyncRef.current) return;
+          const expectedLeft = resolvePageScrollLeft(snapped, pageStride, writingMode);
+          if (Math.abs(activeStage.scrollLeft - expectedLeft) > 2) {
+            armIgnoreScrollSync(100);
+            activeStage.scrollLeft = expectedLeft;
+          }
+        }, 120);
+      }
+    } else if (writingMode === 'vertical') {
+      const maxScroll = Math.max(0, stage.scrollWidth - stage.clientWidth);
+      setScrollRatio(maxScroll > 0 ? Math.min(1, Math.abs(stage.scrollLeft) / maxScroll) : 0);
+    } else {
+      const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      const nextRatio = maxScroll > 0 ? Math.min(1, stage.scrollTop / maxScroll) : 0;
+      setScrollRatio(nextRatio);
+      if (maxScroll > 0 && stage.scrollTop < maxScroll - 4) {
+        scrollAtBottomSinceRef.current = null;
+      }
+    }
+
+    const stageResizing =
+      (stage.clientWidth > 0 && Math.abs(stage.clientWidth - stageSize.w) > 1) ||
+      (stage.clientHeight > 0 && Math.abs(stage.clientHeight - stageSize.h) > 1);
+    syncVisibleBlock(stage, article, !stageResizing && Date.now() > resizeLockUntilRef.current);
+  }
+
+  return {
+    resizeLockUntilRef,
+    armIgnoreScrollSync,
+    scrollToPage,
+    scrollToVerticalPixel,
+    focusElementInStage,
+    handleStageScroll,
+  };
+}

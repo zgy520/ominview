@@ -1,0 +1,396 @@
+import { useEffect, useRef } from 'react';
+import type {
+  EpubFontFamily,
+  EpubLayoutMode,
+  EpubMeasureWidth,
+  EpubStyleMode,
+  EpubTextAlign,
+  EpubVerticalStepMode,
+  EpubWritingMode,
+} from '../../types/engine';
+import { COLUMN_GAP, resolveVerticalAnchorDistance } from './epubPagination';
+import { useEpubScrollSync, type EpubScrollSyncOptions } from './useEpubScrollSync';
+
+interface EpubLayoutOptions extends EpubScrollSyncOptions {
+  searchOpen: boolean;
+}
+
+/**
+ * Lays the current chapter out in the stage: measures it, counts pages and restores the reading
+ * position after loads and reflows. Scrolling primitives and scroll sync come from
+ * `useEpubScrollSync`.
+ */
+export function useEpubLayout(options: EpubLayoutOptions) {
+  const { view, pos, chapter, isPaginated, searchOpen } = options;
+  const {
+    layout,
+    writingMode,
+    verticalStepMode,
+    fontSize,
+    lineHeight,
+    marginLevel,
+    padPx,
+    fontFamily,
+    styleMode,
+    textAlign,
+    hyphens,
+    orphanTighten,
+    measureWidth,
+    tocOpen,
+    splitOpen,
+  } = view;
+  const {
+    stageRef,
+    contentRef,
+    pendingBlockRef,
+    pendingFragmentRef,
+    pendingPageEdgeRef,
+    pendingTargetSpineRef,
+    setTotalPages,
+    setTrackWidth,
+    stageSize,
+    setStageSize,
+    layoutTick,
+    setLayoutTick,
+    setMissingAnchorToast,
+    stableAnchorRef,
+    pageIndexRef,
+    blockIndexRef,
+    pendingVerticalRestoreRef,
+  } = pos;
+
+  const scroll = useEpubScrollSync(options);
+  const { resizeLockUntilRef, scrollToPage, scrollToVerticalPixel, focusElementInStage } = scroll;
+
+  const lastLayoutSnapshotRef = useRef<{
+    spineIndex: number;
+    layout: EpubLayoutMode;
+    fontSize: number;
+    lineHeight: number;
+    marginLevel: number;
+    fontFamily: EpubFontFamily;
+    styleMode: EpubStyleMode;
+    textAlign: EpubTextAlign;
+    hyphens: boolean;
+    measureWidth: EpubMeasureWidth;
+    writingMode: EpubWritingMode;
+    verticalStepMode: EpubVerticalStepMode;
+    stageW: number;
+    stageH: number;
+  } | null>(null);
+
+  // Measure reader stage
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const w = el.clientWidth || (rect.width > 0 ? Math.round(rect.width) : 820);
+      const h = el.clientHeight || (rect.height > 0 ? Math.round(rect.height) : 620);
+      setStageSize((prev) => {
+        if (prev.w === w && prev.h === h) return prev;
+        resizeLockUntilRef.current = Date.now() + 600;
+        return { w, h };
+      });
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tocOpen, layout, writingMode, marginLevel, searchOpen, splitOpen]);
+
+  // Re-paginate when chapter article dimensions change (e.g. async image/font loads)
+  useEffect(() => {
+    const article = contentRef.current;
+    if (!article || !chapter || !isPaginated) return;
+    let rafId: number | null = null;
+    const bump = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        setLayoutTick((n) => n + 1);
+      });
+    };
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(bump);
+      ro.observe(article);
+    }
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) bump();
+      });
+    }
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapter, isPaginated, styleMode]);
+
+  // Apply CFI / fragment scroll and compute paginated page counts after chapter renders
+  useEffect(() => {
+    const stage = stageRef.current;
+    const article = contentRef.current;
+    if (!chapter || !stage || !article) return;
+
+    const prevSnap = lastLayoutSnapshotRef.current;
+    const sameChapter = prevSnap !== null && prevSnap.spineIndex === chapter.spine_index;
+    const reflowChanged =
+      sameChapter &&
+      (prevSnap.fontSize !== fontSize ||
+        prevSnap.lineHeight !== lineHeight ||
+        prevSnap.marginLevel !== marginLevel ||
+        prevSnap.fontFamily !== fontFamily ||
+        prevSnap.styleMode !== styleMode ||
+        prevSnap.textAlign !== textAlign ||
+        prevSnap.hyphens !== hyphens ||
+        prevSnap.measureWidth !== measureWidth ||
+        prevSnap.writingMode !== writingMode ||
+        prevSnap.stageW !== stageSize.w ||
+        prevSnap.stageH !== stageSize.h);
+    const layoutChanged = prevSnap !== null && prevSnap.layout !== layout;
+    lastLayoutSnapshotRef.current = {
+      spineIndex: chapter.spine_index,
+      layout,
+      fontSize,
+      lineHeight,
+      marginLevel,
+      fontFamily,
+      styleMode,
+      textAlign,
+      hyphens,
+      measureWidth,
+      writingMode,
+      verticalStepMode,
+      stageW: stageSize.w,
+      stageH: stageSize.h,
+    };
+
+    const hasMeasuredElement = (el: HTMLElement | null): el is HTMLElement => {
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 || rect.height > 0;
+    };
+
+    // Pending intents are only consumed by the chapter they target.
+    const ownsPending =
+      pendingTargetSpineRef.current === null ||
+      pendingTargetSpineRef.current === chapter.spine_index;
+
+    const takePageEdge = (): 'start' | 'end' | null => {
+      if (!ownsPending) return null;
+      const edge = pendingPageEdgeRef.current;
+      pendingPageEdgeRef.current = null;
+      return edge;
+    };
+
+    // A pending block/fragment target, or `'start'` for an explicit jump to the top of the
+    // chapter (block 0: TOC entry, history step, first figure; or a fragment that is missing).
+    const findPendingTarget = (): HTMLElement | 'start' | null => {
+      if (!ownsPending) return null;
+      pendingTargetSpineRef.current = null;
+      if (pendingFragmentRef.current) {
+        const frag = pendingFragmentRef.current;
+        pendingFragmentRef.current = null;
+        pendingBlockRef.current = null;
+        const found = article.querySelector<HTMLElement>(`[id="${CSS.escape(frag)}"]`);
+        if (!found) {
+          setMissingAnchorToast(true);
+        }
+        return found ?? 'start';
+      }
+      const blk = pendingBlockRef.current;
+      pendingBlockRef.current = null;
+      if (blk !== null && blk > 0) {
+        return article.querySelector<HTMLElement>(`[data-ov-block="${blk}"]`);
+      }
+      return blk === 0 ? 'start' : null;
+    };
+
+    const liveW = stage.clientWidth || stageSize.w;
+    const liveH = stage.clientHeight || stageSize.h;
+    if (isPaginated && (Math.abs(liveW - stageSize.w) > 1 || Math.abs(liveH - stageSize.h) > 1)) {
+      setStageSize({ w: liveW, h: liveH });
+      return;
+    }
+
+    if (isPaginated && writingMode === 'horizontal') {
+      stage.scrollTop = 0;
+      const innerW = Math.max(240, stage.clientWidth || stageSize.w);
+      const pageStride = innerW + COLUMN_GAP;
+      const contentW = Math.max(article.scrollWidth || innerW, innerW);
+      const count = Math.max(1, Math.ceil((contentW + COLUMN_GAP - 2) / pageStride));
+      setTotalPages(count);
+      setTrackWidth(count * pageStride - COLUMN_GAP);
+
+      const pageEdge = takePageEdge();
+      const pendingTarget = findPendingTarget();
+      const stableBlk =
+        stableAnchorRef.current.spineIndex === chapter.spine_index &&
+        stableAnchorRef.current.blockIndex > 0
+          ? stableAnchorRef.current.blockIndex
+          : blockIndexRef.current;
+      const reflowAnchor =
+        !pendingTarget && !pageEdge && reflowChanged && stableBlk > 0
+          ? article.querySelector<HTMLElement>(`[data-ov-block="${stableBlk}"]`)
+          : null;
+      if (pendingTarget instanceof HTMLElement) {
+        focusElementInStage(pendingTarget, count, pageStride, false);
+      } else if (pageEdge === 'end') {
+        scrollToPage(count - 1, pageStride, false);
+      } else if (pendingTarget === 'start') {
+        scrollToPage(0, pageStride, false);
+      } else if (hasMeasuredElement(reflowAnchor)) {
+        focusElementInStage(reflowAnchor, count, pageStride, true);
+      } else {
+        const clampedPage = Math.max(0, Math.min(pageIndexRef.current, count - 1));
+        scrollToPage(clampedPage, pageStride, reflowChanged);
+      }
+    } else if (isPaginated) {
+      stage.scrollTop = 0;
+      const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
+      // Measure only the article's intrinsic vertical width (never stage/track width)
+      // so trackWidth padding on epub-paginated-track never feeds back into page count.
+      const contentW = Math.max(article.scrollWidth || pageStride, pageStride);
+      const count = Math.max(1, Math.ceil((contentW - 2) / pageStride));
+      setTotalPages(count);
+      setTrackWidth(verticalStepMode === 'page' ? count * pageStride : null);
+
+      const pendingRestore =
+        pendingVerticalRestoreRef.current?.spineIndex === chapter.spine_index
+          ? pendingVerticalRestoreRef.current
+          : null;
+      pendingVerticalRestoreRef.current = null;
+
+      const pageEdge = takePageEdge();
+      const pendingTarget = findPendingTarget();
+      const reflowAnchor =
+        !pendingTarget && !pageEdge && reflowChanged && blockIndexRef.current > 0
+          ? article.querySelector<HTMLElement>(`[data-ov-block="${blockIndexRef.current}"]`)
+          : null;
+      if (pendingTarget instanceof HTMLElement) {
+        focusElementInStage(pendingTarget, count, pageStride);
+      } else if (pageEdge === 'end') {
+        scrollToPage(count - 1, pageStride);
+      } else if (pendingTarget === 'start') {
+        scrollToPage(0, pageStride);
+      } else if (pendingRestore) {
+        const dist = resolveVerticalAnchorDistance(article, pendingRestore.anchor);
+        if (dist !== null) {
+          if (pendingRestore.targetStepMode === 'page') {
+            const targetPage = Math.max(0, Math.min(count - 1, Math.floor(dist / pageStride)));
+            scrollToPage(targetPage, pageStride);
+          } else {
+            scrollToVerticalPixel(Math.round(dist), pageStride, count);
+          }
+        } else {
+          const fallbackEl =
+            pendingRestore.anchor.blockIndex > 0
+              ? article.querySelector<HTMLElement>(
+                  `[data-ov-block="${pendingRestore.anchor.blockIndex}"]`,
+                )
+              : null;
+          if (hasMeasuredElement(fallbackEl)) {
+            focusElementInStage(fallbackEl, count, pageStride);
+          } else {
+            const clampedPage = Math.max(0, Math.min(pageIndexRef.current, count - 1));
+            scrollToPage(clampedPage, pageStride);
+          }
+        }
+      } else if (hasMeasuredElement(reflowAnchor)) {
+        focusElementInStage(reflowAnchor, count, pageStride);
+      } else if (
+        sameChapter &&
+        !layoutChanged &&
+        writingMode === 'vertical' &&
+        verticalStepMode === 'line'
+      ) {
+        const curAbs = Math.abs(stage.scrollLeft);
+        const maxScroll = Math.max(0, contentW - pageStride);
+        if (curAbs > maxScroll) {
+          scrollToVerticalPixel(maxScroll, pageStride, count);
+        }
+      } else {
+        const clampedPage = Math.max(0, Math.min(pageIndexRef.current, count - 1));
+        scrollToPage(clampedPage, pageStride);
+      }
+    } else {
+      setTrackWidth(null);
+      setTotalPages(1);
+      const pageEdge = takePageEdge();
+      const pendingRestore =
+        pendingVerticalRestoreRef.current?.spineIndex === chapter.spine_index
+          ? pendingVerticalRestoreRef.current
+          : null;
+      pendingVerticalRestoreRef.current = null;
+      const pendingTarget = findPendingTarget();
+      if (pendingTarget instanceof HTMLElement) {
+        pendingTarget.scrollIntoView?.({ block: 'start' });
+      } else if (pageEdge === 'end' && writingMode === 'horizontal') {
+        // Continuing backwards from the next chapter (PageUp at its top).
+        stage.scrollLeft = 0;
+        stage.scrollTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      } else if (pendingTarget === 'start') {
+        stage.scrollTop = 0;
+        stage.scrollLeft = 0;
+      } else if (pendingRestore && writingMode === 'vertical') {
+        const dist = resolveVerticalAnchorDistance(article, pendingRestore.anchor);
+        const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
+        if (dist !== null) {
+          scrollToVerticalPixel(Math.max(0, Math.round(dist - padPx)), pageStride, 1);
+        }
+      } else if (reflowChanged && !layoutChanged) {
+        const reflowAnchor =
+          blockIndexRef.current > 0
+            ? article.querySelector<HTMLElement>(`[data-ov-block="${blockIndexRef.current}"]`)
+            : null;
+        if (hasMeasuredElement(reflowAnchor)) {
+          reflowAnchor.scrollIntoView?.({ block: 'start' });
+        }
+      } else if (!sameChapter || layoutChanged) {
+        stage.scrollTop = 0;
+        stage.scrollLeft = 0;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    chapter,
+    layout,
+    isPaginated,
+    fontSize,
+    lineHeight,
+    marginLevel,
+    fontFamily,
+    styleMode,
+    textAlign,
+    hyphens,
+    orphanTighten,
+    measureWidth,
+    writingMode,
+    verticalStepMode,
+    padPx,
+    stageSize.w,
+    stageSize.h,
+    layoutTick,
+    scrollToPage,
+    scrollToVerticalPixel,
+    focusElementInStage,
+  ]);
+
+  return {
+    armIgnoreScrollSync: scroll.armIgnoreScrollSync,
+    scrollToPage,
+    scrollToVerticalPixel,
+    focusElementInStage,
+    handleStageScroll: scroll.handleStageScroll,
+  };
+}
+
+export type EpubLayoutApi = ReturnType<typeof useEpubLayout>;

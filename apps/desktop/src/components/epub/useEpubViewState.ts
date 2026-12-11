@@ -1,0 +1,187 @@
+import { useRef, useState } from 'react';
+import { getViewerState } from '../../store/appStore';
+import type {
+  AnchorCoordinate,
+  DocOpenResponse,
+  EpubFontFamily,
+  EpubFontWeight,
+  EpubFootnoteDisplay,
+  EpubLayoutMode,
+  EpubMeasureWidth,
+  EpubParagraphSpacing,
+  EpubStyleMode,
+  EpubTabViewState,
+  EpubTextAlign,
+  EpubTextDirection,
+  EpubVerticalStepMode,
+  EpubWritingMode,
+  EpubWritingModeSource,
+} from '../../types/engine';
+import {
+  DEFAULT_EPUB_FONT_SIZE,
+  LINE_HEIGHTS,
+  MARGIN_VALUES,
+  parsePersistedEpubState,
+} from './epubPagination';
+
+const FXL_ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5];
+
+/**
+ * Reader settings of one open book: layout, writing mode, typography, panels and the saved
+ * state they start from. State only; persistence lives in `useEpubPersistence`.
+ */
+export function useEpubViewState(tab: DocOpenResponse) {
+  const initialMetaRef = useRef<{
+    docId: number;
+    anchor: AnchorCoordinate | null;
+    viewState: Record<string, unknown> | null;
+  }>({
+    docId: tab.doc_id,
+    anchor: tab.last_anchor,
+    viewState: tab.view_state ?? null,
+  });
+  if (initialMetaRef.current.docId !== tab.doc_id) {
+    initialMetaRef.current = {
+      docId: tab.doc_id,
+      anchor: tab.last_anchor,
+      viewState: tab.view_state ?? null,
+    };
+  }
+
+  const savedView =
+    getViewerState<EpubTabViewState>(tab.doc_id) ?? parsePersistedEpubState(tab.view_state);
+  const initialAnchorSpine =
+    tab.last_anchor?.kind === 'epub_cfi' ? tab.last_anchor.spine_index : 0;
+
+  const [layout, setLayout] = useState<EpubLayoutMode>(savedView?.layout ?? 'scroll');
+  const [writingMode, setWritingMode] = useState<EpubWritingMode>(
+    savedView?.writingMode ?? 'horizontal',
+  );
+  const [verticalStepMode, setVerticalStepMode] = useState<EpubVerticalStepMode>(
+    savedView?.verticalStepMode ?? 'page',
+  );
+  const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_EPUB_FONT_SIZE);
+  const [lineHeightIdx, setLineHeightIdx] = useState<number>(() => {
+    if (!savedView) return 1;
+    const idx = LINE_HEIGHTS.findIndex((v) => Math.abs(v - savedView.lineHeight) < 0.05);
+    return idx >= 0 ? idx : 1;
+  });
+  const [marginLevel, setMarginLevel] = useState<number>(savedView?.marginLevel ?? 1);
+  const [fontFamily, setFontFamily] = useState<EpubFontFamily>(
+    savedView?.fontFamily ?? 'publisher',
+  );
+  const [styleMode, setStyleMode] = useState<EpubStyleMode>(savedView?.styleMode ?? 'publisher');
+  const [textAlign, setTextAlign] = useState<EpubTextAlign>(savedView?.textAlign ?? 'auto');
+  const [hyphens, setHyphens] = useState<boolean>(savedView?.hyphens ?? false);
+  const [orphanTighten, setOrphanTighten] = useState<boolean>(savedView?.orphanTighten ?? true);
+  const [measureWidth, setMeasureWidth] = useState<EpubMeasureWidth>(
+    savedView?.measureWidth ?? 'normal',
+  );
+  const [paragraphSpacing, setParagraphSpacing] = useState<EpubParagraphSpacing>(
+    savedView?.paragraphSpacing ?? 'normal',
+  );
+  const [fontWeight, setFontWeight] = useState<EpubFontWeight>(savedView?.fontWeight ?? 'normal');
+  const [codeLineNumbers, setCodeLineNumbers] = useState<boolean>(
+    savedView?.codeLineNumbers ?? false,
+  );
+  const [footnoteDisplay, setFootnoteDisplay] = useState<EpubFootnoteDisplay>(
+    savedView?.footnoteDisplay ?? 'popup',
+  );
+  const [splitOpen, setSplitOpen] = useState<boolean>(
+    savedView?.splitSpineIndex !== null && savedView?.splitSpineIndex !== undefined,
+  );
+  const [splitSpineIndex, setSplitSpineIndex] = useState<number>(
+    savedView?.splitSpineIndex ?? initialAnchorSpine,
+  );
+  const [splitFragment, setSplitFragment] = useState<string | null>(null);
+  const [tocOpen, setTocOpen] = useState<boolean>(savedView?.tocOpen ?? false);
+  const [fxlZoom, setFxlZoom] = useState<'fit' | number>('fit');
+  const [fxlSpreadEnabled, setFxlSpreadEnabled] = useState<boolean>(false);
+
+  const writingModeSourceRef = useRef<{ docId: number; source?: EpubWritingModeSource }>({
+    docId: tab.doc_id,
+    source: savedView?.writingModeSource,
+  });
+  if (writingModeSourceRef.current.docId !== tab.doc_id) {
+    writingModeSourceRef.current = { docId: tab.doc_id, source: savedView?.writingModeSource };
+  }
+  // Inline direction of the book text for horizontal layouts (right-to-left scripts).
+  const [textDirection, setTextDirection] = useState<EpubTextDirection>('ltr');
+
+  const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
+  const padPx = MARGIN_VALUES[marginLevel] ?? 40;
+
+  function stepFxlZoom(deltaDir: number) {
+    setFxlZoom((prev) => {
+      if (prev === 'fit') {
+        return deltaDir > 0 ? 1.25 : 0.75;
+      }
+      const curIdx = FXL_ZOOM_STEPS.findIndex((s) => s >= prev);
+      const nextIdx =
+        curIdx === -1
+          ? deltaDir > 0
+            ? FXL_ZOOM_STEPS.length - 1
+            : 0
+          : Math.max(0, Math.min(FXL_ZOOM_STEPS.length - 1, curIdx + deltaDir));
+      return FXL_ZOOM_STEPS[nextIdx];
+    });
+  }
+
+  return {
+    initialMetaRef,
+    savedView,
+    initialAnchorSpine,
+    layout,
+    setLayout,
+    writingMode,
+    setWritingMode,
+    verticalStepMode,
+    setVerticalStepMode,
+    fontSize,
+    setFontSize,
+    lineHeightIdx,
+    setLineHeightIdx,
+    lineHeight,
+    marginLevel,
+    setMarginLevel,
+    padPx,
+    fontFamily,
+    setFontFamily,
+    styleMode,
+    setStyleMode,
+    textAlign,
+    setTextAlign,
+    hyphens,
+    setHyphens,
+    orphanTighten,
+    setOrphanTighten,
+    measureWidth,
+    setMeasureWidth,
+    paragraphSpacing,
+    setParagraphSpacing,
+    fontWeight,
+    setFontWeight,
+    codeLineNumbers,
+    setCodeLineNumbers,
+    footnoteDisplay,
+    setFootnoteDisplay,
+    splitOpen,
+    setSplitOpen,
+    splitSpineIndex,
+    setSplitSpineIndex,
+    splitFragment,
+    setSplitFragment,
+    tocOpen,
+    setTocOpen,
+    fxlZoom,
+    setFxlZoom,
+    stepFxlZoom,
+    fxlSpreadEnabled,
+    setFxlSpreadEnabled,
+    writingModeSourceRef,
+    textDirection,
+    setTextDirection,
+  };
+}
+
+export type EpubViewState = ReturnType<typeof useEpubViewState>;
