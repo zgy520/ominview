@@ -1,6 +1,6 @@
 export type ContentWidthMode = 'standard' | 'wide' | 'full';
 
-import type { AnchorCoordinate, DocOpenResponse as DocOpenWireResponse } from '../generated/core';
+import type { DocOpenResponse as DocOpenWireResponse } from '../generated/core';
 export type { AnchorCoordinate, DocumentCapabilities, DocumentMetadata, JsonValue } from '../generated/core';
 
 /** UI model after docClient explicitly narrows the wire's arbitrary JSON reading state. */
@@ -13,23 +13,7 @@ export interface WorkspaceSessionState {
   active_uri: string | null;
 }
 
-export interface DocBookmarkItem {
-  id: string;
-  title: string;
-  anchor: AnchorCoordinate;
-  preview: string | null;
-  stale: boolean;
-  created_at: number;
-}
-
-export interface RecentFileSummary {
-  file_id: string;
-  display_name: string;
-  local_uri: string;
-  mime_or_ext: string;
-  file_size: number | null;
-  last_opened_at: number;
-}
+export type { DocBookmarkItem, RecentFileSummary } from '../generated/core';
 
 export type EntitlementTier = 'free' | 'pro' | 'pro_ai_addon';
 

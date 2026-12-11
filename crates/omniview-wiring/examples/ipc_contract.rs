@@ -6,10 +6,15 @@ use insights::extension::{
     FILTER_STATUS_ACTION,
 };
 use omniview_core::{
-    AnchorCoordinate, AppError, DocumentCapabilities, DocumentMetadata, EngineEvent, ErrorCode,
-    EventSink, FormFactor, PlatformHost, PlatformKind, PluginPolicy, ResourceUri, VfsProvider,
+    AnchorCoordinate, AppError, CancelToken, DocumentCapabilities, DocumentMetadata, EngineEvent,
+    ErrorCode, EventSink, FormFactor, PlatformHost, PlatformKind, PluginPolicy, RecentFileSummary,
+    ResourceUri, VfsProvider,
 };
-use omniview_engine::{DocInvokeArgs, DocOpenArgs, DocOpenResponse, OmniViewEngine};
+use omniview_engine::{
+    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
+    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
+    DocUpsertBookmarkArgs, OmniViewEngine, RequestCancelArgs,
+};
 use omniview_ext_text_insights as insights;
 use omniview_viewer_text::{
     FilterCombineMode, FindNextArgs, ReadContextLinesArgs, ReadFullLineArgs, ReadLinesArgs,
@@ -63,6 +68,22 @@ fn insights_action<P: TS, R: TS>(
         P,
         &omniview_core::CancelToken,
     ) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn core_command<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&OmniViewEngine, P) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn core_notification<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&OmniViewEngine, P) -> R,
 ) -> String {
     action_entry::<P, R>(cfg, name)
 }
@@ -192,6 +213,14 @@ fn samples() -> Value {
         "viewport": viewport,
         "textInfo": info,
         "tailStates": tail_states,
+        "recentFiles": [
+            RecentFileSummary { file_id: "known".into(), display_name: "中文.txt".into(), local_uri: "file:///contract/known.txt".into(), mime_or_ext: "txt".into(), file_size: Some(0), last_opened_at: 1_700_000_000 },
+            RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
+        ],
+        "bookmarks": [
+            DocBookmarkItem { id: "valid".into(), title: "书签".into(), anchor: anchors[1].clone(), preview: Some("中文🙂".into()), stale: false, created_at: 1_700_000_000 },
+            DocBookmarkItem { id: "stale".into(), title: "stale".into(), anchor: anchors[0].clone(), preview: None, stale: true, created_at: 1_700_000_001 },
+        ],
         "events": [
             EngineEvent::SearchHitBatch { doc_id: 3, request_id: 7, anchors: vec![anchors[1].clone()] },
             EngineEvent::viewer_event(3, "text", TextIndexCompleted::TOPIC, None, serde_json::to_value(TextIndexCompleted { total_lines: 5 }).unwrap()),
@@ -217,12 +246,84 @@ fn outputs() -> BTreeMap<&'static str, String> {
     let _: fn(&TextViewerSession) -> TextDocumentInfo = TextViewerSession::info;
     let _: fn(&TextViewerSession) -> Result<TextTailPollResponse, AppError> =
         TextViewerSession::poll_tail;
-    let core = format!("{HEADER}{}{}{}{}{}{}{}{}{}{}export const CORE_COMMANDS = {{ docOpen: {:?}, docInvoke: {:?} }} as const;\n",
-        declaration::<Value>(&cfg), declaration::<AnchorCoordinate>(&cfg),
-        declaration::<DocumentCapabilities>(&cfg), declaration::<DocumentMetadata>(&cfg),
-        declaration::<ErrorCode>(&cfg), declaration::<AppError>(&cfg),
-        declaration::<DocOpenArgs>(&cfg), declaration::<DocInvokeArgs>(&cfg), declaration::<DocOpenResponse>(&cfg), declaration::<EngineEvent>(&cfg),
-        DocOpenArgs::COMMAND, DocInvokeArgs::COMMAND);
+    let core_types = [
+        declaration::<Value>(&cfg),
+        declaration::<AnchorCoordinate>(&cfg),
+        declaration::<DocumentCapabilities>(&cfg),
+        declaration::<DocumentMetadata>(&cfg),
+        declaration::<ErrorCode>(&cfg),
+        declaration::<AppError>(&cfg),
+        declaration::<DocOpenArgs>(&cfg),
+        declaration::<DocInvokeArgs>(&cfg),
+        declaration::<DocOpenResponse>(&cfg),
+        declaration::<EngineEvent>(&cfg),
+        declaration::<RecentFileSummary>(&cfg),
+        declaration::<DocBookmarkItem>(&cfg),
+        declaration::<DocCloseArgs>(&cfg),
+        declaration::<DocSaveReadingStateArgs>(&cfg),
+        declaration::<DocListRecentArgs>(&cfg),
+        declaration::<DocListBookmarksArgs>(&cfg),
+        declaration::<DocUpsertBookmarkArgs>(&cfg),
+        declaration::<DocDeleteBookmarkArgs>(&cfg),
+        declaration::<DocClearBookmarksArgs>(&cfg),
+        declaration::<RequestCancelArgs>(&cfg),
+    ]
+    .concat();
+    let core_commands = [
+        core_command(&cfg, DocOpenArgs::COMMAND, OmniViewEngine::doc_open_args),
+        core_command(&cfg, DocCloseArgs::COMMAND, OmniViewEngine::doc_close_args),
+        core_command(
+            &cfg,
+            DocSaveReadingStateArgs::COMMAND,
+            OmniViewEngine::doc_save_reading_state_args,
+        ),
+        core_command(
+            &cfg,
+            DocListRecentArgs::COMMAND,
+            OmniViewEngine::doc_list_recent_args,
+        ),
+        core_command(
+            &cfg,
+            DocListBookmarksArgs::COMMAND,
+            OmniViewEngine::doc_list_bookmarks_args,
+        ),
+        core_command(
+            &cfg,
+            DocUpsertBookmarkArgs::COMMAND,
+            OmniViewEngine::doc_upsert_bookmark_args,
+        ),
+        core_command(
+            &cfg,
+            DocDeleteBookmarkArgs::COMMAND,
+            OmniViewEngine::doc_delete_bookmark_args,
+        ),
+        core_command(
+            &cfg,
+            DocClearBookmarksArgs::COMMAND,
+            OmniViewEngine::doc_clear_bookmarks_args,
+        ),
+        core_notification(
+            &cfg,
+            RequestCancelArgs::COMMAND,
+            OmniViewEngine::request_cancel_args,
+        ),
+    ]
+    .concat();
+    let command_names = [
+        ("docOpen", DocOpenArgs::COMMAND),
+        ("docInvoke", DocInvokeArgs::COMMAND),
+        ("docClose", DocCloseArgs::COMMAND),
+        ("docSaveReadingState", DocSaveReadingStateArgs::COMMAND),
+        ("docListRecent", DocListRecentArgs::COMMAND),
+        ("docListBookmarks", DocListBookmarksArgs::COMMAND),
+        ("docUpsertBookmark", DocUpsertBookmarkArgs::COMMAND),
+        ("docDeleteBookmark", DocDeleteBookmarkArgs::COMMAND),
+        ("docClearBookmarks", DocClearBookmarksArgs::COMMAND),
+        ("requestCancel", RequestCancelArgs::COMMAND),
+    ]
+    .map(|(key, command)| format!("  {key}: {command:?},\n"))
+    .concat();
+    let core = format!("{HEADER}{core_types}export type CoreCommandMap = {{\n{core_commands}}};\nexport const CORE_COMMANDS = {{\n{command_names}}} as const;\n");
     let text_types = [
         declaration::<ReadViewportArgs>(&cfg),
         declaration::<TextLineSlice>(&cfg),
@@ -385,7 +486,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let insight_file = format!("{HEADER}import type {{ FilterCombineMode, TextLineSlice }} from './text';\n\n{insight_types}export type TextInsightsActionMap = {{\n{insight_actions}}};\n");
-    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  events: EngineEvent[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
@@ -507,10 +608,25 @@ fn dispatch(
     request: &Value,
     fixture_root: &Path,
     sink: &Sink,
+    task_probe: &mut Option<CancelToken>,
 ) -> Result<Value, AppError> {
     let args = request.get("args").cloned().unwrap_or(Value::Null);
     let invalid = |e| AppError::internal(format!("ipc_contract_args: {e}"));
     match request["command"].as_str().unwrap_or_default() {
+        // A deterministic registered task lets the client cancel a live token without timing a search.
+        "contract.task_probe_start" => {
+            let args: RequestCancelArgs = serde_json::from_value(args).map_err(invalid)?;
+            *task_probe = Some(engine.register_cancellable_task(args.request_id));
+            Ok(Value::Null)
+        }
+        "contract.task_probe_status" => Ok(json!({
+            "cancelled": task_probe.as_ref().map(CancelToken::is_cancelled),
+            "active_requests": engine.active_cancellable_task_count(),
+        })),
+        "contract.task_probe_release" => {
+            drop(task_probe.take());
+            Ok(Value::Null)
+        }
         "contract.take_events" => {
             // Read activity first: if zero, a subsequent drain contains all completed search batches.
             let active_requests = engine.active_cancellable_task_count();
@@ -518,12 +634,8 @@ fn dispatch(
                 json!({"active_requests": active_requests, "events": std::mem::take(&mut *sink.0.lock().unwrap())}),
             )
         }
-        "request_cancel" => {
-            engine.request_cancel(
-                args["requestId"]
-                    .as_u64()
-                    .ok_or_else(|| AppError::internal("ipc_contract_request_id"))?,
-            );
+        RequestCancelArgs::COMMAND => {
+            engine.request_cancel_args(serde_json::from_value(args).map_err(invalid)?);
             Ok(Value::Null)
         }
         // Test-only external edits of one fixed sandbox fixture. Never accepts an OS path/URI.
@@ -551,14 +663,34 @@ fn dispatch(
         DocInvokeArgs::COMMAND => {
             engine.doc_invoke_args(serde_json::from_value(args).map_err(invalid)?)
         }
-        "doc_close" => {
-            engine.doc_close(
-                args["docId"]
-                    .as_u64()
-                    .ok_or_else(|| AppError::internal("ipc_contract_doc_id"))?,
-            )?;
+        DocCloseArgs::COMMAND => {
+            engine.doc_close_args(serde_json::from_value(args).map_err(invalid)?)?;
             Ok(Value::Null)
         }
+        DocSaveReadingStateArgs::COMMAND => {
+            engine.doc_save_reading_state_args(serde_json::from_value(args).map_err(invalid)?)?;
+            Ok(Value::Null)
+        }
+        DocListRecentArgs::COMMAND => serde_json::to_value(
+            engine.doc_list_recent_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        DocListBookmarksArgs::COMMAND => serde_json::to_value(
+            engine.doc_list_bookmarks_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        DocUpsertBookmarkArgs::COMMAND => serde_json::to_value(
+            engine.doc_upsert_bookmark_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        DocDeleteBookmarkArgs::COMMAND => serde_json::to_value(
+            engine.doc_delete_bookmark_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
+        DocClearBookmarksArgs::COMMAND => serde_json::to_value(
+            engine.doc_clear_bookmarks_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }
@@ -601,15 +733,45 @@ fn serve() -> Result<(), Box<dyn Error>> {
         root: sandbox.0.clone(),
         secrets: Mutex::new(HashMap::new()),
     });
+    // Distinct small resources exercise the default recent-file limit without large fixtures.
+    for i in 0..14 {
+        let name = format!("recent-{i}");
+        let path = sandbox.0.join(format!("{name}.txt"));
+        fs::write(&path, format!("recent fixture {i}"))?;
+        fixtures.insert(name, json!(omniview_vfs::uri_from_local_path(&path)?));
+    }
     let sink = Arc::new(Sink::default());
-    let engine = omniview_wiring::create_desktop_engine(host, sink.clone())?;
+    let mut engine = Some(omniview_wiring::create_desktop_engine(
+        host.clone(),
+        sink.clone(),
+    )?);
+    let mut task_probe = None;
     let stdout = io::stdout();
     let mut out = stdout.lock();
     writeln!(out, "{}", json!({"ready": true, "fixtures": fixtures}))?;
     out.flush()?;
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line?)?;
-        let response = match dispatch(&engine, &request, &sandbox.0, &sink) {
+        let result = if request["command"] == "contract.restart_engine" {
+            // Drop and rebuild the engine against the same sandbox SQLite database, not a mock.
+            drop(task_probe.take());
+            drop(engine.take());
+            sink.0.lock().unwrap().clear();
+            engine = Some(omniview_wiring::create_desktop_engine(
+                host.clone(),
+                sink.clone(),
+            )?);
+            Ok(Value::Null)
+        } else {
+            dispatch(
+                engine.as_ref().unwrap(),
+                &request,
+                &sandbox.0,
+                &sink,
+                &mut task_probe,
+            )
+        };
+        let response = match result {
             Ok(value) => json!({"id": request["id"], "ok": true, "value": value}),
             Err(error) => json!({"id": request["id"], "ok": false, "error": error}),
         };

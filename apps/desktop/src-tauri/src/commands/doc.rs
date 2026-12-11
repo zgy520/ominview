@@ -1,6 +1,10 @@
 use crate::state::{cleanup_attachment_temp_dirs, spawn_engine, AppState};
-use omniview_core::{AnchorCoordinate, AppError};
-use omniview_engine::{DocBookmarkItem, DocInvokeArgs, DocOpenArgs, DocOpenResponse};
+use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
+use omniview_engine::{
+    DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
+    DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
+    DocUpsertBookmarkArgs, RequestCancelArgs,
+};
 use tauri::State;
 
 #[tauri::command]
@@ -17,7 +21,10 @@ pub(crate) async fn doc_open(
 #[tauri::command]
 pub(crate) async fn doc_close(state: State<'_, AppState>, doc_id: u64) -> Result<(), AppError> {
     cleanup_attachment_temp_dirs(&state, Some(doc_id));
-    spawn_engine(&state, move |engine| engine.doc_close(doc_id)).await
+    spawn_engine(&state, move |engine| {
+        engine.doc_close_args(DocCloseArgs { doc_id })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -64,7 +71,12 @@ pub(crate) async fn doc_save_reading_state(
     view_state: Option<serde_json::Value>,
 ) -> Result<(), AppError> {
     spawn_engine(&state, move |engine| {
-        engine.doc_save_reading_state(doc_id, anchor, zoom_scale, view_state)
+        engine.doc_save_reading_state_args(DocSaveReadingStateArgs {
+            doc_id,
+            anchor,
+            zoom_scale,
+            view_state,
+        })
     })
     .await
 }
@@ -73,12 +85,11 @@ pub(crate) async fn doc_save_reading_state(
 pub(crate) async fn doc_list_recent(
     state: State<'_, AppState>,
     limit: Option<usize>,
-) -> Result<serde_json::Value, AppError> {
-    let items = spawn_engine(&state, move |engine| {
-        engine.doc_list_recent(limit.unwrap_or(12))
+) -> Result<Vec<RecentFileSummary>, AppError> {
+    spawn_engine(&state, move |engine| {
+        engine.doc_list_recent_args(DocListRecentArgs { limit })
     })
-    .await?;
-    serde_json::to_value(items).map_err(|e| AppError::internal(format!("serialize: {e}")))
+    .await
 }
 
 #[tauri::command]
@@ -86,7 +97,10 @@ pub(crate) async fn doc_list_bookmarks(
     state: State<'_, AppState>,
     doc_id: u64,
 ) -> Result<Vec<DocBookmarkItem>, AppError> {
-    spawn_engine(&state, move |engine| engine.doc_list_bookmarks(doc_id)).await
+    spawn_engine(&state, move |engine| {
+        engine.doc_list_bookmarks_args(DocListBookmarksArgs { doc_id })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -98,7 +112,12 @@ pub(crate) async fn doc_upsert_bookmark(
     anchor: AnchorCoordinate,
 ) -> Result<DocBookmarkItem, AppError> {
     spawn_engine(&state, move |engine| {
-        engine.doc_upsert_bookmark(doc_id, bookmark_id, title, anchor)
+        engine.doc_upsert_bookmark_args(DocUpsertBookmarkArgs {
+            doc_id,
+            bookmark_id,
+            title,
+            anchor,
+        })
     })
     .await
 }
@@ -110,7 +129,10 @@ pub(crate) async fn doc_delete_bookmark(
     bookmark_id: String,
 ) -> Result<bool, AppError> {
     spawn_engine(&state, move |engine| {
-        engine.doc_delete_bookmark(doc_id, bookmark_id)
+        engine.doc_delete_bookmark_args(DocDeleteBookmarkArgs {
+            doc_id,
+            bookmark_id,
+        })
     })
     .await
 }
@@ -120,10 +142,15 @@ pub(crate) async fn doc_clear_bookmarks(
     state: State<'_, AppState>,
     doc_id: u64,
 ) -> Result<usize, AppError> {
-    spawn_engine(&state, move |engine| engine.doc_clear_bookmarks(doc_id)).await
+    spawn_engine(&state, move |engine| {
+        engine.doc_clear_bookmarks_args(DocClearBookmarksArgs { doc_id })
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) fn request_cancel(state: State<'_, AppState>, request_id: u64) {
-    state.engine.request_cancel(request_id);
+    state
+        .engine
+        .request_cancel_args(RequestCancelArgs { request_id });
 }

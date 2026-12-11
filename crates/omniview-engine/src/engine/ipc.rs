@@ -1,0 +1,141 @@
+//! Shared document command arguments. The shell and contract runner use the same thin adapters.
+use super::{DocBookmarkItem, OmniViewEngine};
+use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocCloseArgs {
+    pub doc_id: u64,
+}
+impl DocCloseArgs {
+    pub const COMMAND: &'static str = "doc_close";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocSaveReadingStateArgs {
+    pub doc_id: u64,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub anchor: Option<AnchorCoordinate>,
+    pub zoom_scale: f64,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub view_state: Option<serde_json::Value>,
+}
+impl DocSaveReadingStateArgs {
+    pub const COMMAND: &'static str = "doc_save_reading_state";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocListRecentArgs {
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub limit: Option<usize>,
+}
+impl DocListRecentArgs {
+    pub const COMMAND: &'static str = "doc_list_recent";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocListBookmarksArgs {
+    pub doc_id: u64,
+}
+impl DocListBookmarksArgs {
+    pub const COMMAND: &'static str = "doc_list_bookmarks";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocUpsertBookmarkArgs {
+    pub doc_id: u64,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub bookmark_id: Option<String>,
+    pub title: String,
+    pub anchor: AnchorCoordinate,
+}
+impl DocUpsertBookmarkArgs {
+    pub const COMMAND: &'static str = "doc_upsert_bookmark";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocDeleteBookmarkArgs {
+    pub doc_id: u64,
+    pub bookmark_id: String,
+}
+impl DocDeleteBookmarkArgs {
+    pub const COMMAND: &'static str = "doc_delete_bookmark";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DocClearBookmarksArgs {
+    pub doc_id: u64,
+}
+impl DocClearBookmarksArgs {
+    pub const COMMAND: &'static str = "doc_clear_bookmarks";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct RequestCancelArgs {
+    pub request_id: u64,
+}
+impl RequestCancelArgs {
+    pub const COMMAND: &'static str = "request_cancel";
+}
+
+impl OmniViewEngine {
+    pub fn doc_close_args(&self, args: DocCloseArgs) -> Result<(), AppError> {
+        self.doc_close(args.doc_id)
+    }
+
+    pub fn doc_save_reading_state_args(
+        &self,
+        args: DocSaveReadingStateArgs,
+    ) -> Result<(), AppError> {
+        self.doc_save_reading_state(args.doc_id, args.anchor, args.zoom_scale, args.view_state)
+    }
+
+    pub fn doc_list_recent_args(
+        &self,
+        args: DocListRecentArgs,
+    ) -> Result<Vec<RecentFileSummary>, AppError> {
+        self.doc_list_recent(args.limit.unwrap_or(12))
+    }
+
+    pub fn doc_list_bookmarks_args(
+        &self,
+        args: DocListBookmarksArgs,
+    ) -> Result<Vec<DocBookmarkItem>, AppError> {
+        self.doc_list_bookmarks(args.doc_id)
+    }
+
+    pub fn doc_upsert_bookmark_args(
+        &self,
+        args: DocUpsertBookmarkArgs,
+    ) -> Result<DocBookmarkItem, AppError> {
+        self.doc_upsert_bookmark(args.doc_id, args.bookmark_id, args.title, args.anchor)
+    }
+
+    pub fn doc_delete_bookmark_args(&self, args: DocDeleteBookmarkArgs) -> Result<bool, AppError> {
+        self.doc_delete_bookmark(args.doc_id, args.bookmark_id)
+    }
+
+    pub fn doc_clear_bookmarks_args(&self, args: DocClearBookmarksArgs) -> Result<usize, AppError> {
+        self.doc_clear_bookmarks(args.doc_id)
+    }
+
+    pub fn request_cancel_args(&self, args: RequestCancelArgs) {
+        self.request_cancel(args.request_id);
+    }
+}

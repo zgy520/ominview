@@ -26,7 +26,11 @@ function readIndexCssSource(): string {
   if (!fsMod || !pathMod) {
     throw new Error('Node builtin fs/path modules are required for CSS audit');
   }
-  return fsMod.readFileSync(pathMod.resolve(proc!.cwd(), 'src', 'index.css'), 'utf8');
+  const css = fsMod.readFileSync(pathMod.resolve(proc!.cwd(), 'src', 'index.css'), 'utf8');
+  // Follow index.css's local palette imports so the audit reads the shipped theme definitions.
+  return css.replace(/@import\s+["'](\.[^"']+\.css)["']\s*;/g, (_rule, relativePath: string) =>
+    fsMod.readFileSync(pathMod.resolve(proc!.cwd(), 'src', relativePath), 'utf8'),
+  );
 }
 
 function parseHexRgb(hex: string): [number, number, number] {

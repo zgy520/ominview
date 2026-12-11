@@ -20,4 +20,46 @@ export type DocOpenResponse = { doc_id: number, file_id: string, uri: string, vi
 
 export type EngineEvent = { "event": "search_hit_batch", request_id: number, doc_id: number, anchors: Array<AnchorCoordinate>, } | { "event": "plugin_download_progress", plugin_id: string, received_bytes: number, total_bytes: number | null, } | { "event": "hash_computed", file_id: string, canonical_key: string, } | { "event": "sync_handoff_received", file_id: string, source_device: string, } | { "event": "plugin_crashed", plugin_id: string, doc_id: number, } | { "event": "document_external_modified", doc_id: number, uri: string, } | { "event": "viewer_event", doc_id: number, viewer_kind: string, topic: string, request_id: number | null, payload: JsonValue, };
 
-export const CORE_COMMANDS = { docOpen: "doc_open", docInvoke: "doc_invoke" } as const;
+export type RecentFileSummary = { file_id: string, display_name: string, local_uri: string, mime_or_ext: string, file_size: number | null, last_opened_at: number, };
+
+export type DocBookmarkItem = { id: string, title: string, anchor: AnchorCoordinate, preview: string | null, stale: boolean, created_at: number, };
+
+export type DocCloseArgs = { docId: number, };
+
+export type DocSaveReadingStateArgs = { docId: number, anchor?: AnchorCoordinate | null, zoomScale: number, viewState?: JsonValue | null, };
+
+export type DocListRecentArgs = { limit?: number | null, };
+
+export type DocListBookmarksArgs = { docId: number, };
+
+export type DocUpsertBookmarkArgs = { docId: number, bookmarkId?: string | null, title: string, anchor: AnchorCoordinate, };
+
+export type DocDeleteBookmarkArgs = { docId: number, bookmarkId: string, };
+
+export type DocClearBookmarksArgs = { docId: number, };
+
+export type RequestCancelArgs = { requestId: number, };
+
+export type CoreCommandMap = {
+  "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
+  "doc_close": { request: DocCloseArgs; response: null };
+  "doc_save_reading_state": { request: DocSaveReadingStateArgs; response: null };
+  "doc_list_recent": { request: DocListRecentArgs; response: Array<RecentFileSummary> };
+  "doc_list_bookmarks": { request: DocListBookmarksArgs; response: Array<DocBookmarkItem> };
+  "doc_upsert_bookmark": { request: DocUpsertBookmarkArgs; response: DocBookmarkItem };
+  "doc_delete_bookmark": { request: DocDeleteBookmarkArgs; response: boolean };
+  "doc_clear_bookmarks": { request: DocClearBookmarksArgs; response: number };
+  "request_cancel": { request: RequestCancelArgs; response: null };
+};
+export const CORE_COMMANDS = {
+  docOpen: "doc_open",
+  docInvoke: "doc_invoke",
+  docClose: "doc_close",
+  docSaveReadingState: "doc_save_reading_state",
+  docListRecent: "doc_list_recent",
+  docListBookmarks: "doc_list_bookmarks",
+  docUpsertBookmark: "doc_upsert_bookmark",
+  docDeleteBookmark: "doc_delete_bookmark",
+  docClearBookmarks: "doc_clear_bookmarks",
+  requestCancel: "request_cancel",
+} as const;

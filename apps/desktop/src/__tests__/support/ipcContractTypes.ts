@@ -1,6 +1,7 @@
 import { invokeDesktopCommand, invokeDocumentAction } from '../../services/contractClient';
+import { invokeCoreCommand } from '../../services/coreContractClient';
 import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
-import type { DocOpenResponse } from '../../generated/core';
+import type { AnchorCoordinate, DocBookmarkItem, DocOpenResponse, RecentFileSummary } from '../../generated/core';
 import type { TailPollKind, TextDocumentInfo, TextLineSlice, TextTailPollResponse, TextViewportResponse } from '../../generated/text';
 
 /** Compiled by tsc, never executed. A loosened contract makes @ts-expect-error fail. */
@@ -88,4 +89,35 @@ export function checkDesktopContractTypes(response: TextSaveExcerptResponse): vo
   // @ts-expect-error response stats are always serialized, including cancellation
   const missingCount: TextSaveExcerptResponse = { ...response, line_count: undefined };
   void wrongResult; void missingCount;
+}
+
+export function checkDocumentContractTypes(anchor: AnchorCoordinate, recent: RecentFileSummary, bookmark: DocBookmarkItem): void {
+  const closed: Promise<null> = invokeCoreCommand('doc_close', { docId: 1 });
+  const items: Promise<RecentFileSummary[]> = invokeCoreCommand('doc_list_recent', {});
+  invokeCoreCommand('doc_list_recent', { limit: null });
+  invokeCoreCommand('doc_save_reading_state', { docId: 1, zoomScale: 1 });
+  invokeCoreCommand('doc_save_reading_state', { docId: 1, anchor: null, zoomScale: 1, viewState: [null, true] });
+  const added: Promise<DocBookmarkItem> = invokeCoreCommand('doc_upsert_bookmark', { docId: 1, title: 'x', anchor });
+  const deleted: Promise<boolean> = invokeCoreCommand('doc_delete_bookmark', { docId: 1, bookmarkId: 'x' });
+  const count: Promise<number> = invokeCoreCommand('doc_clear_bookmarks', { docId: 1 });
+  const cancelled: Promise<null> = invokeCoreCommand('request_cancel', { requestId: 1 });
+  // @ts-expect-error command names are a closed generated set
+  invokeCoreCommand('docClose', { docId: 1 });
+  // @ts-expect-error commands use camelCase fields
+  invokeCoreCommand('doc_close', { doc_id: 1 });
+  // @ts-expect-error zoomScale is required at the wire boundary
+  invokeCoreCommand('doc_save_reading_state', { docId: 1, anchor });
+  // @ts-expect-error bookmark anchors are required and non-null
+  invokeCoreCommand('doc_upsert_bookmark', { docId: 1, title: 'x', anchor: null });
+  // @ts-expect-error request IDs are numeric
+  invokeCoreCommand('request_cancel', { requestId: '1' });
+  // @ts-expect-error functions are not wire JSON
+  invokeCoreCommand('doc_save_reading_state', { docId: 1, zoomScale: 1, viewState: { fn: () => 1 } });
+  // @ts-expect-error deletion is a boolean, not a count
+  const wrongCount: Promise<number> = deleted;
+  // @ts-expect-error file_size is nullable but always serialized
+  const missingSize: RecentFileSummary = { ...recent, file_size: undefined };
+  // @ts-expect-error bookmark preview is nullable but always serialized
+  const missingPreview: DocBookmarkItem = { ...bookmark, preview: undefined };
+  void closed; void items; void added; void count; void cancelled; void wrongCount; void missingSize; void missingPreview;
 }

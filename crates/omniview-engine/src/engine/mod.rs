@@ -1,6 +1,7 @@
 mod asset;
 mod bookmarks;
 mod event_bus;
+pub mod ipc;
 #[cfg(test)]
 mod kernel_tests;
 mod plugin;
@@ -81,6 +82,7 @@ impl DocInvokeArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocBookmarkItem {
     pub id: String,
     pub title: String,

@@ -27,6 +27,7 @@ pub struct OpenedFileRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct RecentFileSummary {
     pub file_id: String,
     pub display_name: String,

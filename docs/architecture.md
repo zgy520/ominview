@@ -438,6 +438,8 @@ pub struct AppError {
 
 **桌面保存摘录契约**：`text_save_excerpt_file` 的请求与响应归属 `apps/desktop/src-tauri`，由默认关闭的桌面 `ipc-contract` feature 导出到 `src/generated/desktop/`，与无头生成器通过 `ipc:generate` / `ipc:check` 顺序组合；wiring 不依赖桌面壳。命令继续接收扁平 camelCase 参数；`source` 与 `options` 在壳边界保持 JSON，由原有 `text.build_excerpt` 校验具体语义，`options` 可省略或 null，其余参数必传（客户端 `maxLines` 默认 10000）。保存对话框取消返回完整零值响应，保存成功返回实际统计，写入失败及拒绝覆盖源文件保留原错误行为。文件选择与写入仅在桌面壳处理，回归通过固定沙箱替换选择器，执行真实引擎与同一保存适配器。
 
+**通用文档管理契约**：`doc_close`、`doc_save_reading_state`、`doc_list_recent`、书签列表／增改／删除／清空及 `request_cancel` 的请求 DTO 和薄适配归属 `omniview-engine::engine::ipc`，复用原有引擎方法；`RecentFileSummary` 和 `DocBookmarkItem` 分别留在 core 存储端口与 engine。无头生成器导出 `CoreCommandMap`，前端低层 `coreContractClient` 直接调用运输层，避免与 `contractClient → docClient` 形成循环。命令保持 camelCase 参数：最近文件 limit 缺省／null 时为 12；阅读 anchor、viewState 缺省／null 保留原状态，zoomScale 必传，仍支持现有关闭后迟到保存兜底。UI 的宽松对象阅读状态在客户端按现有 JSON 运输语义序列化为 wire JSON（保留对象字段省略、数组空值及 toJSON 行为）；存储仍接受任意 JSON，打开响应仍由 UI 客户端归一化为对象或 null。书签 preview 为必返 nullable 字段，删除返回 bool，清空返回数量；空响应在 wire 为 null，客户端继续暴露 void。桌面关闭的附件清理仍归属壳，SQLite Schema 与墓碑语义沿用现状。
+
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
     - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`

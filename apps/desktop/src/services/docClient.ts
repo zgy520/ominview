@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { CORE_COMMANDS, type DocOpenArgs, type DocOpenResponse as DocOpenWireResponse } from '../generated/core';
+import { CORE_COMMANDS, type DocOpenArgs, type DocSaveReadingStateArgs } from '../generated/core';
 import type {
   AnchorCoordinate,
   DocBookmarkItem,
@@ -7,6 +7,13 @@ import type {
   RecentFileSummary,
 } from '../types/core';
 import { isTauriRuntime } from './transport';
+import { invokeCoreCommand } from './coreContractClient';
+
+/** Match the existing JSON transport, including omitted properties, null array entries and toJSON.
+ * UI state is a loose object; serialize its envelope before treating it as a wire JSON value. */
+function readingStatePayload(viewState: Record<string, unknown> | null): Pick<DocSaveReadingStateArgs, 'viewState'> {
+  return JSON.parse(JSON.stringify({ viewState }));
+}
 
 export const docClient = {
   async docOpen(uri: string): Promise<DocOpenResponse> {
@@ -14,7 +21,7 @@ export const docClient = {
       throw new Error('UNSUPPORTED_URI_SCHEME');
     }
     const args: DocOpenArgs = { uri };
-    const response = await invoke<DocOpenWireResponse>(CORE_COMMANDS.docOpen, args);
+    const response = await invokeCoreCommand(CORE_COMMANDS.docOpen, args);
     const state = response.view_state;
     return {
       ...response,
@@ -24,7 +31,7 @@ export const docClient = {
 
   async docClose(docId: number): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('doc_close', { docId });
+    await invokeCoreCommand(CORE_COMMANDS.docClose, { docId });
   },
 
   async docInvoke<T = unknown>(
@@ -62,22 +69,22 @@ export const docClient = {
     viewState?: Record<string, unknown> | null,
   ): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('doc_save_reading_state', {
+    await invokeCoreCommand(CORE_COMMANDS.docSaveReadingState, {
       docId,
       anchor,
       zoomScale,
-      ...(viewState !== undefined ? { viewState } : {}),
+      ...(viewState !== undefined ? readingStatePayload(viewState) : {}),
     });
   },
 
   async docListRecent(limit = 12): Promise<RecentFileSummary[]> {
     if (!isTauriRuntime()) return [];
-    return invoke<RecentFileSummary[]>('doc_list_recent', { limit });
+    return invokeCoreCommand(CORE_COMMANDS.docListRecent, { limit });
   },
 
   async docListBookmarks(docId: number): Promise<DocBookmarkItem[]> {
     if (!isTauriRuntime()) return [];
-    return invoke<DocBookmarkItem[]>('doc_list_bookmarks', { docId });
+    return invokeCoreCommand(CORE_COMMANDS.docListBookmarks, { docId });
   },
 
   async docUpsertBookmark(
@@ -97,7 +104,7 @@ export const docClient = {
         created_at: Math.floor(Date.now() / 1000),
       };
     }
-    return invoke<DocBookmarkItem>('doc_upsert_bookmark', {
+    return invokeCoreCommand(CORE_COMMANDS.docUpsertBookmark, {
       docId,
       bookmarkId,
       title,
@@ -107,16 +114,16 @@ export const docClient = {
 
   async docDeleteBookmark(docId: number, bookmarkId: string): Promise<boolean> {
     if (!isTauriRuntime()) return true;
-    return invoke<boolean>('doc_delete_bookmark', { docId, bookmarkId });
+    return invokeCoreCommand(CORE_COMMANDS.docDeleteBookmark, { docId, bookmarkId });
   },
 
   async docClearBookmarks(docId: number): Promise<number> {
     if (!isTauriRuntime()) return 0;
-    return invoke<number>('doc_clear_bookmarks', { docId });
+    return invokeCoreCommand(CORE_COMMANDS.docClearBookmarks, { docId });
   },
 
   async requestCancel(requestId: number): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('request_cancel', { requestId });
+    await invokeCoreCommand(CORE_COMMANDS.requestCancel, { requestId });
   },
 };
