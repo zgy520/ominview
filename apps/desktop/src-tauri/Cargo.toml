@@ -5,13 +5,19 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+ipc-contract = ["dep:ts-rs"]
 # Required by Tauri v2 release builds to embed `frontendDist` instead of loading `devUrl`.
 custom-protocol = ["tauri/custom-protocol"]
+
+[[example]]
+name = "ipc_desktop_contract"
+required-features = ["ipc-contract"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 omniview-core.workspace = true
 omniview-vfs.workspace = true
 omniview-engine.workspace = true

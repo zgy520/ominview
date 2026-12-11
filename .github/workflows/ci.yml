@@ -69,6 +69,12 @@ jobs:
       - name: Test IPC generation guard
         run: cargo test -p omniview-wiring --features ipc-contract --example ipc_contract
 
+      - name: Check desktop IPC generator code
+        run: cargo clippy -p omniview-desktop --all-targets --features ipc-contract -- -D warnings
+
+      - name: Test desktop IPC generation guard
+        run: cargo test -p omniview-desktop --features ipc-contract
+
       - name: Keep IPC generator out of desktop dependencies
         run: |
           $tree = cargo tree --locked -p omniview-desktop -e normal --prefix none

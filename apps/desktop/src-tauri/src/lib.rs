@@ -2,6 +2,8 @@ mod commands;
 mod dpapi;
 mod host;
 mod hotkey;
+#[cfg(feature = "ipc-contract")]
+pub mod ipc_contract;
 mod print;
 mod protocols;
 mod shell;

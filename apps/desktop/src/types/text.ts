@@ -69,9 +69,4 @@ export interface TabViewState {
   };
 }
 
-export interface TextSaveExcerptResponse {
-  saved: boolean;
-  line_count: number;
-  redacted_count: number;
-  truncated: boolean;
-}
+export type { TextSaveExcerptResponse } from '../generated/desktop/text';

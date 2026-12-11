@@ -4,4 +4,4 @@ export interface RustContractBridge {
   close(): Promise<void>;
 }
 
-export function startRustContractBridge(): Promise<RustContractBridge>;
+export function startRustContractBridge(target?: 'core' | 'desktop'): Promise<RustContractBridge>;

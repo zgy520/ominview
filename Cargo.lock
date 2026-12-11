@@ -2831,6 +2831,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "ts-rs",
 ]
 
 [[package]]

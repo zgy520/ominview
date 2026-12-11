@@ -3,10 +3,11 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 
-export async function startRustContractBridge() {
+export async function startRustContractBridge(target = 'core') {
+  const desktop = target === 'desktop';
   const child = spawn('cargo', [
-    'run', '--quiet', '-p', 'omniview-wiring', '--features', 'ipc-contract',
-    '--example', 'ipc_contract', '--', '--serve',
+    'run', '--quiet', '-p', desktop ? 'omniview-desktop' : 'omniview-wiring', '--features', 'ipc-contract',
+    '--example', desktop ? 'ipc_desktop_contract' : 'ipc_contract', '--', '--serve',
   ], { cwd: resolve(process.cwd(), '../..'), stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
   let sequence = 0;

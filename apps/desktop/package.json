@@ -8,8 +8,8 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "pnpm ipc:check && vitest run",
-    "ipc:generate": "cargo run --manifest-path ../../Cargo.toml -p omniview-wiring --features ipc-contract --example ipc_contract -- --write",
-    "ipc:check": "cargo run --manifest-path ../../Cargo.toml -p omniview-wiring --features ipc-contract --example ipc_contract -- --check",
+    "ipc:generate": "cargo run --manifest-path ../../Cargo.toml -p omniview-wiring --features ipc-contract --example ipc_contract -- --write && cargo run --manifest-path ../../Cargo.toml -p omniview-desktop --features ipc-contract --example ipc_desktop_contract -- --write",
+    "ipc:check": "cargo run --manifest-path ../../Cargo.toml -p omniview-wiring --features ipc-contract --example ipc_contract -- --check && cargo run --manifest-path ../../Cargo.toml -p omniview-desktop --features ipc-contract --example ipc_desktop_contract -- --check",
     "tauri": "tauri"
   },
   "dependencies": {

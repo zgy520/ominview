@@ -14,6 +14,10 @@
 5. 大整数在现行 JSON 协议仍映射为 TypeScript `number`，不生成与 JSON.parse 不相容的 `bigint`；精确往返的适用范围为 JavaScript 安全整数区间。测试验证安全边界并记录越界精度限制，这一切片不改变现有整数编码协议。
 6. 契约测试调用真实 TS 客户端，仅替换 Tauri 的运输入口；通过开发用 Rust 子进程解析请求并执行真实 engine/viewer 代码，读取真实 serde 响应。它覆盖客户端组包至 Rust 分发，不代替真实 WebView/Tauri 宿主验收。
 
+### 后续桌面壳切片（已确认）
+
+`text_save_excerpt_file` 的请求和响应留在 `src-tauri`；桌面包通过相同的默认关闭 `ipc-contract` feature 提供独立导出入口及保存沙箱，产物归属 `generated/desktop/`。统一 pnpm 命令顺序调用两端生成器，分别执行只读漂移检查；核心与 wiring 不依赖桌面壳。请求保留扁平 camelCase 与现有 JSON 转发语义，生产参数适配器与测试桥共用 DTO 和保存流程，原生文件选择器在回归中以固定沙箱目标替代。详细范围及宿主验证边界见 [ipc-contracts.md](../ipc-contracts.md)。
+
 ## 验收
 
 - 修改 Rust DTO 后未更新生成文件，CI 失败；重新生成后前端旧字段引用编译失败。

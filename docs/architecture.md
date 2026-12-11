@@ -436,6 +436,8 @@ pub struct AppError {
 
 **搜索与洞察扩展迁移**：`text.search` 的参数和索引完成 payload 属于文本查看器，通用 `SearchHitBatch` 属于 core 事件信封；过滤、直方图、Minimap、时间跳转、JSON 惰性读取和摘录的 DTO 留在 `omniview-ext-text-insights`，生成独立 `insights.ts`。请求默认字段按 serde 输入语义导出为可省略，响应默认字段仍必返，`preview_truncated` 保留原有条件省略。搜索继续推送命中批次（无新增完成事件），过滤继续轮询 `filter_status`；取消沿用 `request_cancel` 与原有请求 ID 关联。
 
+**桌面保存摘录契约**：`text_save_excerpt_file` 的请求与响应归属 `apps/desktop/src-tauri`，由默认关闭的桌面 `ipc-contract` feature 导出到 `src/generated/desktop/`，与无头生成器通过 `ipc:generate` / `ipc:check` 顺序组合；wiring 不依赖桌面壳。命令继续接收扁平 camelCase 参数；`source` 与 `options` 在壳边界保持 JSON，由原有 `text.build_excerpt` 校验具体语义，`options` 可省略或 null，其余参数必传（客户端 `maxLines` 默认 10000）。保存对话框取消返回完整零值响应，保存成功返回实际统计，写入失败及拒绝覆盖源文件保留原错误行为。文件选择与写入仅在桌面壳处理，回归通过固定沙箱替换选择器，执行真实引擎与同一保存适配器。
+
 - 所有跨格式稳定业务能力统一定义在 **`crates/omniview-engine::OmniViewEngine`** 上，使用扁平可序列化参数与不透明句柄 `DocHandle(u64)`：
   - **轨道 A（跨格式稳定核心命令）**：
     - 文档生命周期与通用状态：`doc_open(uri)` / `doc_close(doc_id)` / `doc_save_reading_state(...)` / `doc_list_recent(limit)` / `doc_list_bookmarks(doc_id)` / `doc_upsert_bookmark(...)` / `doc_delete_bookmark(...)` / `doc_clear_bookmarks(...)`

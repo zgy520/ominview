@@ -1,8 +1,18 @@
 import type { TextActionMap } from '../generated/text';
+import { invoke } from '@tauri-apps/api/core';
+import type { DesktopCommandMap } from '../generated/desktop/text';
 import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
 
 type DocumentActionMap = TextActionMap & TextInsightsActionMap;
+
+/** Native shell commands have their own Rust-owned contract and keep flat IPC arguments. */
+export function invokeDesktopCommand<K extends keyof DesktopCommandMap>(
+  command: K,
+  args: DesktopCommandMap[K]['request'],
+): Promise<DesktopCommandMap[K]['response']> {
+  return invoke<DesktopCommandMap[K]['response']>(command, args);
+}
 
 /** Actions migrated to the Rust-owned contract. The action selects both payload and result. */
 export function invokeDocumentAction<K extends keyof DocumentActionMap>(

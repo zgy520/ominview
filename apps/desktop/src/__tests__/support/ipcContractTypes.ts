@@ -1,4 +1,5 @@
-import { invokeDocumentAction } from '../../services/contractClient';
+import { invokeDesktopCommand, invokeDocumentAction } from '../../services/contractClient';
+import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
 import type { DocOpenResponse } from '../../generated/core';
 import type { TailPollKind, TextDocumentInfo, TextLineSlice, TextTailPollResponse, TextViewportResponse } from '../../generated/text';
 
@@ -68,4 +69,23 @@ export function checkInsightsContractTypes(): void {
   // @ts-expect-error search acknowledges null; results are delivered in events
   const hits: Promise<TextLineSlice[]> = search;
   void hits;
+}
+
+export function checkDesktopContractTypes(response: TextSaveExcerptResponse): void {
+  const args: TextSaveExcerptArgs = { docId: 1, source: 'bookmarks', bookmarkLines: [0], sanitize: true, maxLines: 10000, defaultName: 'sample.log' };
+  const result: Promise<TextSaveExcerptResponse> = invokeDesktopCommand('text_save_excerpt_file', args);
+  invokeDesktopCommand('text_save_excerpt_file', { ...args, options: null });
+  // @ts-expect-error command names are generated, not arbitrary strings
+  invokeDesktopCommand('textSaveExcerptFile', args);
+  // @ts-expect-error required shell arguments cannot be omitted even when the client has a default
+  invokeDesktopCommand('text_save_excerpt_file', { docId: 1, source: 'bookmarks' });
+  // @ts-expect-error shell field names remain camelCase
+  invokeDesktopCommand('text_save_excerpt_file', { ...args, bookmark_lines: [0] });
+  // @ts-expect-error null is not a valid boolean
+  invokeDesktopCommand('text_save_excerpt_file', { ...args, sanitize: null });
+  // @ts-expect-error callers cannot substitute an unrelated result type
+  const wrongResult: Promise<boolean> = result;
+  // @ts-expect-error response stats are always serialized, including cancellation
+  const missingCount: TextSaveExcerptResponse = { ...response, line_count: undefined };
+  void wrongResult; void missingCount;
 }

@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import type {
   FilterCombineMode,
   TextDocumentInfo,
@@ -19,7 +18,8 @@ import type {
   TextViewportResponse,
 } from '../types/text';
 import { buildMarkdownHtmlUrl } from './assets';
-import { invokeDocumentAction } from './contractClient';
+import { invokeDesktopCommand, invokeDocumentAction } from './contractClient';
+import { DESKTOP_COMMANDS } from '../generated/desktop/text';
 import { isTauriRuntime } from './transport';
 import { TEXT_EVENT_TOPICS, type TextIndexCompleted } from '../generated/text';
 import type { EngineEvent } from '../generated/core';
@@ -356,7 +356,7 @@ export const textClient = {
     if (!isTauriRuntime()) {
       return { saved: false, line_count: 0, redacted_count: 0, truncated: false };
     }
-    return invoke<TextSaveExcerptResponse>('text_save_excerpt_file', {
+    return invokeDesktopCommand(DESKTOP_COMMANDS.textSaveExcerpt, {
       docId,
       source,
       bookmarkLines,
