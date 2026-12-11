@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EpubViewer } from '../components/EpubViewer';
@@ -611,7 +611,8 @@ describe('EpubViewer component', () => {
       id: 'bm-1',
       title: 'Chapter 2',
       anchor: { kind: 'epub_cfi', spine_index: 1, cfi: 'epubcfi(/6/4!/4/0)' },
-      preview: 'Chapter 2 — Second chapter explains Quantum indexing.',
+      // The core returns only the excerpt; the bookmark title already names the chapter.
+      preview: 'Second chapter explains Quantum indexing.',
       stale: false,
       created_at: 1700000000,
     });
@@ -639,7 +640,7 @@ describe('EpubViewer component', () => {
     fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
     fireEvent.click(screen.getByTestId('epub-sidebar-tab-bookmarks'));
     fireEvent.click(screen.getByTestId('epub-add-bookmark-btn'));
-    expect(await screen.findByText('Chapter 2 — Second chapter explains Quantum indexing.')).toBeInTheDocument();
+    expect(await screen.findByText('Second chapter explains Quantum indexing.')).toBeInTheDocument();
 
     // Selection context menu -> Copy quote with citation
     const pNode = screen.getByTestId('epub-chapter-article').querySelector('p')!;
@@ -1237,13 +1238,15 @@ describe('EpubViewer component', () => {
       expect(screen.getAllByTestId('epub-search-hit')).toHaveLength(2);
     });
 
-    // Properties modal displays EPUB version, pub_date, rights, subjects & reading time
+    // Properties modal displays EPUB version, pub_date, rights, subjects & reading time,
+    // with Intl-driven list, language-name and file-size formatting.
     fireEvent.click(screen.getByTestId('epub-properties-btn'));
     const modal = await screen.findByTestId('epub-properties-modal');
     expect(modal).toHaveTextContent('EPUB 3.2');
     expect(modal).toHaveTextContent('2026-05-01');
     expect(modal).toHaveTextContent('MIT License');
-    expect(modal).toHaveTextContent('Systems, Rust');
+    expect(modal).toHaveTextContent('Systems and Rust');
+    expect(modal).toHaveTextContent('LanguageEnglish');
     expect(modal).toHaveTextContent('~4 min');
     fireEvent.keyDown(window, { key: 'Escape' });
 
@@ -1259,15 +1262,18 @@ describe('EpubViewer component', () => {
     expect(screen.queryByTestId('epub-image-lightbox')).not.toBeInTheDocument();
   });
 
-  it('shows explicit Horizontal/Vertical segmented selector, detects CSS vertical-rl, applies ov-epub-vertical on stage without columnCount, and steps 1 line on wheel/ArrowDown', async () => {
+  it('shows explicit Horizontal/Vertical segmented selector, follows the core-reported vertical-rl hint, applies ov-epub-vertical on stage without columnCount, and steps 1 line on wheel/ArrowDown', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
+    // The core reports the writing mode the root styling declares (see writing_mode.rs);
+    // chapter CSS alone no longer flips the layout.
     vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
       title: 'CSS Vertical Book',
       author: 'QA',
       language: 'zh-CN',
       page_progression: 'ltr',
       rendition_layout: 'reflowable',
+      writing_mode_hint: 'vertical-rl',
       spine_count: 1,
       spine: [
         { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
@@ -2135,5 +2141,332 @@ describe('EpubViewer component', () => {
     });
     fireEvent.click(screen.getByTestId('epub-split-close'));
     expect(screen.queryByTestId('epub-split-pane')).not.toBeInTheDocument();
+  });
+
+  it('keeps right-to-left scripts horizontal with RTL content, fixes legacy auto-vertical state, and respects a hand-picked mode', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'كتاب الاختبار',
+      author: 'QA',
+      language: 'ar',
+      page_progression: 'rtl',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'الفصل الأول', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'الفصل الأول',
+      href: 'OEBPS/c1.xhtml',
+      html: '<p data-ov-block="0">هذا نص عربي للاختبار.</p>',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    const savedBase = {
+      spineIndex: 0,
+      blockIndex: 0,
+      layout: 'single',
+      writingMode: 'vertical',
+      fontSize: 17,
+      lineHeight: 1.75,
+      marginLevel: 1,
+      fontFamily: 'serif',
+      tocOpen: false,
+      pageIndex: 0,
+    };
+
+    // 1. Fresh open: horizontal, the book text runs right-to-left, the layout is untouched.
+    const fresh = render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 61 }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText(/نص عربي/)).toBeInTheDocument();
+    expect(screen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
+    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+    expect(screen.queryByTestId('epub-paginated-track')).not.toBeInTheDocument();
+    fresh.unmount();
+
+    // 2. A legacy state (no source recorded) that the old detection had made vertical is fixed.
+    const legacy = render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 62, view_state: savedBase }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText(/نص عربي/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
+      expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+    });
+    legacy.unmount();
+
+    // 3. A vertical layout the reader chose by hand is respected (and has no RTL content flag).
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{ ...baseEpubTab, doc_id: 63, view_state: { ...savedBase, writingModeSource: 'user' } }}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText(/نص عربي/)).toBeInTheDocument();
+    expect(screen.getByTestId('epub-reading-stage').className).toContain('ov-epub-vertical');
+    expect(screen.getByTestId('epub-chapter-article')).not.toHaveAttribute('data-ov-dir');
+  });
+
+  it('keeps a declared horizontal book horizontal even when its stylesheet contains vertical rules', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: '電書協テンプレート横組みテスト',
+      author: 'QA',
+      language: 'ja',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      writing_mode_hint: 'horizontal-tb',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: '本文', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: '本文',
+      href: 'OEBPS/p1.xhtml',
+      html: '<p data-ov-block="0">横組みの本文です。</p>',
+      css: '@layer ov-epub-pub { .ov-epub-publisher .vrtl { writing-mode: vertical-rl; } }',
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 64 }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('横組みの本文です。')).toBeInTheDocument();
+    await act(async () => {});
+    expect(screen.getByTestId('epub-reading-stage').className).not.toContain('ov-epub-vertical');
+    // Default serif option: Latin family + generic, so Japanese text gets Japanese glyphs via lang.
+    const article = screen.getByTestId('epub-chapter-article');
+    expect(article).toHaveAttribute('lang', 'ja');
+    expect(article.style.fontFamily).toBe('Georgia, serif');
+  });
+
+  it('scrolls one screen per PageDown/Space in horizontal scroll mode and crosses chapters only at the edges', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Long Scroll Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 2,
+      spine: [
+        { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
+        { index: 1, id: 'ch2', href: 'OEBPS/ch2.xhtml', media_type: 'application/xhtml+xml' },
+      ],
+      toc: [
+        { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
+        { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
+      ],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+      spine_index: idx,
+      title: `Chapter ${idx + 1}`,
+      href: `OEBPS/ch${idx + 1}.xhtml`,
+      html: `<p data-ov-block="0">Long body of chapter ${idx + 1}</p>`,
+      css: '',
+      is_fixed_layout: false,
+      prev_index: idx > 0 ? idx - 1 : null,
+      next_index: idx < 1 ? idx + 1 : null,
+    }));
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 65, view_state: { tocOpen: true, layout: 'scroll' } }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('Long body of chapter 1')).toBeInTheDocument();
+    const stage = screen.getByTestId('epub-reading-stage');
+    Object.defineProperty(stage, 'clientHeight', { value: 600, configurable: true });
+    Object.defineProperty(stage, 'scrollHeight', { value: 2000, configurable: true });
+
+    // One screen minus one line of overlap (17px * 1.75 ≈ 30px).
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(stage.scrollTop).toBe(570);
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(stage.scrollTop).toBe(1140);
+    fireEvent.keyDown(window, { key: 'PageUp' });
+    expect(stage.scrollTop).toBe(570);
+    fireEvent.keyDown(window, { key: ' ', shiftKey: true });
+    expect(stage.scrollTop).toBe(0);
+    expect(screen.getByText('Long body of chapter 1')).toBeInTheDocument();
+
+    // TOC entry of the current chapter returns to its top even mid-chapter.
+    stage.scrollTop = 900;
+    fireEvent.click(within(screen.getByTestId('epub-toc-sidebar')).getByText('Chapter 1'));
+    await waitFor(() => {
+      expect(stage.scrollTop).toBe(0);
+    });
+
+    // At the end of the chapter, PageDown continues at the start of the next one.
+    stage.scrollTop = 1400;
+    fireEvent.keyDown(window, { key: 'PageDown' });
+    expect(await screen.findByText('Long body of chapter 2')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(stage.scrollTop).toBe(0);
+    });
+
+    // At the top, PageUp continues at the end of the previous chapter.
+    fireEvent.keyDown(window, { key: 'PageUp' });
+    expect(await screen.findByText('Long body of chapter 1')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(stage.scrollTop).toBe(1400);
+    });
+
+    // Left/Right arrows keep switching chapters in scroll mode (opened at the start).
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(await screen.findByText('Long body of chapter 2')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(await screen.findByText('Long body of chapter 1')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(stage.scrollTop).toBe(0);
+    });
+  });
+
+  it('returns to page 1 when jumping to the current chapter start in paginated mode', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Paged Book',
+      author: 'QA',
+      language: 'en',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'Only Chapter', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Only Chapter',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<h1 data-ov-block="0">Only Chapter</h1><p data-ov-block="1">Paged body text.</p>',
+      css: '',
+      is_fixed_layout: false,
+      prev_index: null,
+      next_index: null,
+    });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <EpubViewer
+          tab={{ ...baseEpubTab, doc_id: 66, view_state: { tocOpen: true, layout: 'single', pageIndex: 0 } }}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('Paged body text.')).toBeInTheDocument();
+    const stage = screen.getByTestId('epub-reading-stage');
+    Object.defineProperty(stage, 'clientWidth', { value: 800, configurable: true });
+    const article = screen.getByTestId('epub-chapter-article');
+    Object.defineProperty(article, 'scrollWidth', { value: 2400, configurable: true });
+    fireEvent.load(article);
+    await waitFor(() => {
+      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText('Next Page'));
+    fireEvent.click(screen.getByText('Next Page'));
+    expect(screen.getByText('Page 3 / 3')).toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId('epub-toc-sidebar')).getByText('Only Chapter'));
+    await waitFor(() => {
+      expect(screen.getByText('Page 1 / 3')).toBeInTheDocument();
+      expect(stage.scrollLeft).toBe(0);
+    });
+  });
+
+  it('formats reader chrome, citations and FXL zoom labels from the locale dictionaries', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'Zitierbuch',
+      author: 'QA',
+      language: 'de',
+      page_progression: 'ltr',
+      rendition_layout: 'reflowable',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: 'Kapitel Eins', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'Kapitel Eins',
+      href: 'OEBPS/ch1.xhtml',
+      html: '<p data-ov-block="0">Ein zitierbarer Satz.</p>',
+      css: '',
+      prev_index: null,
+      next_index: null,
+    });
+
+    // German: typographic quotes in citations, Intl percent with a space before "%".
+    const de = await initI18nWithManifest(undefined, undefined, 'de');
+    const deView = render(
+      <I18nextProvider i18n={de}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 67 }} />
+      </I18nextProvider>,
+    );
+    const pNode = await screen.findByText('Ein zitierbarer Satz.');
+    expect(screen.getByTestId('epub-progress-percent').textContent?.replace(/\s/g, ' ')).toBe('0 %');
+    const range = document.createRange();
+    range.selectNodeContents(pNode);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    fireEvent.contextMenu(pNode, { clientX: 120, clientY: 160 });
+    fireEvent.click(await screen.findByTestId('epub-ctx-copy-citation'));
+    expect(writeText).toHaveBeenCalledWith(
+      '„Ein zitierbarer Satz.“ – Zitierbuch (Kapitel Eins) [epubcfi(/6/2!/4/0)]',
+    );
+    deView.unmount();
+
+    // Simplified Chinese: the FXL zoom button label comes from the dictionary, not 'Fit'.
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: 'FXL',
+      author: 'QA',
+      language: 'zh-CN',
+      page_progression: 'ltr',
+      rendition_layout: 'pre-paginated',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'p0', href: 'OEBPS/p0.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: 'P1',
+      href: 'OEBPS/p0.xhtml',
+      html: '<p data-ov-block="0">固定版式页面</p>',
+      is_fixed_layout: true,
+      fixed_viewport: [800, 1000],
+      prev_index: null,
+      next_index: null,
+    });
+    const zh = await initI18nWithManifest(undefined, undefined, 'zh-CN');
+    render(
+      <I18nextProvider i18n={zh}>
+        <EpubViewer tab={{ ...baseEpubTab, doc_id: 68 }} />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText('固定版式页面')).toBeInTheDocument();
+    expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('适应');
+    fireEvent.click(screen.getByTestId('epub-fxl-zoom-in'));
+    expect(screen.getByTestId('epub-fxl-zoom-fit')).toHaveTextContent('125%');
   });
 });

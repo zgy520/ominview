@@ -10,6 +10,7 @@ import type {
   EpubTocItem,
   EpubVerticalStepMode,
   EpubWritingMode,
+  EpubWritingModeSource,
 } from '../../types/epub';
 
 export const DEFAULT_EPUB_FONT_SIZE = 17;
@@ -106,11 +107,16 @@ export function parsePersistedEpubState(
     typeof raw.pageIndex === 'number' && Number.isFinite(raw.pageIndex)
       ? Math.max(0, Math.floor(raw.pageIndex))
       : 0;
+  const writingModeSource: EpubWritingModeSource | undefined =
+    raw.writingModeSource === 'auto' || raw.writingModeSource === 'user'
+      ? raw.writingModeSource
+      : undefined;
   return {
     spineIndex,
     blockIndex,
     layout,
     writingMode,
+    ...(writingModeSource ? { writingModeSource } : {}),
     verticalStepMode,
     fontSize,
     lineHeight,
@@ -323,19 +329,27 @@ export function buildEpubTocTree(items: ReadonlyArray<EpubTocItem>): EpubTocTree
   return roots;
 }
 
-export function computeFontStack(fontFamily: EpubFontFamily): string {
+/**
+ * Reader font stack for the chosen family, or `undefined` to leave the article unstyled so the
+ * publisher's own `body` font (or the reader's layered default) applies.
+ *
+ * Only Latin families are named; CJK and other scripts fall through to the generic family, which
+ * the WebView resolves per content language (`lang` on the article). Naming a specific CJK font
+ * would force, e.g., Simplified Chinese glyph shapes onto Japanese or Traditional Chinese text.
+ */
+export function computeFontStack(fontFamily: EpubFontFamily): string | undefined {
   switch (fontFamily) {
     case 'publisher':
-      return 'inherit';
+      return undefined;
     case 'sans':
-      return 'system-ui, "Microsoft YaHei UI", "PingFang SC", sans-serif';
+      return 'Arial, "Helvetica Neue", sans-serif';
     case 'system_sans':
-      return 'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      return 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     case 'mono':
       return '"Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace';
     case 'serif':
     default:
-      return 'Georgia, "Noto Serif CJK SC", "Songti SC", "SimSun", serif';
+      return 'Georgia, serif';
   }
 }
 

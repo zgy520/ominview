@@ -13,7 +13,9 @@ import type {
 } from '../../types/epub';
 import { IconWinClose } from '../Icons';
 import { applyEpubThemeContrastGuard } from './epubContrast';
+import { formatInteger } from './epubFormat';
 import { computeFontStack } from './epubPagination';
+import { resolveBookLayout } from './epubWritingMode';
 
 export interface EpubSplitPaneProps {
   docId: number;
@@ -56,7 +58,7 @@ export function EpubSplitPane({
   onJumpMainToSplit,
   onClose,
 }: EpubSplitPaneProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
   const [splitChapter, setSplitChapter] = useState<EpubChapterContent | null>(null);
@@ -119,6 +121,11 @@ export function EpubSplitPane({
 
   const fontStack = computeFontStack(fontFamily);
   const publisherClass = styleMode === 'publisher' ? 'ov-epub-publisher' : '';
+  // The split pane always scrolls horizontally, so it follows the book's own text direction.
+  const contentDir = useMemo(
+    () => (resolveBookLayout(book).direction === 'rtl' ? 'rtl' : undefined),
+    [book],
+  );
 
   return (
     <section
@@ -148,7 +155,11 @@ export function EpubSplitPane({
           >
             {book.spine.map((sp) => (
               <option key={sp.index} value={sp.index}>
-                {chapterTitles.get(sp.index) ?? `${sp.index + 1}. ${sp.id}`}
+                {chapterTitles.get(sp.index) ??
+                  t('epub_viewer.split_chapter_fallback', {
+                    index: formatInteger(i18n.language, sp.index + 1),
+                    id: sp.id,
+                  })}
               </option>
             ))}
           </select>
@@ -211,6 +222,7 @@ export function EpubSplitPane({
             ref={articleRef}
             data-testid="epub-split-article"
             lang={book.language || undefined}
+            data-ov-dir={contentDir}
             data-ov-align={textAlign}
             data-ov-spacing={paragraphSpacing}
             data-ov-weight={fontWeight}

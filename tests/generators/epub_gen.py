@@ -793,6 +793,228 @@ def _build_media_av_sample(path: Path) -> None:
     )
 
 
+def _simple_nav(entries: list[tuple[str, str]]) -> bytes:
+    items = "\n".join(f'      <li><a href="{href}">{title}</a></li>' for href, title in entries)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc">
+    <ol>
+{items}
+    </ol>
+  </nav>
+</body>
+</html>
+""".encode("utf-8")
+
+
+def _build_rtl_arabic_horizontal(path: Path) -> None:
+    """Arabic book: RTL page progression but horizontal writing (must never auto-switch to vertical)."""
+    opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="ar" dir="rtl">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">omniview-qa-rtl-arabic-1</dc:identifier>
+    <dc:title>كتاب اختبار الاتجاه</dc:title>
+    <dc:creator>فريق الجودة</dc:creator>
+    <dc:language>ar</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="styles/book.css" media-type="text/css"/>
+    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="text/c2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine page-progression-direction="rtl">
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>
+""".encode("utf-8")
+
+    css = b"body { direction: rtl; text-align: justify; }\np.en { font-style: italic; }\n"
+    stems = [
+        "هذا كتاب تجريبي لاختبار اتجاه النص من اليمين إلى اليسار في قارئ الكتب الإلكترونية.",
+        "يجب أن تبقى الأسطر أفقية، وأن تبدأ الفقرات من الجهة اليمنى مع محاذاة متساوية للطرفين.",
+        "تحتوي هذه الفقرة على رقم ١٢٣٤ وكلمة OmniView لاختبار النص ثنائي الاتجاه داخل السطر.",
+    ]
+
+    def chapter(title: str, tag: str) -> bytes:
+        paras = "\n".join(
+            f"  <p>{tag}-{idx:02d}: {stems[idx % len(stems)]} {stems[(idx + 1) % len(stems)]}</p>"
+            for idx in range(1, 31)
+        )
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ar" lang="ar" dir="rtl">
+<head><title>{title}</title><link rel="stylesheet" type="text/css" href="../styles/book.css"/></head>
+<body>
+  <h1>{title}</h1>
+  <p class="en" dir="ltr">An English quotation keeps its own left-to-right direction.</p>
+{paras}
+</body>
+</html>
+""".encode("utf-8")
+
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/nav.xhtml", _simple_nav([("text/c1.xhtml", "الفصل الأول"), ("text/c2.xhtml", "الفصل الثاني")])),
+            ("OEBPS/styles/book.css", css),
+            ("OEBPS/text/c1.xhtml", chapter("الفصل الأول", "أ")),
+            ("OEBPS/text/c2.xhtml", chapter("الفصل الثاني", "ب")),
+        ],
+    )
+
+
+_EBPAJ_BOOK_STYLE = b"""@charset "UTF-8";
+@import url("style-reset.css");
+@import url("style-standard.css");
+"""
+_EBPAJ_RESET = b"html, body { margin: 0; padding: 0; }\n"
+_EBPAJ_STANDARD = b"""@charset "UTF-8";
+.hltr { -epub-writing-mode: horizontal-tb; -webkit-writing-mode: horizontal-tb; writing-mode: horizontal-tb; }
+.vrtl { -epub-writing-mode: vertical-rl; -webkit-writing-mode: vertical-rl; writing-mode: vertical-rl; }
+/* A vertical sidebar inside horizontal books must not flip the whole book. */
+.tate-sidebar { -epub-writing-mode: vertical-rl; writing-mode: vertical-rl; }
+p { margin: 0; text-indent: 1em; }
+"""
+
+
+def _build_ebpaj_ja(path: Path, vertical: bool) -> None:
+    """EBPAJ (電書協) template: the root class picks the writing mode from one shared stylesheet."""
+    root_class = "vrtl" if vertical else "hltr"
+    progression = "rtl" if vertical else "ltr"
+    label = "縦組み" if vertical else "横組み"
+    opf = f"""<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">omniview-qa-ebpaj-{root_class}</dc:identifier>
+    <dc:title>電書協テンプレート{label}テスト</dc:title>
+    <dc:creator>品質保証班</dc:creator>
+    <dc:language>ja</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="navigation-documents.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="book-style" href="style/book-style.css" media-type="text/css"/>
+    <item id="style-reset" href="style/style-reset.css" media-type="text/css"/>
+    <item id="style-standard" href="style/style-standard.css" media-type="text/css"/>
+    <item id="p-cover" href="xhtml/p-cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p-001" href="xhtml/p-001.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine page-progression-direction="{progression}">
+    <itemref idref="p-cover" linear="yes"/>
+    <itemref idref="p-001" linear="yes"/>
+  </spine>
+</package>
+""".encode("utf-8")
+
+    # The cover carries no root class, so detection has to look past it.
+    cover = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja">
+<head><title>表紙</title></head>
+<body><p><img src="../images/cover.png" alt="表紙"/></p></body>
+</html>
+""".encode("utf-8")
+
+    paras = "\n".join(
+        f"  <p>第{idx:02d}段落。<ruby>電子書籍<rt>でんししょせき</rt></ruby>の{label}を確認するための本文です。"
+        "行頭と行末、句読点の位置が正しく表示されることを確かめます。</p>"
+        for idx in range(1, 25)
+    )
+    body = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ja" class="{root_class}">
+<head>
+<meta charset="UTF-8"/>
+<title>本文</title>
+<link rel="stylesheet" type="text/css" href="../style/book-style.css"/>
+</head>
+<body class="p-text">
+  <h1>{label}の本文</h1>
+{paras}
+</body>
+</html>
+""".encode("utf-8")
+
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/navigation-documents.xhtml", _simple_nav([("xhtml/p-cover.xhtml", "表紙"), ("xhtml/p-001.xhtml", "本文")])),
+            ("OEBPS/images/cover.png", _sample_cover_png(64, 96)),
+            ("OEBPS/style/book-style.css", _EBPAJ_BOOK_STYLE),
+            ("OEBPS/style/style-reset.css", _EBPAJ_RESET),
+            ("OEBPS/style/style-standard.css", _EBPAJ_STANDARD),
+            ("OEBPS/xhtml/p-cover.xhtml", cover),
+            ("OEBPS/xhtml/p-001.xhtml", body),
+        ],
+    )
+
+
+def _build_hostile_css(path: Path) -> None:
+    """Malformed and hostile publisher CSS: unterminated blocks and remote fetches CSS can hide."""
+    opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">omniview-qa-hostile-css-1</dc:identifier>
+    <dc:title>Hostile CSS Sample</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="styles/tail.css" media-type="text/css"/>
+    <item id="ok" href="images/ok.png" media-type="image/png"/>
+    <item id="c1" href="text/c1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="c1"/>
+  </spine>
+</package>
+""".encode("utf-8")
+
+    # Ends inside an unterminated block whose last character is multibyte.
+    tail_css = (
+        ".hero { background-image: image-set(\"../images/ok.png\" 1x); }\n"
+        ".track1 { background-image: image-set(\"https://tracker.example/a.png\" 1x); }\n"
+        ".track2 { background: \\75 rl(https://tracker.example/b.png); }\n"
+        ".track3 { --bg: \"https://tracker.example/c.png\"; }\n"
+        ".track4 { background-image: image-set(var(--bg) 1x); }\n"
+        ".track5 { background-image: -webkit-image-set(\"https:\\\\\\\\tracker.example/e.png\" 1x); }\n"
+        ".cjk { font-family: 宋体"
+    ).encode("utf-8")
+
+    chapter = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<title>Hostile CSS</title>
+<link rel="stylesheet" type="text/css" href="../styles/tail.css"/>
+<style>p.lead { color: #b91c1c; } .unterminated {</style>
+</head>
+<body>
+  <h1 class="hero">Hostile CSS chapter still renders.</h1>
+  <p class="lead track1 track2 track3 track4 track5">Remote references hidden in CSS must never load.</p>
+  <p style="background-image: image-set('//tracker.example/d.png' 1x); color: #1d4ed8">Inline style with a hidden remote image.</p>
+  <p class="cjk">最后一个样式块没有闭合。</p>
+</body>
+</html>
+""".encode("utf-8")
+
+    _write_deterministic_epub(
+        path,
+        [
+            ("META-INF/container.xml", CONTAINER_XML),
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/nav.xhtml", _simple_nav([("text/c1.xhtml", "Hostile CSS")])),
+            ("OEBPS/styles/tail.css", tail_css),
+            ("OEBPS/images/ok.png", _sample_cover_png(16, 16)),
+            ("OEBPS/text/c1.xhtml", chapter),
+        ],
+    )
+
+
 def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
     _ = (profile, seed)
     epub_dir = out_dir / "epubs"
@@ -805,6 +1027,10 @@ def generate_epub_suite(out_dir: Path, profile: str, seed: int) -> list[dict]:
         ("vertical_ruby_cjk.epub", _build_vertical_ruby_cjk),
         ("oreilly_style_rich.epub", _build_oreilly_style_rich),
         ("media_av_sample.epub", _build_media_av_sample),
+        ("rtl_arabic_horizontal.epub", _build_rtl_arabic_horizontal),
+        ("ebpaj_vertical_ja.epub", lambda p: _build_ebpaj_ja(p, vertical=True)),
+        ("ebpaj_horizontal_ja.epub", lambda p: _build_ebpaj_ja(p, vertical=False)),
+        ("hostile_css.epub", _build_hostile_css),
     ]
     for name, fn in builders:
         target = epub_dir / name

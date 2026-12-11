@@ -1,5 +1,8 @@
 export type EpubLayoutMode = 'scroll' | 'single' | 'spread';
 export type EpubWritingMode = 'horizontal' | 'vertical';
+/** Whether the saved writing mode came from detection or from the reader's own choice. */
+export type EpubWritingModeSource = 'auto' | 'user';
+export type EpubTextDirection = 'ltr' | 'rtl';
 export type EpubVerticalStepMode = 'page' | 'line';
 export type EpubFontFamily = 'publisher' | 'serif' | 'sans' | 'system_sans' | 'mono';
 export type EpubParagraphSpacing = 'compact' | 'normal' | 'relaxed';
@@ -14,6 +17,7 @@ export interface EpubTabViewState {
   blockIndex: number;
   layout: EpubLayoutMode;
   writingMode: EpubWritingMode;
+  writingModeSource?: EpubWritingModeSource;
   verticalStepMode?: EpubVerticalStepMode;
   fontSize: number;
   lineHeight: number;
@@ -71,6 +75,10 @@ export interface EpubBookInfo {
   pub_date?: string;
   rights?: string;
   subjects?: string[];
+  /** Writing mode the publication declares: `horizontal-tb`, `vertical-rl` or `vertical-lr`. */
+  writing_mode_hint?: string | null;
+  /** Inline direction the publication declares: `ltr` or `rtl`. */
+  direction_hint?: string | null;
 }
 
 export interface EpubChapterContent {

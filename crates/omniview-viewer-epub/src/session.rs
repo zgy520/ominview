@@ -7,6 +7,7 @@ use crate::search::{
     build_context_snippet, extract_block_texts, extract_chapter_plain_text,
     search_epub_book_with_options, ChapterBlockCache, EpubSearchOptions, EpubSearchResponse,
 };
+use crate::writing_mode::{detect_layout_hints, EpubLayoutHints};
 use omniview_core::{
     AnchorCoordinate, AppError, AssetPayload, AssetProvider, BookmarkPreview, CancelToken,
     DocumentCapabilities, DocumentMetadata, DocumentSession, InvokeContext, OutlineNode,
@@ -14,7 +15,7 @@ use omniview_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const CHAPTER_CACHE_MAX_ITEMS: usize = 6;
 const CHAPTER_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -55,6 +56,13 @@ pub struct EpubBookInfo {
     pub rights: String,
     #[serde(default)]
     pub subjects: Vec<String>,
+    /// Principal writing mode the publication declares (`horizontal-tb`, `vertical-rl`,
+    /// `vertical-lr`); `None` when it declares none. The shell decides the actual layout.
+    #[serde(default)]
+    pub writing_mode_hint: Option<String>,
+    /// Inline direction the publication declares (`ltr` / `rtl`); `None` when it declares none.
+    #[serde(default)]
+    pub direction_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +147,8 @@ pub struct EpubViewerSession {
     package: EpubPackage,
     chapter_cache: Mutex<ChapterLruCache>,
     search_block_cache: ChapterBlockCache,
+    /// Computed on first `book_info()` so `doc_open` stays a pure container/OPF parse.
+    layout_hints: OnceLock<EpubLayoutHints>,
 }
 
 fn extract_heading_title(html: &str) -> Option<String> {
@@ -185,11 +195,15 @@ impl EpubViewerSession {
             package,
             chapter_cache: Mutex::new(ChapterLruCache::new()),
             search_block_cache: Mutex::new(HashMap::new()),
+            layout_hints: OnceLock::new(),
         })
     }
 
     pub fn book_info(&self) -> EpubBookInfo {
         let total_spine_bytes = self.package.spine.iter().map(|s| s.byte_len).sum();
+        let hints = self
+            .layout_hints
+            .get_or_init(|| detect_layout_hints(&self.archive, &self.package));
         EpubBookInfo {
             title: self.package.title.clone(),
             author: self.package.author.clone(),
@@ -211,16 +225,9 @@ impl EpubViewerSession {
             pub_date: self.package.pub_date.clone(),
             rights: self.package.rights.clone(),
             subjects: self.package.subjects.clone(),
+            writing_mode_hint: hints.writing_mode.clone(),
+            direction_hint: hints.direction.clone(),
         }
-    }
-
-    fn chapter_title_for(&self, spine_index: usize, fallback_id: &str) -> String {
-        self.package
-            .toc
-            .iter()
-            .find(|t| t.spine_index == spine_index)
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| fallback_id.to_string())
     }
 
     pub fn read_chapter(&self, spine_index: usize) -> Result<EpubChapterContent, AppError> {
@@ -508,7 +515,6 @@ impl DocumentSession for EpubViewerSession {
             let raw_text = decode_text_bytes(&raw_bytes);
             let sanitized = sanitize_chapter_html(&raw_text, &item.href);
             let blocks = extract_block_texts(&sanitized);
-            let ch_title = self.chapter_title_for(target_spine, &item.id);
             let matched_block = blocks
                 .iter()
                 .find(|(idx, _)| *idx == target_block)
@@ -528,13 +534,10 @@ impl DocumentSession for EpubViewerSession {
                 }
                 None => String::new(),
             };
-            let preview = if snippet.is_empty() {
-                ch_title
-            } else {
-                format!("{ch_title} — {snippet}")
-            };
+            // Only the excerpt: the shell shows the bookmark title (which names the chapter) and
+            // formats any surrounding text from its own locale dictionaries.
             out.push(BookmarkPreview {
-                preview: Some(preview),
+                preview: (!snippet.is_empty()).then_some(snippet),
                 stale: false,
             });
         }

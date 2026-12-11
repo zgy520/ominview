@@ -718,6 +718,41 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
     epub.unmount();
 
+    // Right-to-left horizontal book (content direction flag) in scroll and paginated layouts.
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+      title: `كتاب ${LONG_KEY} ${LONG_WORDS}`,
+      author: LONG_ID,
+      language: 'ar',
+      page_progression: 'rtl',
+      direction_hint: 'rtl',
+      spine_count: 1,
+      spine: [{ index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' }],
+      toc: [{ title: `الفصل ${LONG_KEY}${LONG_ID}`, level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
+    });
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+      spine_index: 0,
+      title: `الفصل ${LONG_KEY}${LONG_ID}`,
+      href: 'OEBPS/ch1.xhtml',
+      html: `<h1 data-ov-block="0">عنوان طويل ${LONG_KEY}</h1><p data-ov-block="1">نص عربي ${LONG_VALUE}</p><pre data-ov-block="2">${LONG_KEY}${LONG_VALUE}</pre><p dir="ltr" data-ov-block="3">${LONG_WORDS}</p>`,
+      prev_index: null,
+      next_index: null,
+    });
+    const rtl = await renderWithI18n(
+      <EpubViewer tab={{ ...textTab(521, `${LONG_KEY}-rtl.epub`, 'epub'), viewer_kind: 'epub' }} />,
+    );
+    expect(await screen.findByText(/عنوان طويل/)).toBeInTheDocument();
+    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByText('Single Page'));
+    expect(await screen.findByTestId('epub-paginated-track')).toBeInTheDocument();
+    expect(screen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
+    assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('epub-toc-toggle-btn'));
+    expect(await screen.findByTestId('epub-toc-sidebar')).toBeInTheDocument();
+    assertNoLayoutViolations();
+    rtl.unmount();
+
     vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
       width: 1600,
       height: 1200,

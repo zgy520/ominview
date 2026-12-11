@@ -56,6 +56,8 @@ import {
   type VerticalLineAnchor,
 } from './epub/epubPagination';
 import { useEpubNavigationHistory } from './epub/useEpubNavigationHistory';
+import { formatInteger, formatPercent } from './epub/epubFormat';
+import { reconcileSavedWritingMode, resolveBookLayout } from './epub/epubWritingMode';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { printReaderArticle } from '../utils/readerPrint';
 import { registerViewerFlusher } from '../utils/viewerFlush';
@@ -76,9 +78,11 @@ import type {
   EpubStyleMode,
   EpubTabViewState,
   EpubTextAlign,
+  EpubTextDirection,
   EpubTocItem,
   EpubVerticalStepMode,
   EpubWritingMode,
+  EpubWritingModeSource,
 } from '../types/engine';
 
 interface EpubViewerProps {
@@ -410,13 +414,15 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     anchor: VerticalLineAnchor;
     targetStepMode: EpubVerticalStepMode;
   } | null>(null);
-  const userOverrodeWritingModeRef = useRef<{ docId: number; overridden: boolean }>({
+  const writingModeSourceRef = useRef<{ docId: number; source?: EpubWritingModeSource }>({
     docId: tab.doc_id,
-    overridden: false,
+    source: savedView?.writingModeSource,
   });
-  if (userOverrodeWritingModeRef.current.docId !== tab.doc_id) {
-    userOverrodeWritingModeRef.current = { docId: tab.doc_id, overridden: false };
+  if (writingModeSourceRef.current.docId !== tab.doc_id) {
+    writingModeSourceRef.current = { docId: tab.doc_id, source: savedView?.writingModeSource };
   }
+  // Inline direction of the book text for horizontal layouts (right-to-left scripts).
+  const [textDirection, setTextDirection] = useState<EpubTextDirection>('ltr');
 
   const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
   const padPx = MARGIN_VALUES[marginLevel] ?? 40;
@@ -489,6 +495,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       blockIndex: s.blockIndex,
       layout: s.layout,
       writingMode: s.writingMode,
+      ...(writingModeSourceRef.current.source
+        ? { writingModeSource: writingModeSourceRef.current.source }
+        : {}),
       verticalStepMode: s.verticalStepMode,
       fontSize: s.fontSize,
       lineHeight: s.lineHeight,
@@ -800,10 +809,21 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         const curSaved =
           getViewerState<EpubTabViewState>(tab.doc_id) ??
           parsePersistedEpubState(initialMetaRef.current.viewState);
-        if (!curSaved && info.page_progression === 'rtl') {
-          setWritingMode('vertical');
-          setLayout('single');
-          setVerticalStepMode('page');
+        const autoLayout = resolveBookLayout(info);
+        setTextDirection(autoLayout.direction);
+        if (!curSaved) {
+          writingModeSourceRef.current.source = 'auto';
+          if (autoLayout.writingMode === 'vertical') {
+            setWritingMode('vertical');
+            setLayout('single');
+            setVerticalStepMode('page');
+          }
+        } else {
+          const corrected = reconcileSavedWritingMode(curSaved, autoLayout);
+          if (corrected) {
+            writingModeSourceRef.current.source = 'auto';
+            setWritingMode(corrected);
+          }
         }
 
         let startSpine = curSaved?.spineIndex ?? 0;
@@ -817,19 +837,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           startBlock = resolved.block_index;
           startFragment = resolved.fragment ?? null;
         }
-        const loaded = await loadChapter(startSpine, startBlock, startFragment);
-        if (
-          !cancelled &&
-          !curSaved &&
-          !userOverrodeWritingModeRef.current.overridden &&
-          loaded &&
-          info.page_progression !== 'rtl' &&
-          /(?:^|[;{]\s*)(?:-webkit-)?writing-mode\s*:\s*vertical-rl\b/i.test(loaded.css ?? '')
-        ) {
-          setWritingMode('vertical');
-          setLayout('single');
-          setVerticalStepMode('page');
-        }
+        await loadChapter(startSpine, startBlock, startFragment);
       } catch (err) {
         if (cancelled) return;
         setLoadError({
@@ -1042,7 +1050,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       return edge;
     };
 
-    const findPendingTarget = (): HTMLElement | null => {
+    // A pending block/fragment target, or `'start'` for an explicit jump to the top of the
+    // chapter (block 0: TOC entry, history step, first figure; or a fragment that is missing).
+    const findPendingTarget = (): HTMLElement | 'start' | null => {
       if (!ownsPending) return null;
       pendingTargetSpineRef.current = null;
       if (pendingFragmentRef.current) {
@@ -1053,15 +1063,14 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         if (!found) {
           setMissingAnchorToast(true);
         }
-        return found;
+        return found ?? 'start';
       }
-      if (pendingBlockRef.current !== null && pendingBlockRef.current > 0) {
-        const blk = pendingBlockRef.current;
-        pendingBlockRef.current = null;
+      const blk = pendingBlockRef.current;
+      pendingBlockRef.current = null;
+      if (blk !== null && blk > 0) {
         return article.querySelector<HTMLElement>(`[data-ov-block="${blk}"]`);
       }
-      pendingBlockRef.current = null;
-      return null;
+      return blk === 0 ? 'start' : null;
     };
 
     const liveW = stage.clientWidth || stageSize.w;
@@ -1091,10 +1100,12 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         !pendingTarget && !pageEdge && reflowChanged && stableBlk > 0
           ? article.querySelector<HTMLElement>(`[data-ov-block="${stableBlk}"]`)
           : null;
-      if (pendingTarget) {
+      if (pendingTarget instanceof HTMLElement) {
         focusElementInStage(pendingTarget, count, pageStride, false);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride, false);
+      } else if (pendingTarget === 'start') {
+        scrollToPage(0, pageStride, false);
       } else if (hasMeasuredElement(reflowAnchor)) {
         focusElementInStage(reflowAnchor, count, pageStride, true);
       } else {
@@ -1123,10 +1134,12 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         !pendingTarget && !pageEdge && reflowChanged && blockIndexRef.current > 0
           ? article.querySelector<HTMLElement>(`[data-ov-block="${blockIndexRef.current}"]`)
           : null;
-      if (pendingTarget) {
+      if (pendingTarget instanceof HTMLElement) {
         focusElementInStage(pendingTarget, count, pageStride);
       } else if (pageEdge === 'end') {
         scrollToPage(count - 1, pageStride);
+      } else if (pendingTarget === 'start') {
+        scrollToPage(0, pageStride);
       } else if (pendingRestore) {
         const dist = resolveVerticalAnchorDistance(article, pendingRestore.anchor);
         if (dist !== null) {
@@ -1170,15 +1183,22 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     } else {
       setTrackWidth(null);
       setTotalPages(1);
-      takePageEdge();
+      const pageEdge = takePageEdge();
       const pendingRestore =
         pendingVerticalRestoreRef.current?.spineIndex === chapter.spine_index
           ? pendingVerticalRestoreRef.current
           : null;
       pendingVerticalRestoreRef.current = null;
       const pendingTarget = findPendingTarget();
-      if (pendingTarget) {
+      if (pendingTarget instanceof HTMLElement) {
         pendingTarget.scrollIntoView?.({ block: 'start' });
+      } else if (pageEdge === 'end' && writingMode === 'horizontal') {
+        // Continuing backwards from the next chapter (PageUp at its top).
+        stage.scrollLeft = 0;
+        stage.scrollTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      } else if (pendingTarget === 'start') {
+        stage.scrollTop = 0;
+        stage.scrollLeft = 0;
       } else if (pendingRestore && writingMode === 'vertical') {
         const dist = resolveVerticalAnchorDistance(article, pendingRestore.anchor);
         const pageStride = Math.max(200, stage.clientWidth || stageSize.w);
@@ -1721,9 +1741,16 @@ export function EpubViewer({ tab }: EpubViewerProps) {
 
   const handleAddBookmark = useCallback(
     async (targetSpine: number, targetBlock: number, charOffset = 0, customLabel?: string) => {
-      const chTitle = chapter?.title || `Ch ${targetSpine + 1}`;
+      const chTitle =
+        chapter?.title ||
+        t('epub_viewer.bookmark_untitled_chapter', {
+          index: formatInteger(i18n.language, targetSpine + 1),
+        });
       const title = customLabel?.trim()
-        ? `${chTitle} — ${customLabel.trim().slice(0, 48)}`
+        ? t('epub_viewer.bookmark_title_with_excerpt', {
+            chapter: chTitle,
+            excerpt: customLabel.trim().slice(0, 48),
+          })
         : chTitle;
       const saved = await engineClient.docUpsertBookmark(tab.doc_id, null, title, {
         kind: 'epub_cfi',
@@ -1735,7 +1762,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         return [...filtered, saved];
       });
     },
-    [tab.doc_id, chapter?.title],
+    [tab.doc_id, chapter?.title, t, i18n.language],
   );
 
   const handleSelectBookmark = useCallback(
@@ -1811,7 +1838,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       if (delta > 0 && chapter.next_index !== null) {
         void loadChapter(chapter.next_index, 0, null, 'start');
       } else if (delta < 0 && chapter.prev_index !== null) {
-        void loadChapter(chapter.prev_index, 0, null, 'end');
+        // Horizontal scroll mode treats this as "previous chapter" (opened at its start);
+        // paging layouts continue from the previous chapter's last page.
+        const scrollMode = !isPaginated && !isFixedLayout && writingMode === 'horizontal';
+        void loadChapter(chapter.prev_index, 0, null, scrollMode ? 'start' : 'end');
       }
     },
     [
@@ -1828,6 +1858,34 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       scrollToPage,
       scrollToVerticalPixel,
     ],
+  );
+
+  /**
+   * Horizontal scroll mode: scroll one screen (keeping one line of overlap). At the end of the
+   * chapter, continue at the start of the next one; at the top, at the end of the previous one.
+   */
+  const scrollByScreen = useCallback(
+    (delta: number) => {
+      const stage = stageRef.current;
+      if (!stage || !chapter) return;
+      const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      if (delta > 0 && stage.scrollTop >= maxScroll - 2) {
+        if (chapter.next_index !== null) {
+          void loadChapter(chapter.next_index, 0, null, 'start');
+        }
+        return;
+      }
+      if (delta < 0 && stage.scrollTop <= 2) {
+        if (chapter.prev_index !== null) {
+          void loadChapter(chapter.prev_index, 0, null, 'end');
+        }
+        return;
+      }
+      const overlap = Math.round(fontSize * lineHeight);
+      const step = Math.max(40, stage.clientHeight - overlap);
+      stage.scrollTop = Math.max(0, Math.min(maxScroll, stage.scrollTop + delta * step));
+    },
+    [chapter, fontSize, lineHeight, loadChapter],
   );
 
   const stepVerticalLines = useCallback(
@@ -1959,7 +2017,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       stage.scrollLeft = 0;
     }
     setTrackWidth(null);
-    userOverrodeWritingModeRef.current.overridden = true;
+    writingModeSourceRef.current.source = 'user';
     setWritingMode(nextMode);
     if (nextMode === 'vertical' && verticalStepMode === 'page' && layout === 'scroll') {
       setLayout('single');
@@ -2002,9 +2060,15 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           return;
         }
       }
+      const horizontalScroll = !isPaginated && !isFixedLayout && writingMode === 'horizontal';
       if (e.key === ' ' && (isPaginated || isFixedLayout)) {
         e.preventDefault();
         stepPageOrChapter(e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (e.key === ' ' && horizontalScroll) {
+        e.preventDefault();
+        scrollByScreen(e.shiftKey ? -1 : 1);
         return;
       }
       if (e.altKey && e.key === 'ArrowLeft') {
@@ -2024,12 +2088,20 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       }
       if (e.key === 'PageDown') {
         e.preventDefault();
-        stepPageOrChapter(1);
+        if (horizontalScroll) {
+          scrollByScreen(1);
+        } else {
+          stepPageOrChapter(1);
+        }
         return;
       }
       if (e.key === 'PageUp') {
         e.preventDefault();
-        stepPageOrChapter(-1);
+        if (horizontalScroll) {
+          scrollByScreen(-1);
+        } else {
+          stepPageOrChapter(-1);
+        }
         return;
       }
       if (e.key === 'ArrowRight') {
@@ -2079,6 +2151,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   }, [
     stepPageOrChapter,
     stepVerticalLines,
+    scrollByScreen,
     writingMode,
     verticalStepMode,
     isPaginated,
@@ -2440,6 +2513,8 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   ];
 
   const publisherClass = styleMode === 'publisher' ? 'ov-epub-publisher' : '';
+  // Right-to-left text in horizontal layouts; page order stays left-to-right for now.
+  const contentDir = writingMode === 'horizontal' && textDirection === 'rtl' ? 'rtl' : undefined;
   const isLargeChapterScroll = !isPaginated && (chapter?.html.length ?? 0) >= 350_000;
   const intraChapterProgress = isPaginated
     ? (pageIndex + 1) / Math.max(1, totalPages)
@@ -2457,19 +2532,33 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     setSearchQuery(nextQ);
   };
 
+  const locale = i18n.language;
+  const chapterProgressLabel = book
+    ? t('epub_viewer.chapter_progress', {
+        current: formatInteger(locale, spineIndex + 1),
+        total: formatInteger(locale, book.spine_count),
+      })
+    : '';
+  const pageIndicatorLabel = t('epub_viewer.page_indicator', {
+    current: formatInteger(locale, pageIndex + 1),
+    total: formatInteger(locale, totalPages),
+  });
+  const bookProgressLabel = formatPercent(locale, bookProgressPct);
+  const liveLocationLabel = chapter
+    ? t('epub_viewer.live_location', { progress: chapterProgressLabel, title: chapter.title })
+    : '';
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {processedCss && <style data-testid="epub-publisher-style">{processedCss}</style>}
       {chapter && book && (
         <div data-testid="epub-live-status" className="sr-only" aria-live="polite">
-          {t('epub_viewer.chapter_progress', {
-            current: spineIndex + 1,
-            total: book.spine_count,
-          })}{' '}
-          — {chapter.title}
           {isPaginated
-            ? ` — ${t('epub_viewer.page_indicator', { current: pageIndex + 1, total: totalPages })}`
-            : ''}
+            ? t('epub_viewer.live_location_page', {
+                location: liveLocationLabel,
+                page: pageIndicatorLabel,
+              })
+            : liveLocationLabel}
         </div>
       )}
 
@@ -2627,7 +2716,10 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-medium text-[var(--ov-fg)]/80">
                   {book.title && book.title !== chapter.title
-                    ? `${book.title} · ${chapter.title}`
+                    ? t('epub_viewer.book_chapter_title', {
+                        book: book.title,
+                        chapter: chapter.title,
+                      })
                     : chapter.title}
                 </span>
                 {chapter.linear === false && (
@@ -2641,8 +2733,12 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               </div>
               <span className="ov-num shrink-0 font-mono text-[10px]">
                 {isPaginated
-                  ? `${pageIndex + 1} / ${totalPages} · ${bookProgressPct}%`
-                  : `${bookProgressPct}%`}
+                  ? t('epub_viewer.page_progress_compact', {
+                      current: formatInteger(locale, pageIndex + 1),
+                      total: formatInteger(locale, totalPages),
+                      percent: bookProgressLabel,
+                    })
+                  : bookProgressLabel}
               </span>
             </div>
           )}
@@ -2806,6 +2902,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-testid="epub-chapter-article"
                   data-ov-print-root=""
                   lang={book?.language || undefined}
+                  data-ov-dir={contentDir}
                   data-ov-align={textAlign}
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
@@ -2884,6 +2981,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   data-testid="epub-chapter-article"
                   data-ov-print-root=""
                   lang={book?.language || undefined}
+                  data-ov-dir={contentDir}
                   data-ov-align={textAlign}
                   data-ov-hyphens={hyphens ? 'auto' : 'manual'}
                   data-ov-measure={measureWidth}
@@ -3000,7 +3098,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
         <div
           data-testid="epub-progress-bar"
           className="h-[2px] w-full shrink-0 bg-[var(--ov-border-subtle)]/40"
-          title={`${bookProgressPct}%`}
+          title={bookProgressLabel}
           aria-hidden="true"
         >
           <div
@@ -3069,7 +3167,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
           const title = book?.title || tab.metadata.title;
           const chTitle = chapter?.title || '';
           const cfi = formatEpubCfi(spineIndex, m.blockIndex, m.charOffset);
-          void navigator.clipboard?.writeText(`“${m.text}” — ${title} (${chTitle}) [${cfi}]`);
+          void navigator.clipboard?.writeText(
+            t('epub_viewer.citation_format', { text: m.text, title, chapter: chTitle, cfi }),
+          );
         }}
         onSearchSelection={(txt) => {
           setSearchOpen(true);
@@ -3151,10 +3251,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
               </button>
               {isPaginated && (
                 <span className="ov-num px-1.5 font-mono text-[11px] text-[var(--ov-muted)]">
-                  {t('epub_viewer.page_indicator', {
-                    current: pageIndex + 1,
-                    total: totalPages,
-                  })}
+                  {pageIndicatorLabel}
                 </span>
               )}
               <button
@@ -3216,7 +3313,9 @@ export function EpubViewer({ tab }: EpubViewerProps) {
                   fxlZoom === 'fit' ? 'ov-seg-item-active' : ''
                 }`}
               >
-                {fxlZoom === 'fit' ? 'Fit' : `${Math.round(fxlZoom * 100)}%`}
+                {fxlZoom === 'fit'
+                  ? t('epub_viewer.fxl_zoom_fit_short')
+                  : formatPercent(locale, fxlZoom * 100)}
               </button>
               <button
                 type="button"
@@ -3403,17 +3502,12 @@ export function EpubViewer({ tab }: EpubViewerProps) {
       <ViewerStatusItems>
         {book && (
           <>
-            <span className="ov-num font-mono text-[11px]">
-              {t('epub_viewer.chapter_progress', {
-                current: new Intl.NumberFormat(i18n.language).format(spineIndex + 1),
-                total: new Intl.NumberFormat(i18n.language).format(book.spine_count),
-              })}
-            </span>
+            <span className="ov-num font-mono text-[11px]">{chapterProgressLabel}</span>
             <span
               data-testid="epub-progress-percent"
               className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
             >
-              {bookProgressPct}%
+              {bookProgressLabel}
             </span>
           </>
         )}

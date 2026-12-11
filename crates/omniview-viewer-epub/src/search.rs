@@ -637,6 +637,7 @@ mod tests {
             pub_date: "2026-01-01".into(),
             rights: "CC-BY".into(),
             subjects: vec!["Rust".into()],
+            primary_writing_mode: None,
             font_obfuscation: HashMap::new(),
         };
 

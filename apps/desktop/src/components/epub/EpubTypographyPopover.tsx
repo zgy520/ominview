@@ -10,6 +10,7 @@ import type {
   EpubWritingMode,
 } from '../../types/epub';
 import { DEFAULT_EPUB_FONT_SIZE, LINE_HEIGHTS, MARGIN_VALUES } from './epubPagination';
+import { formatDecimal, formatInteger } from './epubFormat';
 
 interface EpubTypographyPopoverProps {
   fontSize: number;
@@ -74,7 +75,8 @@ export function EpubTypographyPopover({
   onChangeWritingMode,
   onChangeVerticalStepMode,
 }: EpubTypographyPopoverProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const locale = i18n.language;
   const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
   const padPx = MARGIN_VALUES[marginLevel] ?? 40;
 
@@ -117,7 +119,7 @@ export function EpubTypographyPopover({
               onClick={() => onChangeFontSize(() => DEFAULT_EPUB_FONT_SIZE)}
               className="ov-num px-2 font-mono text-[11px] hover:text-[var(--ov-fg)]"
             >
-              {fontSize}
+              {formatInteger(locale, fontSize)}
             </button>
             <button
               type="button"
@@ -157,14 +159,20 @@ export function EpubTypographyPopover({
           onClick={onCycleLineHeight}
           className="rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1.5 text-center transition-colors hover:bg-[var(--ov-popover-hover)]"
         >
-          {t('epub_viewer.line_height')} · {lineHeight}
+          {t('epub_viewer.setting_value', {
+            label: t('epub_viewer.line_height'),
+            value: formatDecimal(locale, lineHeight),
+          })}
         </button>
         <button
           type="button"
           onClick={onCycleMargin}
           className="rounded-md border border-[var(--ov-border)] bg-[var(--ov-surface)] px-2 py-1.5 text-center transition-colors hover:bg-[var(--ov-popover-hover)]"
         >
-          {t('epub_viewer.margin')} · {padPx}px
+          {t('epub_viewer.setting_value', {
+            label: t('epub_viewer.margin'),
+            value: t('epub_viewer.value_px', { value: formatInteger(locale, padPx) }),
+          })}
         </button>
       </div>
 

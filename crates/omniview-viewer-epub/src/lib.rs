@@ -7,6 +7,7 @@ pub mod provider;
 pub mod sanitize;
 pub mod search;
 pub mod session;
+pub mod writing_mode;
 
 pub use opf::{EpubSpineItem, EpubTocItem};
 pub use provider::EpubViewerProvider;

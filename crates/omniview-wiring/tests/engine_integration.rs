@@ -867,11 +867,10 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         )
         .expect("upsert epub bookmark");
     assert!(!bm.stale);
-    assert!(bm
-        .preview
-        .as_deref()
-        .unwrap_or("")
-        .contains("Paragraph A for CFI checkpoint testing"));
+    let bm_preview = bm.preview.as_deref().unwrap_or("");
+    assert!(bm_preview.contains("Paragraph A for CFI checkpoint testing"));
+    // Excerpt only: the shell formats any surrounding text from its own dictionaries.
+    assert!(!bm_preview.contains(" — "));
 
     let ch1 = engine
         .epub_read_chapter(std_doc.doc_id, 0)
@@ -929,6 +928,8 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         .epub_get_book_info(vert_doc.doc_id)
         .expect("vert info");
     assert_eq!(vert_info.page_progression, "rtl");
+    // No root styling: the shell infers vertical writing from RTL progression + CJK language.
+    assert_eq!(vert_info.writing_mode_hint, None);
     let vert_ch = engine
         .epub_read_chapter(vert_doc.doc_id, 0)
         .expect("read vert ch1");
@@ -988,7 +989,66 @@ fn opens_python_generated_epubs_sanitizes_xss_preserves_ruby_and_restores_cfi() 
         engine.doc_close(rich_doc.doc_id).expect("close rich");
     }
 
-    // 6. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
+    // 6. Writing-mode / direction signals declared by the publication itself
+    let layout_hints = |name: &str| -> Option<(String, Option<String>, Option<String>)> {
+        let path = epub_dir.join(name);
+        if !path.exists() {
+            return None;
+        }
+        let uri = uri_from_local_path(&path).expect("hint uri");
+        let doc = engine.doc_open(uri.as_str()).expect("open hint epub");
+        let info = engine.epub_get_book_info(doc.doc_id).expect("hint info");
+        engine.doc_close(doc.doc_id).expect("close hint epub");
+        Some((
+            info.page_progression,
+            info.writing_mode_hint,
+            info.direction_hint,
+        ))
+    };
+    if let Some(arabic) = layout_hints("rtl_arabic_horizontal.epub") {
+        assert_eq!(arabic, ("rtl".to_string(), None, Some("rtl".to_string())));
+    }
+    if let Some(vertical) = layout_hints("ebpaj_vertical_ja.epub") {
+        assert_eq!(
+            vertical,
+            ("rtl".to_string(), Some("vertical-rl".to_string()), None)
+        );
+    }
+    if let Some(horizontal) = layout_hints("ebpaj_horizontal_ja.epub") {
+        assert_eq!(
+            horizontal,
+            ("ltr".to_string(), Some("horizontal-tb".to_string()), None)
+        );
+    }
+
+    // 7. Malformed / hostile publisher CSS: chapter still loads and nothing remote survives
+    let hostile_path = epub_dir.join("hostile_css.epub");
+    if hostile_path.exists() {
+        let hostile_uri = uri_from_local_path(&hostile_path).expect("hostile uri");
+        let hostile_doc = engine
+            .doc_open(hostile_uri.as_str())
+            .expect("open hostile epub");
+        let ch = engine
+            .epub_read_chapter(hostile_doc.doc_id, 0)
+            .expect("unterminated CSS blocks must not fail the chapter");
+        assert!(ch.html.contains("Hostile CSS chapter still renders."));
+        assert!(
+            !ch.css.contains("tracker.example"),
+            "css leaked: {}",
+            ch.css
+        );
+        assert!(
+            !ch.html.contains("tracker.example"),
+            "html leaked: {}",
+            ch.html
+        );
+        assert!(ch.css.contains("omniview-epub://res/OEBPS/images/ok.png"));
+        assert!(ch.css.contains("color: #b91c1c;"));
+        assert!(ch.css.contains("font-family: 宋体;"));
+        engine.doc_close(hostile_doc.doc_id).expect("close hostile");
+    }
+
+    // 8. Reopen standard EPUB on fresh engine instance -> CFI anchor restored
     drop(engine);
     let engine2 = new_engine(host, sink).expect("reinit");
     let reopened = engine2.doc_open(std_uri.as_str()).expect("reopen std");

@@ -1,7 +1,7 @@
 use chardetng::EncodingDetector;
 use encoding_rs::Encoding;
 use omniview_core::{AppError, ReadSeek, ResourceHandle};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,12 @@ pub struct EpubArchive {
     inner: Mutex<ArchiveKind>,
     index_ci: HashMap<String, String>,
     sizes_ci: Mutex<HashMap<String, u64>>,
+    /// Uncompressed bytes of the distinct entries inflated so far (zip-bomb guard).
     cumulative_unpacked: AtomicU64,
+    /// Entries already counted in `cumulative_unpacked`; re-reading an evicted or uncacheable
+    /// entry (e.g. every Range request of a large video) must not count again.
+    counted_entries: Mutex<HashSet<String>>,
+    total_unpacked_cap: u64,
     cache: Mutex<EntryLruCache>,
 }
 
@@ -112,6 +117,8 @@ impl EpubArchive {
             index_ci,
             sizes_ci: Mutex::new(HashMap::new()),
             cumulative_unpacked: AtomicU64::new(0),
+            counted_entries: Mutex::new(HashSet::new()),
+            total_unpacked_cap: MAX_TOTAL_UNCOMPRESSED_BYTES,
             cache: Mutex::new(EntryLruCache::new()),
         })
     }
@@ -164,6 +171,26 @@ impl EpubArchive {
         self.read_entry_arc_with_limit(raw_path, MAX_RESOURCE_ENTRY_BYTES)
     }
 
+    /// Reads at most `limit` bytes from the start of an entry without inflating the rest, e.g. to
+    /// sniff a document's `<html>` / `<body>` attributes. Served from the entry cache when present.
+    pub fn read_entry_prefix(&self, raw_path: &str, limit: usize) -> Result<Vec<u8>, AppError> {
+        let normalized = normalize_archive_path(raw_path)
+            .ok_or_else(|| AppError::invalid_uri(&format!("epub path: {raw_path}")))?;
+        let cache_key = normalized.to_ascii_lowercase();
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(hit) = cache.get(&cache_key) {
+                return Ok(hit[..hit.len().min(limit)].to_vec());
+            }
+        }
+        let actual_name = self.index_ci.get(&cache_key).cloned().unwrap_or(normalized);
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        match &mut *guard {
+            ArchiveKind::Memory(z) => read_zip_entry_prefix(z, &actual_name, limit),
+            ArchiveKind::Stream(z) => read_zip_entry_prefix(z, &actual_name, limit),
+        }
+    }
+
     fn read_entry_arc_with_limit(
         &self,
         raw_path: &str,
@@ -188,14 +215,26 @@ impl EpubArchive {
                 ArchiveKind::Stream(z) => read_zip_entry(z, &actual_name, max_bytes)?,
             }
         };
-        let next_total = self
-            .cumulative_unpacked
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed)
-            .saturating_add(bytes.len() as u64);
-        if next_total > MAX_TOTAL_UNCOMPRESSED_BYTES {
-            return Err(AppError::corrupted_document(
-                "epub total uncompressed size exceeds cap",
-            ));
+        {
+            let mut counted = self
+                .counted_entries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !counted.contains(&cache_key) {
+                // Serialized by the `counted` lock, so check-then-add cannot race.
+                let next_total = self
+                    .cumulative_unpacked
+                    .load(Ordering::Relaxed)
+                    .saturating_add(bytes.len() as u64);
+                if next_total > self.total_unpacked_cap {
+                    return Err(AppError::corrupted_document(
+                        "epub total uncompressed size exceeds cap",
+                    ));
+                }
+                self.cumulative_unpacked
+                    .store(next_total, Ordering::Relaxed);
+                counted.insert(cache_key.clone());
+            }
         }
         let arc: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -239,6 +278,35 @@ fn read_zip_entry<R: Read + Seek>(
         )));
     }
     Ok(out)
+}
+
+fn read_zip_entry_prefix<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    limit: usize,
+) -> Result<Vec<u8>, AppError> {
+    let entry = archive
+        .by_name(name)
+        .map_err(|_| AppError::file_not_found(name))?;
+    let mut out = Vec::with_capacity(limit.min(entry.size() as usize));
+    entry
+        .take(limit as u64)
+        .read_to_end(&mut out)
+        .map_err(|e| AppError::corrupted_document(format!("read zip entry {name}: {e}")))?;
+    Ok(out)
+}
+
+/// Drops an incomplete UTF-8 sequence cut off at the end of a byte prefix, so a truncated read
+/// still decodes as UTF-8 instead of falling back to charset guessing.
+pub fn trim_partial_utf8_tail(bytes: &mut Vec<u8>) {
+    if matches!(Encoding::for_bom(bytes), Some((enc, _)) if enc != encoding_rs::UTF_8) {
+        return;
+    }
+    if let Err(err) = std::str::from_utf8(bytes) {
+        if err.error_len().is_none() {
+            bytes.truncate(err.valid_up_to());
+        }
+    }
 }
 
 /// Decodes XML/XHTML/CSS bytes into UTF-8 honoring BOM, XML `encoding="..."`,
@@ -513,5 +581,65 @@ mod tests {
 
         let archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
         assert!(archive.has_entry("images/eq-10004.png"));
+    }
+
+    #[test]
+    fn counts_each_entry_once_toward_the_uncompressed_cap() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        struct MemHandle(Vec<u8>);
+        impl ResourceHandle for MemHandle {
+            fn uri(&self) -> &omniview_core::ResourceUri {
+                unreachable!()
+            }
+            fn try_local_path(&self) -> Option<&std::path::Path> {
+                None
+            }
+            fn size_bytes(&self) -> Option<u64> {
+                Some(self.0.len() as u64)
+            }
+            fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+            fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+                Ok(Box::new(Cursor::new(self.0.clone())))
+            }
+        }
+
+        // Above the 8 MiB per-entry cache limit, so every read inflates the entry again,
+        // exactly like the Range requests a <video> issues while seeking.
+        const VIDEO_BYTES: usize = 9 * 1024 * 1024;
+        let mut buf = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let chunk = vec![0u8; 1024 * 1024];
+            for name in ["Video/a.webm", "Video/b.webm"] {
+                w.start_file(name, opts).unwrap();
+                for _ in 0..(VIDEO_BYTES / chunk.len()) {
+                    w.write_all(&chunk).unwrap();
+                }
+            }
+            w.finish().unwrap();
+        }
+
+        let mut archive = EpubArchive::open(Arc::new(MemHandle(buf))).unwrap();
+        archive.total_unpacked_cap = 12 * 1024 * 1024;
+        for _ in 0..5 {
+            let video = archive.read_resource_arc("Video/a.webm").unwrap();
+            assert_eq!(video.len(), VIDEO_BYTES);
+        }
+        assert_eq!(
+            archive.cumulative_unpacked.load(Ordering::Relaxed),
+            VIDEO_BYTES as u64
+        );
+
+        // A distinct entry still counts, so a genuine zip bomb keeps hitting the cap,
+        // and a failed read must not let the next attempt through.
+        assert!(archive.read_resource_arc("Video/b.webm").is_err());
+        assert!(archive.read_resource_arc("Video/b.webm").is_err());
+        assert!(archive.read_resource_arc("Video/a.webm").is_ok());
     }
 }

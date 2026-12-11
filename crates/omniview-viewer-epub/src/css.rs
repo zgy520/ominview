@@ -71,6 +71,53 @@ pub fn sanitize_inline_style(raw_style: &str, chapter_base_path: &str) -> Option
     }
 }
 
+/// Raw top-level structure of a stylesheet for light inspection (no sanitizing or scoping).
+#[derive(Debug, Default)]
+pub(crate) struct StylesheetOutline {
+    /// `@import` targets in source order (unresolved, as written).
+    pub imports: Vec<String>,
+    /// `(selector list, declaration block)` of top-level style rules in source order.
+    /// Rules nested in `@media` / `@supports` are not included.
+    pub rules: Vec<(String, String)>,
+}
+
+pub(crate) fn outline_stylesheet(raw_css: &str) -> StylesheetOutline {
+    let src = strip_css_comments(raw_css);
+    let bytes = src.as_bytes();
+    let mut outline = StylesheetOutline::default();
+    let mut i = 0usize;
+    let mut prelude_start = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                i = skip_quoted(&src, i);
+                continue;
+            }
+            b';' => {
+                if let Some((href, _)) = parse_css_import(&src[prelude_start..i]) {
+                    outline.imports.push(href);
+                }
+                prelude_start = i + 1;
+            }
+            b'{' => {
+                let end = find_matching_brace(&src, i);
+                let prelude = src[prelude_start..i].trim();
+                if !prelude.starts_with('@') {
+                    outline
+                        .rules
+                        .push((prelude.to_string(), src[i + 1..end].to_string()));
+                }
+                i = end + 1;
+                prelude_start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    outline
+}
+
 fn process_stylesheet_block(
     src: &str,
     base_path: &str,
@@ -601,9 +648,224 @@ fn has_unsafe_css_value(val: &str) -> bool {
         || lower.contains("</style")
 }
 
+/// Rewrites every resource reference in a declaration value to `omniview-epub://res/<archive_path>`
+/// and drops the whole declaration (empty result) when any reference points outside the book.
+///
+/// Besides `url(...)` tokens this covers the forms a browser also fetches: bare string arguments of
+/// `image-set()` / `-webkit-image-set()`, `image()` / `src()`, and function names spelled with CSS
+/// escapes (`\75 rl(` is a real `url(` to the CSS tokenizer).
+fn rewrite_css_urls(val: &str, base_path: &str, allow_fonts: bool) -> String {
+    let Some(normalized) = normalize_resource_references(val) else {
+        return String::new();
+    };
+    rewrite_url_tokens(&normalized, base_path, allow_fonts)
+}
+
+/// Pre-pass over a declaration value before `url(...)` rewriting.
+///
+/// Returns `None` when the declaration must be dropped. Bare strings passed to `image-set()` are
+/// wrapped as `url(<string>)`, so the single `url()` rule set decides whether they stay.
+fn normalize_resource_references(val: &str) -> Option<String> {
+    let bytes = val.as_bytes();
+    let mut out = String::with_capacity(val.len() + 16);
+    let mut depth = 0usize;
+    // Paren depths at which an `image-set(` argument list is open.
+    let mut image_set_depths: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let end = skip_quoted(val, i);
+            let raw = &val[i..end];
+            if string_references_remote(&decode_css_escapes(string_token_inner(raw))) {
+                return None;
+            }
+            if image_set_depths.last() == Some(&depth) {
+                out.push_str("url(");
+                out.push_str(raw);
+                out.push(')');
+            } else {
+                out.push_str(raw);
+            }
+            i = end;
+            continue;
+        }
+        if is_css_ident_start(val, i) {
+            let (end, has_escape) = scan_css_ident(val, i);
+            let name_raw = &val[i..end];
+            if bytes.get(end) != Some(&b'(') {
+                out.push_str(name_raw);
+                i = end;
+                continue;
+            }
+            // Legitimate stylesheets never escape function names; an escaped one only serves to
+            // hide `url(` / `image-set(` from naive scanners.
+            if has_escape {
+                return None;
+            }
+            let name = name_raw.to_ascii_lowercase();
+            if name == "url" {
+                let close = find_closing_paren(&val[end + 1..])?;
+                let token_end = end + 1 + close + 1;
+                out.push_str(&val[i..token_end]);
+                i = token_end;
+                continue;
+            }
+            if matches!(name.as_str(), "src" | "image" | "element" | "-moz-element") {
+                return None;
+            }
+            let in_image_set = image_set_depths.last() == Some(&depth);
+            if in_image_set && name != "type" && !name.ends_with("gradient") {
+                // `var()` / `attr()` / `env()` could smuggle an unchecked string into image-set().
+                return None;
+            }
+            out.push_str(name_raw);
+            out.push('(');
+            depth += 1;
+            if name == "image-set" || name == "-webkit-image-set" {
+                image_set_depths.push(depth);
+            }
+            i = end + 1;
+            continue;
+        }
+        if b == b'(' {
+            depth += 1;
+        } else if b == b')' {
+            if image_set_depths.last() == Some(&depth) {
+                image_set_depths.pop();
+            }
+            depth = depth.saturating_sub(1);
+        }
+        let Some(ch) = val[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Some(out)
+}
+
+fn string_token_inner(raw: &str) -> &str {
+    let Some(quote) = raw.chars().next() else {
+        return raw;
+    };
+    let body = &raw[quote.len_utf8()..];
+    body.strip_suffix(quote).unwrap_or(body)
+}
+
+/// Whether a CSS string would resolve to another origin if a browser used it as a URL.
+///
+/// Mirrors the WHATWG URL parser's leniency: tabs/newlines are removed, `\` counts as `/`, and
+/// leading/trailing C0 controls and spaces are trimmed.
+fn string_references_remote(decoded: &str) -> bool {
+    let cleaned: String = decoded
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c: char| c <= ' ');
+    trimmed.starts_with("//") || trimmed.contains("://")
+}
+
+/// Decodes CSS escapes (`\HEX{1,6}` + optional whitespace, `\<newline>`, `\<char>`).
+fn decode_css_escapes(src: &str) -> String {
+    if !src.contains('\\') {
+        return src.to_string();
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(&next) = chars.peek() else {
+            break;
+        };
+        if next.is_ascii_hexdigit() {
+            let mut code = 0u32;
+            let mut digits = 0;
+            while digits < 6 {
+                match chars.peek().and_then(|h| h.to_digit(16)) {
+                    Some(d) => {
+                        code = code * 16 + d;
+                        digits += 1;
+                        chars.next();
+                    }
+                    None => break,
+                }
+            }
+            if matches!(chars.peek(), Some(' ' | '\t' | '\n' | '\r' | '\u{c}')) {
+                chars.next();
+            }
+            out.push(
+                char::from_u32(code)
+                    .filter(|&ch| ch != '\0')
+                    .unwrap_or('\u{fffd}'),
+            );
+        } else if next == '\n' {
+            chars.next();
+        } else {
+            out.push(next);
+            chars.next();
+        }
+    }
+    out
+}
+
+fn is_css_ident_start(src: &str, i: usize) -> bool {
+    let bytes = src.as_bytes();
+    match bytes[i] {
+        b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-' => true,
+        b'\\' => bytes.get(i + 1).is_some_and(|&n| n != b'\n'),
+        b if b >= 0x80 => true,
+        _ => false,
+    }
+}
+
+/// Scans an identifier starting at `start`; returns its end and whether it used escapes.
+fn scan_css_ident(src: &str, start: usize) -> (usize, bool) {
+    let bytes = src.as_bytes();
+    let mut i = start;
+    let mut has_escape = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+            i += 1;
+        } else if b == b'\\' {
+            if bytes.get(i + 1).is_none_or(|&n| n == b'\n') {
+                break;
+            }
+            has_escape = true;
+            i += 1;
+            if bytes[i].is_ascii_hexdigit() {
+                let mut digits = 0;
+                while i < bytes.len() && digits < 6 && bytes[i].is_ascii_hexdigit() {
+                    i += 1;
+                    digits += 1;
+                }
+                if i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                    i += 1;
+                }
+            } else if let Some(ch) = src[i..].chars().next() {
+                i += ch.len_utf8();
+            }
+        } else if b >= 0x80 {
+            match src[i..].chars().next() {
+                Some(ch) => i += ch.len_utf8(),
+                None => break,
+            }
+        } else {
+            break;
+        }
+    }
+    (i, has_escape)
+}
+
 /// Rewrites `url(...)` tokens to `omniview-epub://res/<archive_path>` and strips any external
 /// `http://`, `https://`, `//`, or unsafe `data:` URLs.
-fn rewrite_css_urls(val: &str, base_path: &str, allow_fonts: bool) -> String {
+fn rewrite_url_tokens(val: &str, base_path: &str, allow_fonts: bool) -> String {
     let lower = val.to_ascii_lowercase();
     if !lower.contains("url(") {
         return val.to_string();
@@ -709,6 +971,11 @@ fn skip_quoted(src: &str, start: usize) -> usize {
     bytes.len()
 }
 
+/// Returns the byte index of the `}` closing the block opened at `open_idx`.
+///
+/// An unclosed block runs to the end of the stylesheet (CSS Syntax Level 3 §5.4.8 auto-closes
+/// blocks at EOF), so the result is then `src.len()`. Callers slice the body as
+/// `&src[open_idx + 1..end]`, which stays in bounds and on a character boundary either way.
 fn find_matching_brace(src: &str, open_idx: usize) -> usize {
     let bytes = src.as_bytes();
     let mut depth = 0usize;
@@ -728,7 +995,7 @@ fn find_matching_brace(src: &str, open_idx: usize) -> usize {
         }
         i += 1;
     }
-    bytes.len().saturating_sub(1)
+    bytes.len()
 }
 
 fn find_closing_paren(src: &str) -> Option<usize> {
@@ -753,7 +1020,7 @@ fn find_closing_paren(src: &str) -> Option<usize> {
     None
 }
 
-fn split_declarations(body: &str) -> Vec<&str> {
+pub(crate) fn split_declarations(body: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let bytes = body.as_bytes();
     let mut i = 0usize;
@@ -871,5 +1138,87 @@ mod tests {
         let out = sanitize_and_scope_css(css, "OEBPS/styles/main.css");
         assert!(out.contains("omniview-epub://res/OEBPS/images/epub_(2).png"));
         assert!(parse_css_import("@中文").is_none());
+    }
+
+    #[test]
+    fn auto_closes_unterminated_blocks_at_end_of_stylesheet_without_panicking() {
+        // `{` as the very last byte used to produce a reversed slice range.
+        assert_eq!(sanitize_and_scope_css("p {", "OEBPS/s.css"), "");
+        let ascii_tail = sanitize_and_scope_css("p { color: #b91c1c", "OEBPS/s.css");
+        assert!(ascii_tail.contains(".ov-epub-publisher p { color: #b91c1c; }"));
+        // A multibyte final character used to split a UTF-8 sequence.
+        let cjk_tail = sanitize_and_scope_css("p { font-family: 宋体", "OEBPS/s.css");
+        assert!(cjk_tail.contains("font-family: 宋体;"));
+        let nested = sanitize_and_scope_css("@media screen { p { text-indent: 2em", "OEBPS/s.css");
+        assert!(nested.contains("text-indent: 2em;"));
+        let keyframes =
+            sanitize_and_scope_css("@keyframes fade { from { opacity: 0", "OEBPS/s.css");
+        assert!(keyframes.contains("opacity: 0;"));
+        let keyframes_cjk = sanitize_and_scope_css("@keyframes 淡 { from {", "OEBPS/s.css");
+        assert!(!keyframes_cjk.contains("from {"));
+        assert_eq!(sanitize_and_scope_css("{", "OEBPS/s.css"), "");
+        assert_eq!(sanitize_and_scope_css("a{b{c{", "OEBPS/s.css"), "");
+    }
+
+    #[test]
+    fn drops_remote_image_set_strings_and_escaped_resource_functions() {
+        let hostile = [
+            r#".a { background-image: image-set("https://t.example/a.png" 1x); }"#,
+            r#".a { background-image: -webkit-image-set('//t.example/a.png' 1x); }"#,
+            r#".a { background-image: image-set("\68 ttps://t.example/a.png" 1x); }"#,
+            r#".a { background-image: image-set("https:\\\\t.example/a.png" 1x); }"#,
+            r#".a { background: \75 rl(https://t.example/a.png); }"#,
+            r#".a { background: u\72l("https://t.example/a.png"); }"#,
+            r#".a { background-image: image-s\65t("a.png" 1x); }"#,
+            r#".a { background-image: src("https://t.example/a.png"); }"#,
+            r#".a { background-image: image("https://t.example/a.png"); }"#,
+            r#".a { --bg: "https://t.example/a.png"; }"#,
+            r#".a { background-image: image-set(var(--bg) 1x); }"#,
+            r#".a { --bg: image-set("//t.example/a.png" 1x); }"#,
+        ];
+        for css in hostile {
+            let out = sanitize_and_scope_css(css, "OEBPS/styles/main.css");
+            assert!(
+                !out.contains("t.example"),
+                "leaked remote reference: {css} -> {out}"
+            );
+            assert!(
+                !out.contains("image-set(var"),
+                "kept unchecked image-set: {css} -> {out}"
+            );
+            assert!(
+                !out.contains("a.png"),
+                "kept hostile declaration: {css} -> {out}"
+            );
+        }
+
+        let inline = sanitize_inline_style(
+            r#"color: #b91c1c; background-image: image-set("https://t.example/a.png" 1x)"#,
+            "OEBPS/text/ch1.xhtml",
+        )
+        .unwrap();
+        assert_eq!(inline, "color: #b91c1c;");
+        assert!(
+            sanitize_inline_style(r"background: \75 rl(//t.example/x)", "OEBPS/ch.xhtml").is_none()
+        );
+    }
+
+    #[test]
+    fn rewrites_local_image_set_strings_and_keeps_escaped_text() {
+        let css = r#"
+            .hero { background-image: image-set("../img/a.png" 1x, url("../img/a@2x.png") 2x, "../img/a.avif" type("image/avif") 1x); }
+            .q::before { content: "\201C"; }
+            .song { font-family: "\5B8B\4F53", serif; }
+            .plain { font-family: \5B8B\4F53; }
+            .grad { background-image: image-set(linear-gradient(red, blue) 1x); }
+        "#;
+        let out = sanitize_and_scope_css(css, "OEBPS/styles/main.css");
+        assert!(out.contains(
+            r#"image-set(url("omniview-epub://res/OEBPS/img/a.png") 1x, url("omniview-epub://res/OEBPS/img/a@2x.png") 2x, url("omniview-epub://res/OEBPS/img/a.avif") type("image/avif") 1x)"#
+        ));
+        assert!(out.contains(r#"content: "\201C";"#));
+        assert!(out.contains(r#"font-family: "\5B8B\4F53", serif;"#));
+        assert!(out.contains(r"font-family: \5B8B\4F53;"));
+        assert!(out.contains("image-set(linear-gradient(red, blue) 1x)"));
     }
 }

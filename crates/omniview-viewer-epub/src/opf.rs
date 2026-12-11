@@ -121,6 +121,10 @@ pub struct EpubPackage {
     pub rights: String,
     #[serde(default)]
     pub subjects: Vec<String>,
+    /// Kindle / EPUB 2 `<meta name="primary-writing-mode">` value, lowercased
+    /// (`horizontal-lr`, `horizontal-rl`, `vertical-rl`, `vertical-lr`).
+    #[serde(default)]
+    pub primary_writing_mode: Option<String>,
     #[serde(skip)]
     pub font_obfuscation: HashMap<String, FontObfuscation>,
 }
@@ -182,6 +186,7 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
     let mut meta_cover_id: Option<String> = None;
     let mut rendition_layout = "reflowable".to_string();
     let mut rendition_spread = "auto".to_string();
+    let mut primary_writing_mode: Option<String> = None;
 
     if let Some(meta_node) = opf_doc
         .descendants()
@@ -249,6 +254,19 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
                         let trimmed = content.trim();
                         if !trimmed.is_empty() {
                             meta_cover_id = Some(trimmed.to_string());
+                        }
+                    }
+                } else if child
+                    .attribute("name")
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case("primary-writing-mode"))
+                {
+                    if let Some(content) = child.attribute("content") {
+                        let norm = content.trim().to_ascii_lowercase();
+                        if matches!(
+                            norm.as_str(),
+                            "horizontal-lr" | "horizontal-rl" | "vertical-rl" | "vertical-lr"
+                        ) {
+                            primary_writing_mode = Some(norm);
                         }
                     }
                 } else if child.attribute("property") == Some("rendition:layout") {
@@ -452,6 +470,7 @@ pub fn parse_epub_package(archive: &EpubArchive) -> Result<EpubPackage, AppError
         pub_date,
         rights,
         subjects,
+        primary_writing_mode,
         font_obfuscation,
     })
 }

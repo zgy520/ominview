@@ -16,7 +16,7 @@ pub struct ProcessedChapter {
     pub viewport: Option<[u32; 2]>,
 }
 
-fn has_scheme_or_protocol_rel(url: &str) -> bool {
+pub(crate) fn has_scheme_or_protocol_rel(url: &str) -> bool {
     let trimmed = url.trim();
     if trimmed.starts_with("//") {
         return true;
@@ -56,7 +56,7 @@ fn floor_char_boundary(s: &str, max_byte: usize) -> usize {
     idx
 }
 
-fn find_head_slice<'a>(
+pub(crate) fn find_head_slice<'a>(
     raw_xhtml: &'a str,
     lower: &str,
     unclosed_head_limit: Option<usize>,
@@ -189,7 +189,7 @@ fn extract_and_sanitize_chapter_css(
     combined
 }
 
-fn scan_tags<'a>(html: &'a str, tag_name: &str) -> Vec<&'a str> {
+pub(crate) fn scan_tags<'a>(html: &'a str, tag_name: &str) -> Vec<&'a str> {
     let mut tags = Vec::new();
     let lower = html.to_ascii_lowercase();
     let needle = format!("<{}", tag_name.to_ascii_lowercase());
@@ -213,7 +213,7 @@ fn scan_tags<'a>(html: &'a str, tag_name: &str) -> Vec<&'a str> {
     tags
 }
 
-fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
+pub(crate) fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let needle = attr_name.to_ascii_lowercase();
     let mut search_from = 0usize;

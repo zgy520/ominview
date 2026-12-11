@@ -1281,6 +1281,14 @@ body,
   display: none;
 }
 
+/* Book font when the reader leaves the family to the publisher: a generic family that the WebView
+   resolves per content language (`lang`), never the app UI stack with its Simplified Chinese
+   fonts. Layered so publisher CSS (`@layer ov-epub-pub`, declared later in the document) wins. */
+@layer ov-epub-base {
+  article.ov-epub-content {
+    font-family: serif;
+  }
+}
 .ov-epub-content {
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -1294,6 +1302,16 @@ body,
 }
 .ov-epub-content[data-ov-align="start"] p {
   text-align: start;
+}
+/* Right-to-left books in horizontal layouts: the article (column/scroll container) stays LTR so
+   pagination keeps its positive scroll offsets, while the book's own content runs right-to-left.
+   This also neutralizes publisher `body { direction: rtl }`, which lands on the article itself.
+   Children with an explicit `dir` keep it. */
+.ov-epub-content[data-ov-dir="rtl"] {
+  direction: ltr;
+}
+.ov-epub-content[data-ov-dir="rtl"] > :not([dir]) {
+  direction: rtl;
 }
 .ov-epub-content[data-ov-measure="narrow"].ov-epub-paginated-single > * {
   max-inline-size: 56ch;

@@ -1,5 +1,6 @@
 import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatInteger } from './epubFormat';
 
 interface EpubSearchBarProps {
   inputRef: RefObject<HTMLInputElement | null>;
@@ -46,8 +47,11 @@ export function EpubSearchBar({
   onOpenResultsSidebar,
   onClose,
 }: EpubSearchBarProps) {
-  const { t } = useTranslation('common');
-  const countLabel = truncated ? `${hitCount}+` : String(hitCount);
+  const { t, i18n } = useTranslation('common');
+  const totalLabel = formatInteger(i18n.language, hitCount);
+  const countLabel = truncated
+    ? t('epub_viewer.search_count_truncated', { value: totalLabel })
+    : totalLabel;
 
   return (
     <div data-testid="epub-search-bar" className="ov-searchbar">
@@ -124,7 +128,7 @@ export function EpubSearchBar({
           : regexInvalid
             ? t('epub_viewer.search_regex_invalid')
             : t('epub_viewer.search_matches', {
-                current: hitCount > 0 ? activeIndex + 1 : 0,
+                current: formatInteger(i18n.language, hitCount > 0 ? activeIndex + 1 : 0),
                 total: countLabel,
               })}
       </span>
