@@ -12,8 +12,10 @@ import {
 } from '../components/pdf/PdfSidebarPanel';
 import { PdfGoToPagePopover, resolvePageQuery } from '../components/pdf/PdfGoToPagePopover';
 import {
+  computeCropRenderScale,
   computeFullPageRenderScale,
   computeNormalizedViewportCrop,
+  shouldReuseViewportCrop,
   stepPdfZoom,
   transformRectForRotation,
 } from '../components/pdf/pdfGeometry';
@@ -2309,5 +2311,158 @@ describe('PdfViewer component', () => {
     } finally {
       useAppStore.getState().setTocSide('left');
     }
+  });
+
+  it('Slice P4: quantizes render scales, previews Ctrl+Wheel via GPU scale before committing once, and reuses high-zoom crops via hysteresis', async () => {
+    // 1) Pure geometry: 0.25-step quantization + crop hysteresis
+    expect(computeFullPageRenderScale(0.25, 1)).toBe(0.75);
+    expect(computeFullPageRenderScale(1.0, 1)).toBe(1.5);
+    expect(computeFullPageRenderScale(1.37, 1)).toBe(2.0);
+    expect(computeFullPageRenderScale(1.41, 1)).toBe(2.0);
+    expect(computeCropRenderScale(2.6, 1)).toBe(3.5);
+    expect(computeCropRenderScale(2.61, 1)).toBe(3.5);
+
+    const pageBounds = { left: 20, top: 20, width: 2448, height: 3168 };
+    const cachedCrop = computeNormalizedViewportCrop(pageBounds, {
+      scrollLeft: 0,
+      scrollTop: 500,
+      width: 800,
+      height: 600,
+    });
+    expect(cachedCrop).not.toBeNull();
+    // Tiny pan within overscan safety band reuses previous crop
+    expect(
+      shouldReuseViewportCrop(cachedCrop!, pageBounds, {
+        scrollLeft: 0,
+        scrollTop: 525,
+        width: 800,
+        height: 600,
+      }),
+    ).toBe(true);
+    // Large scroll past overscan boundary requires fresh crop
+    expect(
+      shouldReuseViewportCrop(cachedCrop!, pageBounds, {
+        scrollLeft: 0,
+        scrollTop: 1100,
+        width: 800,
+        height: 600,
+      }),
+    ).toBe(false);
+
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    await i18n.changeLanguage('en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 3,
+        title: 'gpu-zoom.pdf',
+        pages: makePdfPages(3),
+      }),
+    );
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 51 }} />
+      </I18nextProvider>,
+    );
+
+    const page0 = await screen.findByTestId('pdf-page-0');
+    const origWidthPx = Number.parseInt(page0.style.width, 10);
+    const stage = screen.getByTestId('pdf-viewport-stage');
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 800 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 600 });
+    fireEvent(window, new Event('resize'));
+
+    // 2) Rapid Ctrl+Wheel applies GPU composite transform without mutating page width immediately
+    act(() => {
+      stage.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -120,
+          clientX: 400,
+          clientY: 300,
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      stage.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -120,
+          clientX: 400,
+          clientY: 300,
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    const zoomCanvas = screen.getByTestId('pdf-zoom-canvas');
+    expect(zoomCanvas.style.transform).toContain('scale(');
+    expect(screen.getByTestId('pdf-zoom-trigger')).not.toHaveTextContent('100%');
+    expect(Number.parseInt(screen.getByTestId('pdf-page-0').style.width, 10)).toBe(origWidthPx);
+
+    // Wait >120ms settle -> GPU transform clears and page commits once at zoomed width
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 160));
+    });
+    expect(zoomCanvas.style.transform).toBe('');
+    const settledWidthPx = Number.parseInt(screen.getByTestId('pdf-page-0').style.width, 10);
+    expect(settledWidthPx).toBeGreaterThan(origWidthPx);
+
+    // 3) Interrupting an active wheel preview with Ctrl+0 cancels timer & clears transform cleanly
+    act(() => {
+      stage.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -120,
+          clientX: 400,
+          clientY: 300,
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(screen.getByTestId('pdf-zoom-canvas').style.transform).toContain('scale(');
+    fireEvent.keyDown(window, { key: '0', ctrlKey: true });
+    expect(screen.getByTestId('pdf-zoom-canvas').style.transform).toBe('');
+    expect(screen.getByTestId('pdf-zoom-trigger')).toHaveTextContent('100%');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 160));
+    });
+    expect(screen.getByTestId('pdf-zoom-trigger')).toHaveTextContent('100%');
+
+    // 4) High-zoom (400%) hysteresis reuses crop on micro-scroll and updates on large scroll
+    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-400'));
+    stage.scrollTop = 500;
+    fireEvent.scroll(stage);
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-page-crop-0').getAttribute('src')).toContain('cy=0.0600');
+    });
+    const cropSrc1 = screen.getByTestId('pdf-page-crop-0').getAttribute('src');
+
+    // Micro-scroll (+20px): hysteresis preserves exact same crop URL
+    stage.scrollTop = 520;
+    fireEvent.scroll(stage);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    expect(screen.getByTestId('pdf-page-crop-0').getAttribute('src')).toBe(cropSrc1);
+
+    // Large scroll (+1200px): crosses overscan guard and triggers updated crop URL
+    stage.scrollTop = 1720;
+    fireEvent.scroll(stage);
+    await waitFor(() => {
+      expect(screen.getByTestId('pdf-page-crop-0').getAttribute('src')).not.toBe(cropSrc1);
+    });
   });
 });

@@ -104,19 +104,76 @@ export function shouldUseCropRendering(
   return Math.max(widthPt * physScale, heightPt * physScale) > CROP_PIXEL_THRESHOLD;
 }
 
+function quantizeRenderScale(raw: number, minScale: number, maxScale: number): number {
+  const clamped = Math.min(maxScale, Math.max(minScale, raw));
+  const stepped = Math.ceil(clamped * 4 - 1e-6) / 4;
+  return Number(Math.min(maxScale, Math.max(minScale, stepped)).toFixed(2));
+}
+
 export function computeFullPageRenderScale(zoom: number, dpr: number): number {
   const target = zoom * PDF_CSS_PT_SCALE * dpr;
   // Below 100% zoom, avoid oversampling tiny overview pages at 1.5x (saves 4x pixel decode work).
   const minScale = zoom < 0.99 ? 0.75 : 1.5;
   const effective = zoom < 0.99 ? target * 1.15 : target;
-  const clamped = Math.min(3.0, Math.max(minScale, effective));
-  return Number(clamped.toFixed(2));
+  return quantizeRenderScale(effective, minScale, 3.0);
 }
 
 export function computeCropRenderScale(zoom: number, dpr: number): number {
   const target = zoom * PDF_CSS_PT_SCALE * dpr;
-  const clamped = Math.min(8.0, Math.max(2.5, target));
-  return Number(clamped.toFixed(2));
+  return quantizeRenderScale(target, 2.5, 8.0);
+}
+
+/**
+ * Hysteresis check: returns true if `prevCrop` still covers the current visible
+ * slice of the page with enough safety margin that no re-render is needed yet.
+ */
+export function shouldReuseViewportCrop(
+  prevCrop: PdfRenderCrop,
+  page: PageStageBounds,
+  viewport: ViewportBox,
+): boolean {
+  if (page.width <= 0 || page.height <= 0 || viewport.width <= 0 || viewport.height <= 0) {
+    return false;
+  }
+
+  const visLeft = Math.max(page.left, viewport.scrollLeft);
+  const visTop = Math.max(page.top, viewport.scrollTop);
+  const visRight = Math.min(page.left + page.width, viewport.scrollLeft + viewport.width);
+  const visBottom = Math.min(page.top + page.height, viewport.scrollTop + viewport.height);
+
+  if (visRight <= visLeft || visBottom <= visTop) {
+    return false;
+  }
+
+  const rawX0 = (visLeft - page.left) / page.width;
+  const rawY0 = (visTop - page.top) / page.height;
+  const rawX1 = (visRight - page.left) / page.width;
+  const rawY1 = (visBottom - page.top) / page.height;
+  const visW = rawX1 - rawX0;
+  const visH = rawY1 - rawY0;
+
+  if (rawX0 <= 0.01 && rawY0 <= 0.01 && visW >= 0.98 && visH >= 0.98) {
+    return false;
+  }
+
+  if (
+    prevCrop.w > Math.min(1, visW * 2.5 + 0.12) ||
+    prevCrop.h > Math.min(1, visH * 2.5 + 0.12)
+  ) {
+    return false;
+  }
+
+  const prevX1 = prevCrop.x + prevCrop.w;
+  const prevY1 = prevCrop.y + prevCrop.h;
+  const marginX = Math.min(0.03, visW * 0.15);
+  const marginY = Math.min(0.03, visH * 0.15);
+
+  const leftOk = prevCrop.x <= 0.001 ? rawX0 >= 0 : rawX0 >= prevCrop.x + marginX;
+  const topOk = prevCrop.y <= 0.001 ? rawY0 >= 0 : rawY0 >= prevCrop.y + marginY;
+  const rightOk = prevX1 >= 0.999 ? rawX1 <= 1 : rawX1 <= prevX1 - marginX;
+  const bottomOk = prevY1 >= 0.999 ? rawY1 <= 1 : rawY1 <= prevY1 - marginY;
+
+  return leftOk && topOk && rightOk && bottomOk;
 }
 
 /**

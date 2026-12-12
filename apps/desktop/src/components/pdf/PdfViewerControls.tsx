@@ -37,6 +37,7 @@ export interface PdfViewerControlsProps {
   interactionMode: PdfInteractionMode;
   onSetInteractionMode: (mode: PdfInteractionMode) => void;
   zoom: number;
+  zoomLabelRef?: React.Ref<HTMLSpanElement>;
   fitMode: PdfFitMode;
   onApplyZoom: (nextZoom: number) => void;
   onFitWidth: () => void;
@@ -89,6 +90,7 @@ export function PdfViewerControls({
   interactionMode,
   onSetInteractionMode,
   zoom,
+  zoomLabelRef,
   fitMode,
   onApplyZoom,
   onFitWidth,
@@ -219,7 +221,7 @@ export function PdfViewerControls({
               }
               className="ov-seg-item ov-num min-w-14 justify-center gap-0.5 font-mono text-[11px]"
             >
-              <span>{t('pdf_viewer.zoom_percent', { zoom: Math.round(zoom * 100) })}</span>
+              <span ref={zoomLabelRef}>{t('pdf_viewer.zoom_percent', { zoom: Math.round(zoom * 100) })}</span>
               <span aria-hidden="true" className="text-[9px] text-[var(--ov-fg)] opacity-70">
                 ▾
               </span>

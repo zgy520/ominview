@@ -36,9 +36,11 @@ import {
   getRotatedPageCssSize,
   getRotatedPagePts,
   normalizeRotation,
+  shouldReuseViewportCrop,
   shouldUseCropRendering,
   stepPdfZoom,
   transformRectForRotation,
+  type PageStageBounds,
   type PdfRotation,
   type ViewportBox,
 } from './pdf/pdfGeometry';
@@ -223,6 +225,21 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   const tocSide = useAppStore((s) => s.tocSide);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const zoomCanvasRef = useRef<HTMLDivElement | null>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
+  const zoomPreviewRef = useRef<{
+    active: boolean;
+    baseZoom: number;
+    targetZoom: number;
+    anchor: { clientX: number; clientY: number };
+    timer: number | null;
+  }>({
+    active: false,
+    baseZoom: 1,
+    targetZoom: 1,
+    anchor: { clientX: 0, clientY: 0 },
+    timer: null,
+  });
   const tocPanelRef = useRef<HTMLElement | null>(null);
   const tocToggleRef = useRef<HTMLButtonElement | null>(null);
   const readingGuideOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -253,6 +270,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   const spaceHoldTimerRef = useRef<number | null>(null);
   const wheelPageTurnCooldownRef = useRef<number>(0);
   const cropCacheRef = useRef<Map<number, PdfRenderCrop>>(new Map());
+  const cropContextKeyRef = useRef<string>('');
   const lastScrollTsRef = useRef<number>(0);
 
   const savedView =
@@ -399,6 +417,29 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       closeSidebarPanel();
     }
   }, [closeSidebarPanel]);
+
+  const clearZoomPreview = useCallback(
+    (restoreLabel = false) => {
+      const zp = zoomPreviewRef.current;
+      if (zp.timer !== null) {
+        window.clearTimeout(zp.timer);
+        zp.timer = null;
+      }
+      zp.active = false;
+      const canvas = zoomCanvasRef.current;
+      if (canvas) {
+        canvas.style.transform = '';
+        canvas.style.transformOrigin = '';
+        canvas.style.willChange = '';
+      }
+      if (restoreLabel && zoomLabelRef.current) {
+        zoomLabelRef.current.textContent = t('pdf_viewer.zoom_percent', {
+          zoom: Math.round(latestRef.current.zoom * 100),
+        });
+      }
+    },
+    [t],
+  );
 
   const loadInfo = useCallback(async () => {
     setLoadError(null);
@@ -566,8 +607,10 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     ) => {
       const nextZoom = clampPdfZoom(nextZoomRaw);
       const prevZoom = latestRef.current.zoom;
+      const unchanged = Math.abs(nextZoom - prevZoom) < 0.001;
+      clearZoomPreview(unchanged);
       setFitMode(nextFitMode);
-      if (Math.abs(nextZoom - prevZoom) < 0.001) return;
+      if (unchanged) return;
       latestRef.current.zoom = nextZoom;
       const el = stageRef.current;
       if (el) {
@@ -596,7 +639,12 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       }
       setZoom(nextZoom);
     },
-    [isContinuousLayout, continuousRowLayout.rowOffsets, continuousRowLayout.rowHeights],
+    [
+      clearZoomPreview,
+      isContinuousLayout,
+      continuousRowLayout.rowOffsets,
+      continuousRowLayout.rowHeights,
+    ],
   );
 
   // Domain hooks: navigation + search + document actions (bookmarks, annotations, print, plugin, password)
@@ -756,6 +804,13 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     prevLayoutRef.current = null;
   }, [tab.doc_id]);
 
+  // Cancel any transient GPU wheel-zoom transform when doc, layout, rotation changes or unmounts
+  useEffect(() => {
+    return () => {
+      clearZoomPreview(true);
+    };
+  }, [clearZoomPreview, tab.doc_id, layout, rotation]);
+
   // Observe viewport size
   useEffect(() => {
     const el = stageRef.current;
@@ -904,7 +959,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDocReady, layout]);
 
-  // Ctrl + Wheel cursor-centered zoom & single/spread edge wheel page turning (non-passive)
+  // Ctrl + Wheel GPU composite preview zoom -> single high-res commit on settle, plus edge wheel turning
   useEffect(() => {
     const el = stageRef.current;
     if (!el || !isDocReady) return;
@@ -913,10 +968,52 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         e.preventDefault();
         const factor = Math.exp(-e.deltaY * 0.0018);
         const clampedFactor = Math.min(1.35, Math.max(0.74, factor));
-        applyZoom(latestRef.current.zoom * clampedFactor, {
-          clientX: e.clientX,
-          clientY: e.clientY,
-        });
+        const zp = zoomPreviewRef.current;
+        const curBase = zp.active ? zp.baseZoom : latestRef.current.zoom;
+        const prevTarget = zp.active ? zp.targetZoom : curBase;
+        const nextTarget = clampPdfZoom(prevTarget * clampedFactor);
+        if (!zp.active) {
+          zp.active = true;
+          zp.baseZoom = curBase;
+          zp.anchor = { clientX: e.clientX, clientY: e.clientY };
+        }
+        zp.targetZoom = nextTarget;
+
+        const canvas = zoomCanvasRef.current;
+        if (canvas) {
+          const stageRect = el.getBoundingClientRect();
+          const originX = Math.max(
+            0,
+            el.scrollLeft + (zp.anchor.clientX - stageRect.left) - STAGE_PAD_PX,
+          );
+          const originY = Math.max(
+            0,
+            el.scrollTop + (zp.anchor.clientY - stageRect.top) - STAGE_PAD_PX,
+          );
+          const ratio = nextTarget / Math.max(0.01, zp.baseZoom);
+          canvas.style.willChange = 'transform';
+          canvas.style.transformOrigin = `${originX}px ${originY}px`;
+          canvas.style.transform = `scale(${ratio.toFixed(4)})`;
+        }
+
+        if (zoomLabelRef.current) {
+          zoomLabelRef.current.textContent = t('pdf_viewer.zoom_percent', {
+            zoom: Math.round(nextTarget * 100),
+          });
+        }
+
+        if (zp.timer !== null) {
+          window.clearTimeout(zp.timer);
+        }
+        zp.timer = window.setTimeout(() => {
+          const committedTarget = zp.targetZoom;
+          const committedAnchor = zp.anchor;
+          const didChange = Math.abs(committedTarget - latestRef.current.zoom) >= 0.001;
+          clearZoomPreview(!didChange);
+          if (didChange) {
+            applyZoom(committedTarget, committedAnchor);
+          }
+        }, 120);
         return;
       }
       const curLayout = latestRef.current.layout;
@@ -942,7 +1039,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [isDocReady, applyZoom, nav.stepPageRef]);
+  }, [isDocReady, applyZoom, clearZoomPreview, nav.stepPageRef, t]);
 
   // Visible rows & page indices (binary-search bounds)
   const visibleRowIndices = useMemo<number[]>(() => {
@@ -1636,12 +1733,28 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     activeOutlineIdx >= 0 ? info.outline[activeOutlineIdx]?.title?.trim() ?? null : null;
 
   const dpr = getDevicePixelRatioSafe();
-  const stabilizeCrop = (pageIdx: number, next: PdfRenderCrop | null): PdfRenderCrop | null => {
-    if (!next) {
+  const nextCropContextKey = `${tab.doc_id}|${zoom}|${rotation}|${layout}|${trimMargins}`;
+  if (cropContextKeyRef.current !== nextCropContextKey) {
+    cropContextKeyRef.current = nextCropContextKey;
+    cropCacheRef.current.clear();
+  }
+  const stabilizeCrop = (
+    pageIdx: number,
+    pageBounds: PageStageBounds | null,
+  ): PdfRenderCrop | null => {
+    if (!pageBounds) {
       cropCacheRef.current.delete(pageIdx);
       return null;
     }
     const prev = cropCacheRef.current.get(pageIdx);
+    if (prev && shouldReuseViewportCrop(prev, pageBounds, viewportBox)) {
+      return prev;
+    }
+    const next = computeNormalizedViewportCrop(pageBounds, viewportBox);
+    if (!next) {
+      cropCacheRef.current.delete(pageIdx);
+      return null;
+    }
     if (prev && prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h) {
       return prev;
     }
@@ -1834,6 +1947,8 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
           >
             {isContinuousLayout ? (
               <div
+                ref={zoomCanvasRef}
+                data-testid="pdf-zoom-canvas"
                 style={{
                   position: 'relative',
                   height: `${continuousRowLayout.totalHeight}px`,
@@ -1870,10 +1985,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
                         const viewportCrop = stabilizeCrop(
                           pIdx,
                           shouldUseCropRendering(m, zoom, rotation, dpr)
-                            ? computeNormalizedViewportCrop(
-                                { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH },
-                                viewportBox,
-                              )
+                            ? { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH }
                             : null,
                         );
                         const hits = search.highlightsMuted
@@ -1915,6 +2027,8 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
               </div>
             ) : (
               <div
+                ref={zoomCanvasRef}
+                data-testid="pdf-zoom-canvas"
                 className="flex min-h-full w-max min-w-full items-start justify-center gap-4 pb-8"
                 style={
                   layout === 'spread' && spreadTotalWidth > 0
@@ -1943,10 +2057,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
                   const viewportCrop = stabilizeCrop(
                     pIdx,
                     shouldUseCropRendering(m, zoom, rotation, dpr)
-                      ? computeNormalizedViewportCrop(
-                          { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH },
-                          viewportBox,
-                        )
+                      ? { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH }
                       : null,
                   );
                   const hits = search.highlightsMuted
@@ -2114,6 +2225,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         interactionMode={interactionMode}
         onSetInteractionMode={setInteractionMode}
         zoom={zoom}
+        zoomLabelRef={zoomLabelRef}
         fitMode={fitMode}
         onApplyZoom={(nextZoom) => applyZoom(nextZoom)}
         onFitWidth={handleFitWidth}
