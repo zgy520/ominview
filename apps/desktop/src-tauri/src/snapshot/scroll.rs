@@ -24,6 +24,7 @@ const STEP: Duration = Duration::from_millis(25);
 const UI_THREAD_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ScrollPhase {
     Running,
@@ -34,6 +35,7 @@ pub(crate) enum ScrollPhase {
 
 /// What the UI is told about a scrolling capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub(crate) struct ScrollProgress {
     pub(crate) state: ScrollPhase,
     /// The wheel cannot be turned for the window in the area: the user scrolls it by hand.
@@ -247,7 +249,7 @@ impl ScrollSession {
     }
 
     /// Ends the capture and hands out the picture: width, height and top-down RGBA rows.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ipc-contract"))]
     pub(crate) fn finish(mut self) -> Result<(u32, u32, Vec<u8>), AppError> {
         let _ = self.set_running(false);
         self.stop();

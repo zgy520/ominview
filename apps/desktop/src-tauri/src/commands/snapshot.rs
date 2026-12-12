@@ -1,7 +1,8 @@
 use crate::hotkey::GlobalHotkeyStatus;
 use crate::snapshot::{self, DesktopRect, OverlayScroll, ScrollProgress};
 use crate::state::{
-    AppState, PendingScreenSnapshot, SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
+    AppState, PendingScreenSnapshot, EVENT_SCREEN_SNAPSHOT_READY, SNAPSHOT_HOTKEY_PREF_KEY,
+    SNAPSHOT_OVERLAY_LABEL,
 };
 use omniview_core::AppError;
 use omniview_snapshot::payload::{
@@ -12,6 +13,87 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+
+#[cfg(feature = "ipc-contract")]
+pub(crate) const TRIGGER_SYSTEM_SNAPSHOT_COMMAND: &str = "trigger_system_snapshot";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const SHOW_SNAPSHOT_OVERLAY_COMMAND: &str = "show_snapshot_overlay";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const CLOSE_SNAPSHOT_OVERLAY_COMMAND: &str = "close_snapshot_overlay";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const SNAPSHOT_HOTKEY_STATUS_COMMAND: &str = "snapshot_hotkey_status";
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, Copy, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct SnapshotNudgeCursorArgs {
+    pub dx: i32,
+    pub dy: i32,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl SnapshotNudgeCursorArgs {
+    pub const COMMAND: &'static str = "snapshot_nudge_cursor";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct SnapshotSetHotkeyArgs {
+    pub shortcut: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl SnapshotSetHotkeyArgs {
+    pub const COMMAND: &'static str = "snapshot_set_hotkey";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, Copy, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct SnapshotScrollStartArgs {
+    pub rect: [i32; 4],
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub controls: Option<[i32; 4]>,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl SnapshotScrollStartArgs {
+    pub const COMMAND: &'static str = "snapshot_scroll_start";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, Copy, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct SnapshotScrollNoticeArgs {
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub rect: Option<[i32; 4]>,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl SnapshotScrollNoticeArgs {
+    pub const COMMAND: &'static str = "snapshot_scroll_notice";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, Copy, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct SnapshotScrollRunArgs {
+    pub running: bool,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl SnapshotScrollRunArgs {
+    pub const COMMAND: &'static str = "snapshot_scroll_run";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct SnapshotScrollFinishArgs {
+    pub action: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl SnapshotScrollFinishArgs {
+    pub const COMMAND: &'static str = "snapshot_scroll_finish";
+}
 
 /// Ends a scrolling capture, if one is under way, and makes the overlay window whole again.
 pub(crate) fn end_scroll(state: &AppState) {
@@ -113,11 +195,8 @@ pub(crate) fn launch_system_snapshot_overlay(app: &tauri::AppHandle) -> Result<(
                     snapshot::close_hole(hwnd.0);
                     snapshot::place_overlay(hwnd.0, bounds, false);
                 }
-                let _ = app_for_ui.emit_to(
-                    SNAPSHOT_OVERLAY_LABEL,
-                    "omniview://screen-snapshot-ready",
-                    seq,
-                );
+                let _ =
+                    app_for_ui.emit_to(SNAPSHOT_OVERLAY_LABEL, EVENT_SCREEN_SNAPSHOT_READY, seq);
             }
             Err(_) => release_snapshot(&app_for_ui.state::<AppState>()),
         }
@@ -363,7 +442,7 @@ pub(crate) async fn save_snapshot_png(
     .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }
 
-fn desktop_rect(rect: [i32; 4]) -> DesktopRect {
+pub(crate) fn desktop_rect(rect: [i32; 4]) -> DesktopRect {
     DesktopRect {
         left: rect[0],
         top: rect[1],

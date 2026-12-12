@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { type UnlistenFn } from '@tauri-apps/api/event';
+import { DESKTOP_SNAPSHOT_COMMANDS, SNAPSHOT_EVENTS } from '../generated/desktop/snapshot';
 import type {
   GlobalHotkeyStatus,
   RectTuple,
@@ -11,6 +12,7 @@ import type {
   SnapshotWindowMeta,
 } from '../types/snapshot';
 import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
+import { invokeDesktopCommand, listenDesktopEvent } from './contractClient';
 import { isTauriRuntime } from './transport';
 
 const FRAME_HEADER_BYTES = 8;
@@ -96,16 +98,16 @@ export function decodeSnapshotFramePayload(
 
 export const snapshotClient = {
   startScroll(rect: RectTuple, controls: RectTuple | null): Promise<ScrollProgress> {
-    return invoke('snapshot_scroll_start', { rect, controls });
+    return invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.scrollStart, { rect, controls });
   },
   runScroll(running: boolean): Promise<ScrollProgress> {
-    return invoke('snapshot_scroll_run', { running });
+    return invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.scrollRun, { running });
   },
-  scrollNotice(rect: RectTuple | null): Promise<void> {
-    return invoke('snapshot_scroll_notice', { rect });
+  async scrollNotice(rect: RectTuple | null): Promise<void> {
+    await invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.scrollNotice, { rect });
   },
   finishScroll(action: 'copy' | 'save' | 'cancel'): Promise<boolean> {
-    return invoke('snapshot_scroll_finish', { action });
+    return invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.scrollFinish, { action });
   },
   async scrollPreview(maxWidth: number, maxHeight: number) {
     const raw = await invoke<ArrayBuffer>('snapshot_scroll_preview', { maxWidth, maxHeight });
@@ -113,11 +115,11 @@ export const snapshotClient = {
   },
   async onScrollProgress(handler: (progress: ScrollProgress) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
-    return listen<ScrollProgress>('omniview://snapshot-scroll-progress', ({ payload }) => handler(payload));
+    return listenDesktopEvent(SNAPSHOT_EVENTS.scrollProgress, (payload) => handler(payload));
   },
   async triggerSystemSnapshot(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
-    await invoke('trigger_system_snapshot');
+    await invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.triggerSystemSnapshot);
     return true;
   },
 
@@ -130,25 +132,25 @@ export const snapshotClient = {
   /** Moves the mouse pointer by whole pixels while the overlay is open. */
   async nudgeSnapshotCursor(dx: number, dy: number): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('snapshot_nudge_cursor', { dx, dy });
+    await invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.nudgeCursor, { dx, dy });
   },
 
   async showSnapshotOverlay(): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('show_snapshot_overlay');
+    await invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.showSnapshotOverlay);
   },
 
   async closeSnapshotOverlay(): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('close_snapshot_overlay');
+    await invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.closeSnapshotOverlay);
   },
 
   async onScreenSnapshotReady(handler: (seq: number) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen<number>('omniview://screen-snapshot-ready', (event) => {
-      handler(event.payload);
+    return listenDesktopEvent(SNAPSHOT_EVENTS.screenSnapshotReady, (seq) => {
+      handler(seq);
     });
   },
 
@@ -162,7 +164,7 @@ export const snapshotClient = {
         supported: false,
       };
     }
-    return invoke<GlobalHotkeyStatus>('snapshot_hotkey_status');
+    return invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.hotkeyStatus);
   },
 
   async setSnapshotHotkey(shortcut: string): Promise<GlobalHotkeyStatus> {
@@ -176,7 +178,7 @@ export const snapshotClient = {
         supported: false,
       };
     }
-    return invoke<GlobalHotkeyStatus>('snapshot_set_hotkey', { shortcut });
+    return invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.setHotkey, { shortcut });
   },
 
   async copySnapshotToClipboard(

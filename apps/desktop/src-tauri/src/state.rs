@@ -16,6 +16,7 @@ pub(crate) const EVENT_OPEN_EXTERNAL_URI: &str = "omniview://open-external-uri";
 pub(crate) const EVENT_DRAG_STATE: &str = "omniview://drag-state";
 pub(crate) const EVENT_CLOSE_REQUESTED: &str = "omniview://close-requested";
 pub(crate) const EVENT_QUIT_REQUESTED: &str = "omniview://quit-requested";
+pub(crate) const EVENT_SCREEN_SNAPSHOT_READY: &str = "omniview://screen-snapshot-ready";
 
 pub(crate) struct PendingScreenSnapshot {
     pub(crate) payload: Vec<u8>,

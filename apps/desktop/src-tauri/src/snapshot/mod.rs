@@ -17,9 +17,13 @@ mod windows;
 pub(crate) use capture::capture_desktop;
 pub(crate) use clipboard::write_rgba_to_clipboard;
 pub(crate) use filename::default_file_name;
+#[cfg(feature = "ipc-contract")]
+pub(crate) use overlay::nudged_position;
 pub(crate) use overlay::{nudge_cursor, place_overlay};
 pub(crate) use pin::{close_all_pins, create_pin, parse_pin_request};
 pub(crate) use scroll::{close_hole, OverlayScroll, ScrollProgress};
+#[cfg(feature = "ipc-contract")]
+pub(crate) use scroll::{ScrollDesk, ScrollPhase, ScrollSession, SCROLL_PROGRESS_EVENT};
 
 use serde::{Serialize, Serializer};
 

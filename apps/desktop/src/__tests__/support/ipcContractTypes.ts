@@ -2,6 +2,17 @@ import { invokeDesktopCommand, invokeDocumentAction, invokeProviderAction, liste
 import { invokeCoreCommand } from '../../services/coreContractClient';
 import type { DesktopPdfCommandMap, PdfAttachmentArgs, PdfPrintDocumentArgs, PdfPrintResult } from '../../generated/desktop/pdf';
 import type {
+  DesktopSnapshotCommandMap,
+  GlobalHotkeyStatus,
+  ScrollProgress,
+  SnapshotNudgeCursorArgs,
+  SnapshotScrollFinishArgs,
+  SnapshotScrollNoticeArgs,
+  SnapshotScrollRunArgs,
+  SnapshotScrollStartArgs,
+  SnapshotSetHotkeyArgs,
+} from '../../generated/desktop/snapshot';
+import type {
   DesktopSystemCommandMap,
   OpenExternalUrlArgs,
   RevealInFileManagerArgs,
@@ -511,4 +522,79 @@ export function checkDesktopSystemContractTypes(labels: TrayLabels): void {
   void _mapCheck; void picked; void pickedMany; void launchUri;
   void openedExt; void revealed; void minimized; void maximized;
   void closed; void hidden; void setLabels; void extArgs; void revArgs; void trayArgs;
+}
+
+export function checkDesktopSnapshotContractTypes(
+  hotkey: GlobalHotkeyStatus,
+  progress: ScrollProgress,
+): void {
+  const _mapCheck: keyof DesktopSnapshotCommandMap = 'snapshot_scroll_start';
+  const trig: Promise<null> = invokeDesktopCommand('trigger_system_snapshot');
+  const shown: Promise<null> = invokeDesktopCommand('show_snapshot_overlay');
+  const closed: Promise<null> = invokeDesktopCommand('close_snapshot_overlay');
+  const nudged: Promise<null> = invokeDesktopCommand('snapshot_nudge_cursor', { dx: -1, dy: 4 });
+  const status: Promise<GlobalHotkeyStatus> = invokeDesktopCommand('snapshot_hotkey_status');
+  const updated: Promise<GlobalHotkeyStatus> = invokeDesktopCommand('snapshot_set_hotkey', {
+    shortcut: 'Ctrl+Shift+S',
+  });
+  const started: Promise<ScrollProgress> = invokeDesktopCommand('snapshot_scroll_start', {
+    rect: [-1920, 0, -1000, 800],
+  });
+  const startedNullControls: Promise<ScrollProgress> = invokeDesktopCommand(
+    'snapshot_scroll_start',
+    { rect: [0, 0, 500, 400], controls: null },
+  );
+  const noticed: Promise<null> = invokeDesktopCommand('snapshot_scroll_notice', {});
+  const noticedRect: Promise<null> = invokeDesktopCommand('snapshot_scroll_notice', {
+    rect: [10, 20, 100, 60],
+  });
+  const ran: Promise<ScrollProgress> = invokeDesktopCommand('snapshot_scroll_run', {
+    running: true,
+  });
+  const finished: Promise<boolean> = invokeDesktopCommand('snapshot_scroll_finish', {
+    action: 'copy',
+  });
+
+  const nudgeArgs: SnapshotNudgeCursorArgs = { dx: 1, dy: -1 };
+  const hotkeyArgs: SnapshotSetHotkeyArgs = { shortcut: 'off' };
+  const startArgs: SnapshotScrollStartArgs = { rect: [0, 0, 100, 100], controls: null };
+  const noticeArgs: SnapshotScrollNoticeArgs = { rect: null };
+  const runArgs: SnapshotScrollRunArgs = { running: false };
+  const finishArgs: SnapshotScrollFinishArgs = { action: 'save' };
+
+  void listenDesktopEvent('omniview://screen-snapshot-ready', (seq) => {
+    const _s: number = seq;
+    void _s;
+  });
+  void listenDesktopEvent('omniview://snapshot-scroll-progress', (evt) => {
+    const _p: ScrollProgress = evt;
+    void _p;
+  });
+
+  // @ts-expect-error zero-argument snapshot commands reject arguments
+  invokeDesktopCommand('trigger_system_snapshot', {});
+  // @ts-expect-error zero-argument snapshot commands reject null
+  invokeDesktopCommand('snapshot_hotkey_status', null);
+  // @ts-expect-error rect must be a 4-number physical tuple
+  invokeDesktopCommand('snapshot_scroll_start', { rect: [0, 0, 100] });
+  // @ts-expect-error running flag is boolean, not nullable
+  invokeDesktopCommand('snapshot_scroll_run', { running: null });
+  // @ts-expect-error ScrollPhase is a closed snake_case union
+  const badPhase: ScrollProgress = { ...progress, state: 'idle' };
+  // @ts-expect-error conflict is required in GlobalHotkeyStatus
+  const missingConflict: GlobalHotkeyStatus = { ...hotkey, conflict: undefined };
+  // @ts-expect-error screen-snapshot-ready emits a sequence number, not a string
+  void listenDesktopEvent('omniview://screen-snapshot-ready', (seq: string) => {
+    void seq;
+  });
+  // @ts-expect-error snapshot-scroll-progress emits ScrollProgress, not a boolean
+  void listenDesktopEvent('omniview://snapshot-scroll-progress', (p: boolean) => {
+    void p;
+  });
+
+  void _mapCheck; void trig; void shown; void closed; void nudged;
+  void status; void updated; void started; void startedNullControls;
+  void noticed; void noticedRect; void ran; void finished;
+  void nudgeArgs; void hotkeyArgs; void startArgs; void noticeArgs;
+  void runArgs; void finishArgs; void badPhase; void missingConflict;
 }

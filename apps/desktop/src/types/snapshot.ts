@@ -1,21 +1,7 @@
-export interface GlobalHotkeyStatus {
-  shortcut: string;
-  enabled: boolean;
-  registered: boolean;
-  conflict: boolean;
-  supported: boolean;
-}
+export type { GlobalHotkeyStatus, ScrollPhase, ScrollProgress } from '../generated/desktop/snapshot';
 
 /** `[left, top, right, bottom]` in physical pixels; right and bottom are exclusive. */
 export type RectTuple = [number, number, number, number];
-
-export interface ScrollProgress {
-  state: 'running' | 'paused' | 'at_end' | 'full';
-  manual: boolean;
-  width: number;
-  height: number;
-  revision: number;
-}
 
 export interface SnapshotMonitorMeta {
   rect: RectTuple;

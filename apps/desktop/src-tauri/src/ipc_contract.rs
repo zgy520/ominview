@@ -3,6 +3,12 @@ use crate::commands::pdf::{
     open_attachment_in_dir, print_document_with, record_attachment_temp_dir, save_attachment_with,
     PdfAttachmentArgs, PdfPrintDocumentArgs,
 };
+use crate::commands::snapshot::{
+    desktop_rect, SnapshotNudgeCursorArgs, SnapshotScrollFinishArgs, SnapshotScrollNoticeArgs,
+    SnapshotScrollRunArgs, SnapshotScrollStartArgs, SnapshotSetHotkeyArgs,
+    CLOSE_SNAPSHOT_OVERLAY_COMMAND, SHOW_SNAPSHOT_OVERLAY_COMMAND, SNAPSHOT_HOTKEY_STATUS_COMMAND,
+    TRIGGER_SYSTEM_SNAPSHOT_COMMAND,
+};
 use crate::commands::system::{
     picked_path_to_uri, picked_paths_to_uris, take_launch_uri_slot, OpenExternalUrlArgs,
     RevealInFileManagerArgs, TraySetLabelsArgs, PICK_FILE_URIS_COMMAND, PICK_FILE_URI_COMMAND,
@@ -12,11 +18,17 @@ use crate::commands::system::{
 use crate::commands::text_excerpt::{
     prepare_excerpt, PreparedExcerpt, TextSaveExcerptArgs, TextSaveExcerptResponse,
 };
+use crate::hotkey::{parse_hotkey, GlobalHotkeyStatus, DEFAULT_SNAPSHOT_HOTKEY};
 use crate::print::PdfPrintResult;
 use crate::shell::{resolve_reveal_target, validate_external_url, RevealTarget};
+use crate::snapshot::{
+    nudged_position, DesktopRect, ScrollDesk, ScrollPhase, ScrollProgress, ScrollSession,
+    SCROLL_PROGRESS_EVENT,
+};
 use crate::state::{
     remove_attachment_temp_dirs, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_ENGINE_EVENT,
-    EVENT_OPEN_EXTERNAL_URI, EVENT_QUIT_REQUESTED,
+    EVENT_OPEN_EXTERNAL_URI, EVENT_QUIT_REQUESTED, EVENT_SCREEN_SNAPSHOT_READY,
+    SNAPSHOT_HOTKEY_PREF_KEY,
 };
 use crate::tray::TrayLabels;
 use omniview_core::{
@@ -31,6 +43,7 @@ use std::error::Error;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use ts_rs::{Config, TS};
 
@@ -230,10 +243,104 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<RevealInFileManagerArgs>(&cfg),
         declaration::<TraySetLabelsArgs>(&cfg),
     );
+    let snapshot_entries = [
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            TRIGGER_SYSTEM_SNAPSHOT_COMMAND,
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            SHOW_SNAPSHOT_OVERLAY_COMMAND,
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            CLOSE_SNAPSHOT_OVERLAY_COMMAND,
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            SnapshotNudgeCursorArgs::COMMAND,
+            SnapshotNudgeCursorArgs::name(&cfg),
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: undefined; response: {} }};\n",
+            SNAPSHOT_HOTKEY_STATUS_COMMAND,
+            GlobalHotkeyStatus::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            SnapshotSetHotkeyArgs::COMMAND,
+            SnapshotSetHotkeyArgs::name(&cfg),
+            GlobalHotkeyStatus::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            SnapshotScrollStartArgs::COMMAND,
+            SnapshotScrollStartArgs::name(&cfg),
+            ScrollProgress::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            SnapshotScrollNoticeArgs::COMMAND,
+            SnapshotScrollNoticeArgs::name(&cfg),
+            <()>::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            SnapshotScrollRunArgs::COMMAND,
+            SnapshotScrollRunArgs::name(&cfg),
+            ScrollProgress::name(&cfg)
+        ),
+        format!(
+            "  {:?}: {{ request: {}; response: {} }};\n",
+            SnapshotScrollFinishArgs::COMMAND,
+            SnapshotScrollFinishArgs::name(&cfg),
+            bool::name(&cfg)
+        ),
+    ]
+    .concat();
+    let snapshot_commands = format!(
+        "export const DESKTOP_SNAPSHOT_COMMANDS = {{\n  triggerSystemSnapshot: {:?},\n  showSnapshotOverlay: {:?},\n  closeSnapshotOverlay: {:?},\n  nudgeCursor: {:?},\n  hotkeyStatus: {:?},\n  setHotkey: {:?},\n  scrollStart: {:?},\n  scrollNotice: {:?},\n  scrollRun: {:?},\n  scrollFinish: {:?},\n}} as const;\n",
+        TRIGGER_SYSTEM_SNAPSHOT_COMMAND,
+        SHOW_SNAPSHOT_OVERLAY_COMMAND,
+        CLOSE_SNAPSHOT_OVERLAY_COMMAND,
+        SnapshotNudgeCursorArgs::COMMAND,
+        SNAPSHOT_HOTKEY_STATUS_COMMAND,
+        SnapshotSetHotkeyArgs::COMMAND,
+        SnapshotScrollStartArgs::COMMAND,
+        SnapshotScrollNoticeArgs::COMMAND,
+        SnapshotScrollRunArgs::COMMAND,
+        SnapshotScrollFinishArgs::COMMAND,
+    );
+    let snapshot_events = format!(
+        "export const SNAPSHOT_EVENTS = {{\n  screenSnapshotReady: {:?},\n  scrollProgress: {:?},\n}} as const;\n\nexport type SnapshotEventPayloadMap = {{\n  {:?}: {};\n  {:?}: {};\n}};\n",
+        EVENT_SCREEN_SNAPSHOT_READY,
+        SCROLL_PROGRESS_EVENT,
+        EVENT_SCREEN_SNAPSHOT_READY,
+        u64::name(&cfg),
+        SCROLL_PROGRESS_EVENT,
+        ScrollProgress::name(&cfg),
+    );
+    let snapshot_types = format!(
+        "// Generated by omniview-desktop ipc_desktop_contract. DO NOT EDIT.\n\n{}{}{}{}{}{}{}{}{}export type DesktopSnapshotCommandMap = {{\n{snapshot_entries}}};\n{snapshot_commands}\n{snapshot_events}",
+        declaration::<GlobalHotkeyStatus>(&cfg),
+        declaration::<ScrollPhase>(&cfg),
+        declaration::<ScrollProgress>(&cfg),
+        declaration::<SnapshotNudgeCursorArgs>(&cfg),
+        declaration::<SnapshotSetHotkeyArgs>(&cfg),
+        declaration::<SnapshotScrollStartArgs>(&cfg),
+        declaration::<SnapshotScrollNoticeArgs>(&cfg),
+        declaration::<SnapshotScrollRunArgs>(&cfg),
+        declaration::<SnapshotScrollFinishArgs>(&cfg),
+    );
     BTreeMap::from([
         ("text.ts", types),
         ("pdf.ts", pdf_types),
         ("system.ts", system_types),
+        ("snapshot.ts", snapshot_types),
     ])
 }
 
@@ -375,6 +482,49 @@ enum PrintPick {
     PrintError,
 }
 
+struct SandboxScrollDesk {
+    notches: AtomicUsize,
+}
+
+impl SandboxScrollDesk {
+    fn new() -> Self {
+        Self {
+            notches: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ScrollDesk for SandboxScrollDesk {
+    fn look(&self, area: DesktopRect, pixels: &mut [u8]) -> Result<(), AppError> {
+        let w = area.width().max(0) as usize;
+        let h = area.height().max(0) as usize;
+        let step = self.notches.load(Ordering::SeqCst).min(2);
+        let shift = step * 24;
+        for y in 0..h {
+            let world_y = y + shift;
+            for x in 0..w {
+                let idx = (y * w + x) * 4;
+                if idx + 4 > pixels.len() {
+                    return Ok(());
+                }
+                pixels[idx] = ((world_y * 7) ^ (x * 3)) as u8;
+                pixels[idx + 1] = ((world_y * 13) + (x & 7)) as u8;
+                pixels[idx + 2] = ((world_y * 29) ^ (x * 5)) as u8;
+                pixels[idx + 3] = 255;
+            }
+        }
+        Ok(())
+    }
+
+    fn pointer_inside(&self, _area: DesktopRect) -> bool {
+        true
+    }
+
+    fn wheel_down(&self) {
+        self.notches.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Default)]
 enum FilePickMode {
     #[default]
@@ -403,6 +553,18 @@ struct SaveProbe {
     has_main_window: bool,
     window_hidden: bool,
     tray_labels: Option<TrayLabels>,
+    snapshot_overlay_active: bool,
+    snapshot_overlay_visible: bool,
+    snapshot_bounds: DesktopRect,
+    snapshot_cursor: [i32; 2],
+    snapshot_seq: u64,
+    hotkey_status: GlobalHotkeyStatus,
+    hotkey_conflict_next: bool,
+    scroll_session: Option<ScrollSession>,
+    scroll_controls: Option<DesktopRect>,
+    scroll_notice: Option<DesktopRect>,
+    scroll_save_cancel_next: bool,
+    snapshot_events: Arc<Mutex<Vec<Value>>>,
 }
 
 fn assemble_pdf(objects: &[Vec<u8>], extra_trailer: &str) -> Vec<u8> {
@@ -771,6 +933,182 @@ fn dispatch(
                 ]
             }))
         }
+        TRIGGER_SYSTEM_SNAPSHOT_COMMAND => {
+            if probe.snapshot_overlay_active && probe.snapshot_overlay_visible {
+                return Ok(Value::Null);
+            }
+            probe.snapshot_overlay_active = true;
+            probe.snapshot_seq += 1;
+            probe.snapshot_events.lock().unwrap().push(json!({
+                "channel": EVENT_SCREEN_SNAPSHOT_READY,
+                "payload": probe.snapshot_seq,
+            }));
+            Ok(Value::Null)
+        }
+        SHOW_SNAPSHOT_OVERLAY_COMMAND => {
+            if probe.snapshot_overlay_active {
+                probe.snapshot_overlay_visible = true;
+            }
+            Ok(Value::Null)
+        }
+        CLOSE_SNAPSHOT_OVERLAY_COMMAND => {
+            probe.scroll_session = None;
+            probe.snapshot_overlay_active = false;
+            probe.snapshot_overlay_visible = false;
+            probe.scroll_controls = None;
+            probe.scroll_notice = None;
+            Ok(Value::Null)
+        }
+        SnapshotNudgeCursorArgs::COMMAND => {
+            let args: SnapshotNudgeCursorArgs = serde_json::from_value(args).map_err(invalid)?;
+            if probe.snapshot_overlay_active {
+                probe.snapshot_cursor = nudged_position(
+                    probe.snapshot_cursor,
+                    args.dx,
+                    args.dy,
+                    probe.snapshot_bounds,
+                );
+            }
+            Ok(Value::Null)
+        }
+        SNAPSHOT_HOTKEY_STATUS_COMMAND => {
+            serde_json::to_value(&probe.hotkey_status).map_err(invalid)
+        }
+        SnapshotSetHotkeyArgs::COMMAND => {
+            let args: SnapshotSetHotkeyArgs = serde_json::from_value(args).map_err(invalid)?;
+            let parsed = parse_hotkey(&args.shortcut).map_err(AppError::internal)?;
+            let status = match parsed {
+                Some(hotkey) => {
+                    let conflict = probe.hotkey_conflict_next;
+                    GlobalHotkeyStatus {
+                        shortcut: hotkey.canonical,
+                        enabled: true,
+                        registered: !conflict,
+                        conflict,
+                        supported: true,
+                    }
+                }
+                None => GlobalHotkeyStatus {
+                    shortcut: String::new(),
+                    enabled: false,
+                    registered: false,
+                    conflict: false,
+                    supported: true,
+                },
+            };
+            let stored = if status.enabled {
+                status.shortcut.clone()
+            } else {
+                "off".to_string()
+            };
+            probe.hotkey_status = status.clone();
+            let _ = engine.prefs_set(SNAPSHOT_HOTKEY_PREF_KEY, Value::String(stored));
+            serde_json::to_value(status).map_err(invalid)
+        }
+        SnapshotScrollStartArgs::COMMAND => {
+            let args: SnapshotScrollStartArgs = serde_json::from_value(args).map_err(invalid)?;
+            if !probe.snapshot_overlay_active {
+                return Err(AppError::internal("no capture is open"));
+            }
+            probe.scroll_session = None;
+            probe.scroll_notice = None;
+            probe.scroll_controls = args.controls.map(desktop_rect);
+            let sink = Arc::clone(&probe.snapshot_events);
+            let session = ScrollSession::start(
+                desktop_rect(args.rect),
+                false,
+                Box::new(SandboxScrollDesk::new()),
+                Box::new(move |progress| {
+                    sink.lock().unwrap().push(json!({
+                        "channel": SCROLL_PROGRESS_EVENT,
+                        "payload": progress,
+                    }));
+                }),
+            )?;
+            let progress = session.progress()?;
+            probe.scroll_session = Some(session);
+            serde_json::to_value(progress).map_err(invalid)
+        }
+        SnapshotScrollNoticeArgs::COMMAND => {
+            let args: SnapshotScrollNoticeArgs = serde_json::from_value(args).map_err(invalid)?;
+            if probe.scroll_session.is_none() {
+                return Err(AppError::internal("no scroll capture is under way"));
+            }
+            probe.scroll_notice = args.rect.map(desktop_rect);
+            Ok(Value::Null)
+        }
+        SnapshotScrollRunArgs::COMMAND => {
+            let args: SnapshotScrollRunArgs = serde_json::from_value(args).map_err(invalid)?;
+            let session = probe
+                .scroll_session
+                .as_ref()
+                .ok_or_else(|| AppError::internal("no scroll capture is under way"))?;
+            let progress = session.set_running(args.running)?;
+            serde_json::to_value(progress).map_err(invalid)
+        }
+        SnapshotScrollFinishArgs::COMMAND => {
+            let args: SnapshotScrollFinishArgs = serde_json::from_value(args).map_err(invalid)?;
+            match args.action.as_str() {
+                "cancel" => {
+                    probe.scroll_session = None;
+                    Ok(Value::Bool(true))
+                }
+                "copy" => {
+                    let session = probe
+                        .scroll_session
+                        .take()
+                        .ok_or_else(|| AppError::internal("no scroll capture is under way"))?;
+                    session.finish()?;
+                    Ok(Value::Bool(true))
+                }
+                "save" => {
+                    {
+                        let session = probe
+                            .scroll_session
+                            .as_ref()
+                            .ok_or_else(|| AppError::internal("no scroll capture is under way"))?;
+                        session.set_running(false)?;
+                    }
+                    if probe.scroll_save_cancel_next {
+                        probe.scroll_save_cancel_next = false;
+                        return Ok(Value::Bool(false));
+                    }
+                    let session = probe.scroll_session.take().unwrap();
+                    session.finish()?;
+                    Ok(Value::Bool(true))
+                }
+                _ => Err(AppError::internal("unknown way to finish a scroll capture")),
+            }
+        }
+        "contract.set_snapshot_state" => {
+            if let Some(v) = args.get("hotkeyConflict").and_then(Value::as_bool) {
+                probe.hotkey_conflict_next = v;
+            }
+            if let Some(v) = args.get("scrollSaveCancel").and_then(Value::as_bool) {
+                probe.scroll_save_cancel_next = v;
+            }
+            if let Ok(cursor) = serde_json::from_value::<[i32; 2]>(args["cursor"].clone()) {
+                probe.snapshot_cursor = cursor;
+            }
+            if let Ok(bounds) = serde_json::from_value::<[i32; 4]>(args["bounds"].clone()) {
+                probe.snapshot_bounds = desktop_rect(bounds);
+            }
+            Ok(Value::Null)
+        }
+        "contract.take_snapshot_events" => {
+            let events = std::mem::take(&mut *probe.snapshot_events.lock().unwrap());
+            Ok(json!({ "events": events }))
+        }
+        "contract.inspect_snapshot" => Ok(json!({
+            "overlay_active": probe.snapshot_overlay_active,
+            "overlay_visible": probe.snapshot_overlay_visible,
+            "cursor": probe.snapshot_cursor,
+            "seq": probe.snapshot_seq,
+            "scroll_active": probe.scroll_session.is_some(),
+            "scroll_controls": probe.scroll_controls.map(|r| [r.left, r.top, r.right, r.bottom]),
+            "scroll_notice": probe.scroll_notice.map(|r| [r.left, r.top, r.right, r.bottom]),
+            "hotkey_pref": engine.prefs_get(SNAPSHOT_HOTKEY_PREF_KEY)?,
+        })),
         _ => Err(AppError::unsupported_action(
             "desktop-contract",
             "unknown-command",
@@ -813,6 +1151,29 @@ fn serve() -> Result<(), Box<dyn Error>> {
         has_main_window: true,
         window_hidden: false,
         tray_labels: None,
+        snapshot_overlay_active: false,
+        snapshot_overlay_visible: false,
+        snapshot_bounds: DesktopRect {
+            left: -1920,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        },
+        snapshot_cursor: [-1900, 20],
+        snapshot_seq: 0,
+        hotkey_status: GlobalHotkeyStatus {
+            shortcut: DEFAULT_SNAPSHOT_HOTKEY.to_string(),
+            enabled: true,
+            registered: true,
+            conflict: false,
+            supported: true,
+        },
+        hotkey_conflict_next: false,
+        scroll_session: None,
+        scroll_controls: None,
+        scroll_notice: None,
+        scroll_save_cancel_next: false,
+        snapshot_events: Arc::new(Mutex::new(Vec::new())),
     };
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -985,5 +1346,77 @@ mod tests {
             "labels": { "tooltip": "OmniView" }
         }))
         .is_err());
+    }
+
+    #[test]
+    fn shell_snapshot_control_commands_enforce_args_and_scroll_progress_shape() {
+        let start_omitted: SnapshotScrollStartArgs =
+            serde_json::from_value(json!({ "rect": [-1920, 10, -1000, 600] })).unwrap();
+        assert_eq!(start_omitted.rect, [-1920, 10, -1000, 600]);
+        assert!(start_omitted.controls.is_none());
+
+        let start_null: SnapshotScrollStartArgs =
+            serde_json::from_value(json!({ "rect": [0, 0, 400, 300], "controls": null })).unwrap();
+        assert!(start_null.controls.is_none());
+
+        let start_with_controls: SnapshotScrollStartArgs = serde_json::from_value(json!({
+            "rect": [0, 0, 400, 300],
+            "controls": [10, 20, 110, 50],
+        }))
+        .unwrap();
+        assert_eq!(start_with_controls.controls, Some([10, 20, 110, 50]));
+        assert!(serde_json::from_value::<SnapshotScrollStartArgs>(json!({})).is_err());
+
+        let notice_omitted: SnapshotScrollNoticeArgs = serde_json::from_value(json!({})).unwrap();
+        assert!(notice_omitted.rect.is_none());
+        let notice_null: SnapshotScrollNoticeArgs =
+            serde_json::from_value(json!({ "rect": null })).unwrap();
+        assert!(notice_null.rect.is_none());
+        let notice_rect: SnapshotScrollNoticeArgs =
+            serde_json::from_value(json!({ "rect": [10, 20, 30, 40] })).unwrap();
+        assert_eq!(notice_rect.rect, Some([10, 20, 30, 40]));
+
+        let finish: SnapshotScrollFinishArgs =
+            serde_json::from_value(json!({ "action": "copy" })).unwrap();
+        assert_eq!(finish.action, "copy");
+        assert!(serde_json::from_value::<SnapshotScrollFinishArgs>(json!({})).is_err());
+
+        let hotkey = serde_json::to_value(GlobalHotkeyStatus {
+            shortcut: DEFAULT_SNAPSHOT_HOTKEY.to_string(),
+            enabled: true,
+            registered: false,
+            conflict: true,
+            supported: true,
+        })
+        .unwrap();
+        assert_eq!(
+            hotkey,
+            json!({
+                "shortcut": "Alt+Shift+S",
+                "enabled": true,
+                "registered": false,
+                "conflict": true,
+                "supported": true,
+            })
+        );
+
+        let progress = serde_json::to_value(ScrollProgress {
+            state: ScrollPhase::AtEnd,
+            manual: false,
+            width: 320,
+            height: 960,
+            revision: 4,
+        })
+        .unwrap();
+        assert_eq!(
+            progress,
+            json!({
+                "state": "at_end",
+                "manual": false,
+                "width": 320,
+                "height": 960,
+                "revision": 4,
+            })
+        );
     }
 }

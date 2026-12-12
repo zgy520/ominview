@@ -12,6 +12,7 @@ pub struct ParsedHotkey {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct GlobalHotkeyStatus {
     pub shortcut: String,
     pub enabled: bool,

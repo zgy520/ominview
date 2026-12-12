@@ -36,7 +36,7 @@ pub(crate) fn nudge_cursor(dx: i32, dy: i32, bounds: DesktopRect) -> Result<(), 
 }
 
 /// Where the pointer lands: the step is capped and the result stays on a pixel of `bounds`.
-fn nudged_position(cursor: [i32; 2], dx: i32, dy: i32, bounds: DesktopRect) -> [i32; 2] {
+pub(crate) fn nudged_position(cursor: [i32; 2], dx: i32, dy: i32, bounds: DesktopRect) -> [i32; 2] {
     let step = |delta: i32| delta.clamp(-MAX_NUDGE, MAX_NUDGE);
     let x = cursor[0].saturating_add(step(dx));
     let y = cursor[1].saturating_add(step(dy));

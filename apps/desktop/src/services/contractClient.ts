@@ -6,12 +6,17 @@ import type { TextActionMap } from '../generated/text';
 import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { DesktopPdfCommandMap } from '../generated/desktop/pdf';
+import type { DesktopSnapshotCommandMap, SnapshotEventPayloadMap } from '../generated/desktop/snapshot';
 import type { DesktopEventPayloadMap, DesktopSystemCommandMap } from '../generated/desktop/system';
 import type { DesktopTextCommandMap } from '../generated/desktop/text';
 import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
 
-type DesktopCommandMap = DesktopTextCommandMap & DesktopPdfCommandMap & DesktopSystemCommandMap;
+type DesktopCommandMap = DesktopTextCommandMap &
+  DesktopPdfCommandMap &
+  DesktopSystemCommandMap &
+  DesktopSnapshotCommandMap;
+type DesktopEventMap = DesktopEventPayloadMap & SnapshotEventPayloadMap;
 type DocumentActionMap = TextActionMap &
   TextInsightsActionMap &
   PdfActionMap &
@@ -35,11 +40,11 @@ export function invokeDesktopCommand<K extends keyof DesktopCommandMap>(
 }
 
 /** Typed subscription to desktop shell events emitted by Rust. */
-export function listenDesktopEvent<K extends keyof DesktopEventPayloadMap>(
+export function listenDesktopEvent<K extends keyof DesktopEventMap>(
   event: K,
-  handler: (payload: DesktopEventPayloadMap[K]) => void,
+  handler: (payload: DesktopEventMap[K]) => void,
 ): Promise<UnlistenFn> {
-  return listen<DesktopEventPayloadMap[K]>(event, (e) => {
+  return listen<DesktopEventMap[K]>(event, (e) => {
     handler(e.payload);
   });
 }
