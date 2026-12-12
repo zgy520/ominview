@@ -14,6 +14,12 @@ export interface ViewerHostProps {
   /** Shows a local folder in the system file manager. */
   onRevealUri?: (uri: string) => void;
   onReplaceTabUri?: (oldDocId: number, primaryUri: string, fallbackUris?: string[]) => void;
+  /** Reloads the tab document from disk. */
+  onReloadTab?: (docId: number) => void;
+  /** Closes the tab document. */
+  onCloseTab?: (docId: number) => void;
+  /** Opens the resource with the OS default application. */
+  onOpenWithDefaultApp?: (uri: string) => void;
 }
 
 export type RegisteredViewerComponent =
@@ -26,14 +32,28 @@ const TextViewerEntry = lazy(() =>
 
 const ImageViewerEntry = lazy(() =>
   import('../components/ImageViewer').then((m) => ({
-    default: function RegisteredImageViewer({ tab, onReplaceTabUri }: ViewerHostProps) {
+    default: function RegisteredImageViewer({
+      tab,
+      onReplaceTabUri,
+      onReloadTab,
+      onCloseTab,
+      onOpenWithDefaultApp,
+    }: ViewerHostProps) {
       const docId = tab.doc_id;
       // Stable: the image viewer re-installs its keyboard handling whenever this changes.
       const onNavigateUri = useCallback(
         (uri: string, fallbackUris?: string[]) => onReplaceTabUri?.(docId, uri, fallbackUris),
         [docId, onReplaceTabUri],
       );
-      return <m.ImageViewer tab={tab} onNavigateUri={onNavigateUri} />;
+      return (
+        <m.ImageViewer
+          tab={tab}
+          onNavigateUri={onNavigateUri}
+          onReloadTab={onReloadTab}
+          onCloseTab={onCloseTab}
+          onOpenWithDefaultApp={onOpenWithDefaultApp}
+        />
+      );
     },
   })),
 );

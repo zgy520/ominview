@@ -89,6 +89,7 @@ OmniView/
 │   ├── ipc-contracts.md             # Rust 同源 IPC 类型、生成一致性与真实客户端边界回归
 │   ├── ipc-migration-roadmap.md     # 剩余 IPC 命令／动作／事件迁移顺序、代码落点与验收标准
 │   ├── reader-navigation-plan.md    # 阅读界面目录与工具栏规划
+│   ├── viewer-consistency-plan.md   # 跨查看器体验一致性盘点、快捷键冲突治理与渐进收口规划（S0–S4）
 │   ├── epub-reader-roadmap.md       # EPUB 阅读器剩余优化切片、现状证据、优先级与验收标准
 │   └── adr/                         # 架构决策记录 (NNN-short-title.md)，现有 001~006
 ├── locales/                         # 数据驱动 i18n 清单 (manifest.json) 与各语种词典 ({bcp47}/common.json)

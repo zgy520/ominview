@@ -464,8 +464,17 @@ describe('ImageViewer component', () => {
     const filmstrip = await screen.findByTestId('image-filmstrip');
     expect(filmstrip.querySelectorAll('button').length).toBeLessThan(55);
 
-    // Stage right-click opens image context menu and executes Reveal in Folder
+    // Stage right-click opens image context menu with shared file actions
+    const openDefaultSpy = vi
+      .spyOn(engineClient, 'openWithDefaultApp')
+      .mockResolvedValue(undefined);
     const stage = screen.getByTestId('image-stage');
+    fireEvent.contextMenu(stage, { clientX: 200, clientY: 180 });
+    expect(await screen.findByTestId('image-context-menu')).toBeInTheDocument();
+    expect(screen.getByTestId('image-ctx-copy-path')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('image-ctx-open-default-app'));
+    expect(openDefaultSpy).toHaveBeenCalledWith(manySiblings[5].uri);
+
     fireEvent.contextMenu(stage, { clientX: 200, clientY: 180 });
     expect(await screen.findByTestId('image-context-menu')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('image-ctx-reveal-folder'));

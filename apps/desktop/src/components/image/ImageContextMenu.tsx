@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { FileContextMenuActions } from '../FileContextMenuActions';
 import {
   IconCopy,
   IconFitPage,
-  IconFolderOpen,
   IconPrint,
   IconRotateCcw,
   IconRotateCw,
@@ -19,8 +19,11 @@ interface ImageContextMenuProps {
   onActualSize: () => void;
   onRotateCcw: () => void;
   onRotateCw: () => void;
+  onReload?: () => void;
+  onOpenWithDefaultApp?: () => void;
   onCopyPath: () => void;
   onRevealInFolder: () => void;
+  onCloseTab?: () => void;
 }
 
 export function ImageContextMenu({
@@ -33,8 +36,11 @@ export function ImageContextMenu({
   onActualSize,
   onRotateCcw,
   onRotateCw,
+  onReload,
+  onOpenWithDefaultApp,
   onCopyPath,
   onRevealInFolder,
+  onCloseTab,
 }: ImageContextMenuProps) {
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -165,26 +171,21 @@ export function ImageContextMenu({
 
       <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
 
-      <button
-        type="button"
-        role="menuitem"
-        data-testid="image-ctx-copy-path"
-        onClick={() => run(onCopyPath)}
-        className="ov-menu-item"
-      >
-        <IconCopy size={13} className="shrink-0 text-[var(--ov-muted)]" />
-        <span>{t('menu.copy_path')}</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        data-testid="image-ctx-reveal-folder"
-        onClick={() => run(onRevealInFolder)}
-        className="ov-menu-item"
-      >
-        <IconFolderOpen size={13} className="shrink-0 text-[var(--ov-accent)]" />
-        <span>{t('app_shell.reveal_in_folder')}</span>
-      </button>
+      <FileContextMenuActions
+        onReload={onReload}
+        onRevealInFolder={onRevealInFolder}
+        onOpenWithDefaultApp={onOpenWithDefaultApp}
+        onCopyPath={onCopyPath}
+        onCloseTab={onCloseTab}
+        onAfterAction={onClose}
+        testIds={{
+          reload: 'image-ctx-reload',
+          reveal: 'image-ctx-reveal-folder',
+          openDefault: 'image-ctx-open-default-app',
+          copyPath: 'image-ctx-copy-path',
+          closeTab: 'image-ctx-close-tab',
+        }}
+      />
     </div>
   );
 }

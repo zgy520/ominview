@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
@@ -63,7 +63,7 @@ const recentEpub: RecentFileSummary = {
 
 describe('File tab and recent card right-click context menu', () => {
   // The app loads viewers lazily; see preloadViewers.
-  beforeAll(() => preloadViewers('text', 'pdf'), PRELOAD_TIMEOUT_MS);
+  beforeAll(() => preloadViewers('text', 'pdf', 'image', 'office'), PRELOAD_TIMEOUT_MS);
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -72,6 +72,7 @@ describe('File tab and recent card right-click context menu', () => {
       activeDocId: null,
       recentFiles: [recentEpub],
       lastError: null,
+      zenMode: false,
     });
   });
 
@@ -99,9 +100,24 @@ describe('File tab and recent card right-click context menu', () => {
     expect(menu).toBeInTheDocument();
     expect(screen.getByText('Open Containing Folder')).toBeInTheDocument();
     expect(screen.getByText('Open with Default App')).toBeInTheDocument();
+    expect(within(menu).getByTestId('ctx-copy-path-btn')).toHaveTextContent('Copy File Path');
     expect(screen.getByText('Close Tab')).toBeInTheDocument();
     expect(screen.getByText('Close Other Tabs')).toBeInTheDocument();
     expect(screen.getByText('Close All Tabs')).toBeInTheDocument();
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    fireEvent.click(within(menu).getByTestId('ctx-copy-path-btn'));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith('D:\\docs\\notes.md');
+    });
+    expect(screen.queryByTestId('file-context-menu')).not.toBeInTheDocument();
+
+    fireEvent.contextMenu(notesTabBtn);
+    await screen.findByTestId('file-context-menu');
 
     fireEvent.click(screen.getByText('Open Containing Folder'));
     await waitFor(() => {
@@ -150,5 +166,276 @@ describe('File tab and recent card right-click context menu', () => {
       expect(multiSpy).toHaveBeenCalledTimes(1);
     });
     expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('S0: unifies F5 as presentation/Zen fullscreen vs Ctrl+R reload, avoids PDF Ctrl+1/2 conflict, uses distinct Command Palette icon, and exposes full file actions on Image context menu', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue(undefined);
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'prefsGet').mockResolvedValue(null);
+    vi.spyOn(engineClient, 'prefsSet').mockResolvedValue(undefined);
+    const docOpenSpy = vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      if (uri.endsWith('.docx')) {
+        return {
+          doc_id: 104,
+          file_id: 'f-docx-reloaded',
+          uri,
+          viewer_kind: 'office',
+          capabilities: { read: true, search: true, outline: true, text_extract: true, edit: false, export: false },
+          metadata: { title: 'spec.docx', mime_or_ext: 'docx', size_bytes: 1024 },
+          fast_fingerprint: 'fp-docx',
+          canonical_key: null,
+          last_anchor: null,
+          zoom_scale: 1,
+          view_state: null,
+          open_ms: 4,
+        };
+      }
+      return {
+        doc_id: 103,
+        file_id: 'f-img-reloaded',
+        uri,
+        viewer_kind: 'image',
+        capabilities: { read: true, search: false, outline: false, text_extract: false, edit: false, export: false },
+        metadata: { title: 'photo.png', mime_or_ext: 'png', size_bytes: 2048 },
+        fast_fingerprint: 'fp-img',
+        canonical_key: null,
+        last_anchor: null,
+        zoom_scale: 1,
+        view_state: null,
+        open_ms: 4,
+      };
+    });
+    const docCloseSpy = vi.spyOn(engineClient, 'docClose').mockResolvedValue(undefined);
+    const openDefaultSpy = vi.spyOn(engineClient, 'openWithDefaultApp').mockResolvedValue(undefined);
+    const revealSpy = vi.spyOn(engineClient, 'revealInFileManager').mockResolvedValue(undefined);
+
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue({
+      plugin_installed: true,
+      password_required: false,
+      page_count: 1,
+      title: 'report.pdf',
+      pages: [{ page_index: 0, width_pt: 595, height_pt: 842, label: null }],
+      outline: [],
+      metadata: {
+        title: null,
+        author: null,
+        subject: null,
+        keywords: null,
+        creator: null,
+        producer: null,
+        creation_date: null,
+        mod_date: null,
+        pdf_version: '1.7',
+        permissions: 0,
+        encrypted: false,
+      },
+      attachments: [],
+    });
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 800,
+      height: 600,
+      format: 'PNG',
+      color_space: 'sRGB',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: false,
+      file_size: 2048,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 0,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 800,
+      preview_height: 600,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        lens_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+        gps_coords: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'officeGetInfo').mockImplementation(async (docId) => {
+      if (docId === 3) {
+        return {
+          kind: 'pptx',
+          title: 'deck.pptx',
+          format_ext: 'pptx',
+          sheets: [],
+          docx_outline: [],
+          docx_page_layout: null,
+          slides: [{ slide_index: 0, title: 'Slide 1' }],
+          slide_count: 1,
+          canvas_width: 960,
+          canvas_height: 540,
+          aspect_ratio: 16 / 9,
+          has_complex_elements: false,
+        };
+      }
+      return {
+        kind: 'docx',
+        title: 'spec.docx',
+        format_ext: 'docx',
+        sheets: [],
+        docx_outline: [],
+        docx_page_layout: null,
+        slides: [],
+        slide_count: 0,
+        canvas_width: 0,
+        canvas_height: 0,
+        aspect_ratio: 1,
+        has_complex_elements: false,
+      };
+    });
+    vi.spyOn(engineClient, 'officeGetSlide').mockResolvedValue({
+      slide_index: 0,
+      title: 'Slide 1',
+      html: '<h2>Slide 1</h2>',
+      aspect_ratio: 16 / 9,
+      canvas_width: 960,
+      canvas_height: 540,
+      notes: null,
+    });
+    vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue('<p>Hello DOCX</p>');
+
+    const pdfTab: DocOpenResponse = { ...tabReport, doc_id: 1 };
+    const imageTab: DocOpenResponse = {
+      doc_id: 2,
+      file_id: 'f-img',
+      uri: 'file:///D:/docs/photo.png',
+      viewer_kind: 'image',
+      capabilities: { read: true, search: false, outline: false, text_extract: false, edit: false, export: false },
+      metadata: { title: 'photo.png', mime_or_ext: 'png', size_bytes: 2048 },
+      fast_fingerprint: 'fp-img',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 3,
+    };
+    const pptxTab: DocOpenResponse = {
+      doc_id: 3,
+      file_id: 'f-pptx',
+      uri: 'file:///D:/docs/deck.pptx',
+      viewer_kind: 'office',
+      capabilities: { read: true, search: true, outline: true, text_extract: true, edit: false, export: false },
+      metadata: { title: 'deck.pptx', mime_or_ext: 'pptx', size_bytes: 4096 },
+      fast_fingerprint: 'fp-pptx',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 4,
+    };
+    const docxTab: DocOpenResponse = {
+      doc_id: 4,
+      file_id: 'f-docx',
+      uri: 'file:///D:/docs/spec.docx',
+      viewer_kind: 'office',
+      capabilities: { read: true, search: true, outline: true, text_extract: true, edit: false, export: false },
+      metadata: { title: 'spec.docx', mime_or_ext: 'docx', size_bytes: 1024 },
+      fast_fingerprint: 'fp-docx',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 4,
+    };
+
+    useAppStore.setState({
+      tabs: [pdfTab, imageTab, pptxTab, docxTab],
+      activeDocId: pdfTab.doc_id,
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    // 1. Command Palette uses distinct IconCommand rather than magnifying glass IconSearch
+    const paletteBtn = await screen.findByTestId('shell-command-palette-btn');
+    expect(paletteBtn.querySelector('svg')).toHaveAttribute('data-icon', 'command');
+
+    // 2. Ctrl+2 from active PDF tab switches to tab 2 (photo.png) without PDF stealing Ctrl+2
+    await screen.findByTestId('pdf-zoom-trigger');
+    fireEvent.keyDown(window, { key: '2', ctrlKey: true });
+    await waitFor(() => {
+      expect(useAppStore.getState().activeDocId).toBe(imageTab.doc_id);
+    });
+
+    // 3. Ctrl+3 switches to PPTX; F5 enters presentation mode and does NOT reload tab
+    fireEvent.keyDown(window, { key: '3', ctrlKey: true });
+    expect(await screen.findByTestId('pptx-slide-stage')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'F5' });
+    expect(await screen.findByTestId('pptx-presentation-overlay')).toBeInTheDocument();
+    expect(docOpenSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('pptx-presentation-overlay')).toBeNull();
+    });
+
+    // 4. Ctrl+4 switches to DOCX; F5 toggles Zen Mode fullscreen without reloading, Escape exits, and Ctrl+R reloads
+    fireEvent.keyDown(window, { key: '4', ctrlKey: true });
+    expect(await screen.findByText('Hello DOCX')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'F5' });
+    expect(useAppStore.getState().zenMode).toBe(true);
+    expect(await screen.findByTestId('zen-exit-btn')).toBeInTheDocument();
+    expect(docOpenSpy).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useAppStore.getState().zenMode).toBe(false);
+    expect(screen.queryByTestId('zen-exit-btn')).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'F5' });
+    expect(useAppStore.getState().zenMode).toBe(true);
+    fireEvent.keyDown(window, { key: 'F5' });
+    expect(useAppStore.getState().zenMode).toBe(false);
+
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true });
+    await waitFor(() => {
+      expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/spec.docx');
+    });
+
+    // 5. Switch back to image tab (now index 1 -> Ctrl+2): image context menu exposes reload, open default, copy path, reveal, and close tab
+    fireEvent.keyDown(window, { key: '2', ctrlKey: true });
+    const stage = await screen.findByTestId('image-stage');
+    fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
+    const imgMenu = await screen.findByTestId('image-context-menu');
+    expect(within(imgMenu).getByTestId('image-ctx-reload')).toBeInTheDocument();
+    expect(within(imgMenu).getByTestId('image-ctx-open-default-app')).toBeInTheDocument();
+    expect(within(imgMenu).getByTestId('image-ctx-copy-path')).toBeInTheDocument();
+    expect(within(imgMenu).getByTestId('image-ctx-reveal-folder')).toBeInTheDocument();
+    expect(within(imgMenu).getByTestId('image-ctx-close-tab')).toBeInTheDocument();
+
+    fireEvent.click(within(imgMenu).getByTestId('image-ctx-open-default-app'));
+    expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
+
+    fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
+    fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-reveal-folder'));
+    expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
+
+    fireEvent.contextMenu(stage, { clientX: 160, clientY: 160 });
+    fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-reload'));
+    await waitFor(() => {
+      expect(docOpenSpy).toHaveBeenCalledWith('file:///D:/docs/photo.png');
+    });
+
+    const reopenedStage = await screen.findByTestId('image-stage');
+    fireEvent.contextMenu(reopenedStage, { clientX: 160, clientY: 160 });
+    fireEvent.click(within(await screen.findByTestId('image-context-menu')).getByTestId('image-ctx-close-tab'));
+    await waitFor(() => {
+      expect(docCloseSpy).toHaveBeenCalledWith(103);
+    });
   });
 });

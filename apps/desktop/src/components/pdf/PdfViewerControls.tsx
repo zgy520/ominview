@@ -259,7 +259,6 @@ export function PdfViewerControls({
                   <span>{t('pdf_viewer.fit_width')}</span>
                   {fitMode === 'fit_width' && <span aria-hidden="true">✓</span>}
                 </span>
-                <kbd className="ov-kbd">Ctrl+1</kbd>
               </button>
               <button
                 type="button"
@@ -278,7 +277,6 @@ export function PdfViewerControls({
                   <span>{t('pdf_viewer.fit_page')}</span>
                   {fitMode === 'fit_page' && <span aria-hidden="true">✓</span>}
                 </span>
-                <kbd className="ov-kbd">Ctrl+2</kbd>
               </button>
               <button
                 type="button"

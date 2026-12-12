@@ -68,6 +68,9 @@ import type {
 interface ImageViewerProps {
   tab: DocOpenResponse;
   onNavigateUri: (uri: string, fallbackUris?: string[]) => void;
+  onReloadTab?: (docId: number) => void;
+  onCloseTab?: (docId: number) => void;
+  onOpenWithDefaultApp?: (uri: string) => void;
 }
 
 function nextCheckerMode(cur: ImageCheckerMode): ImageCheckerMode {
@@ -115,7 +118,13 @@ function loadOffscreenImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
+export function ImageViewer({
+  tab,
+  onNavigateUri,
+  onReloadTab,
+  onCloseTab,
+  onOpenWithDefaultApp,
+}: ImageViewerProps) {
   const { t, i18n } = useTranslation('common');
   const stageRef = useRef<HTMLDivElement | null>(null);
   const transformLayerRef = useRef<HTMLDivElement | null>(null);
@@ -739,6 +748,14 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     void engineClient.revealInFileManager(tab.uri);
   }, [tab.uri]);
 
+  const handleOpenWithDefaultApp = useCallback(() => {
+    if (onOpenWithDefaultApp) {
+      onOpenWithDefaultApp(tab.uri);
+    } else {
+      void engineClient.openWithDefaultApp(tab.uri);
+    }
+  }, [onOpenWithDefaultApp, tab.uri]);
+
   const handleResetView = useCallback(() => {
     stopInertia();
     setRotation(0);
@@ -1209,7 +1226,7 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
     e.preventDefault();
     e.stopPropagation();
     const menuWidth = 224;
-    const menuHeight = 264;
+    const menuHeight = 380;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const x = Math.max(8, Math.min(e.clientX, vw - menuWidth - 8));
@@ -1868,8 +1885,11 @@ export function ImageViewer({ tab, onNavigateUri }: ImageViewerProps) {
           onActualSize={applyActualSize}
           onRotateCcw={() => rotateBy(-90)}
           onRotateCw={() => rotateBy(90)}
+          onReload={onReloadTab ? () => onReloadTab(tab.doc_id) : undefined}
+          onOpenWithDefaultApp={handleOpenWithDefaultApp}
           onCopyPath={() => void handleCopyPath()}
           onRevealInFolder={handleRevealInFolder}
+          onCloseTab={onCloseTab ? () => onCloseTab(tab.doc_id) : undefined}
         />
       )}
 

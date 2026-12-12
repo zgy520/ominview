@@ -1227,18 +1227,6 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         return;
       }
 
-      if (mod && !e.shiftKey && !e.altKey && (e.key === '1' || e.code === 'Digit1' || e.code === 'Numpad1')) {
-        e.preventDefault();
-        fitHandlersRef.current.fitWidth();
-        return;
-      }
-
-      if (mod && !e.shiftKey && !e.altKey && (e.key === '2' || e.code === 'Digit2' || e.code === 'Numpad2')) {
-        e.preventDefault();
-        fitHandlersRef.current.fitPage();
-        return;
-      }
-
       if (mod && lower === 'g') {
         e.preventDefault();
         setGotoOpen((open) => !open);

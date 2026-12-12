@@ -2270,13 +2270,13 @@ describe('PdfViewer component', () => {
       fireEvent.click(trimBadge);
       expect(screen.queryByTestId('pdf-trim-badge')).toBeNull();
 
-      // Zoom menu deduplicates 100% and exposes Ctrl+1 / Ctrl+2 / Ctrl+0
+      // Zoom menu deduplicates 100% and reserves Ctrl+1 / Ctrl+2 for shell tab switching
       fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
       const zoomMenu = await screen.findByTestId('pdf-zoom-menu');
       expect(within(zoomMenu).queryByTestId('pdf-zoom-preset-100')).toBeNull();
       expect(within(zoomMenu).getByTestId('pdf-actual-size-btn')).toBeInTheDocument();
-      expect(within(zoomMenu).getByText('Ctrl+1')).toBeInTheDocument();
-      expect(within(zoomMenu).getByText('Ctrl+2')).toBeInTheDocument();
+      expect(within(zoomMenu).queryByText('Ctrl+1')).toBeNull();
+      expect(within(zoomMenu).queryByText('Ctrl+2')).toBeNull();
 
       // Pointer tool (Select / Hand) moved cleanly into More Tools popover
       fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
@@ -2284,13 +2284,20 @@ describe('PdfViewer component', () => {
       fireEvent.click(within(moreMenu).getByTestId('pdf-tool-hand'));
       expect(screen.getByTestId('pdf-viewport-stage').className).toContain('cursor-grab');
 
-      // Ctrl+1 & Ctrl+2 shortcuts update fitMode zoom
+      // Ctrl+1 & Ctrl+2 do not hijack zoom in PdfViewer; Fit Width / Fit Page menu buttons still update zoom
       const stageEl = screen.getByTestId('pdf-viewport-stage');
       Object.defineProperty(stageEl, 'clientWidth', { configurable: true, value: 900 });
       Object.defineProperty(stageEl, 'clientHeight', { configurable: true, value: 500 });
       fireEvent(window, new Event('resize'));
-      fireEvent.keyDown(window, { key: '1', ctrlKey: true });
-      fireEvent.keyDown(window, { key: '2', ctrlKey: true });
+      const ctrl1 = new KeyboardEvent('keydown', { key: '1', ctrlKey: true, cancelable: true });
+      const ctrl2 = new KeyboardEvent('keydown', { key: '2', ctrlKey: true, cancelable: true });
+      window.dispatchEvent(ctrl1);
+      window.dispatchEvent(ctrl2);
+      expect(ctrl1.defaultPrevented).toBe(false);
+      expect(ctrl2.defaultPrevented).toBe(false);
+      expect(screen.getByTestId('pdf-zoom-trigger')).toHaveTextContent('100%');
+      fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+      fireEvent.click(await screen.findByTestId('pdf-fit-page-btn'));
       expect(screen.getByTestId('pdf-zoom-trigger')).not.toHaveTextContent('100%');
 
       // Floating search pill disables Prev/Next when 0 matches, and F3 / Shift+F3 steps matches

@@ -13,6 +13,9 @@ interface ActiveViewerHostProps {
   onOpenUri: NonNullable<ViewerHostProps['onOpenUri']>;
   onRevealUri: NonNullable<ViewerHostProps['onRevealUri']>;
   onReplaceTabUri: NonNullable<ViewerHostProps['onReplaceTabUri']>;
+  onReloadTab: NonNullable<ViewerHostProps['onReloadTab']>;
+  onCloseTab: NonNullable<ViewerHostProps['onCloseTab']>;
+  onOpenWithDefaultApp: NonNullable<ViewerHostProps['onOpenWithDefaultApp']>;
 }
 
 /**
@@ -30,6 +33,9 @@ export const ActiveViewerHost = memo(function ActiveViewerHost({
   onOpenUri,
   onRevealUri,
   onReplaceTabUri,
+  onReloadTab,
+  onCloseTab,
+  onOpenWithDefaultApp,
 }: ActiveViewerHostProps) {
   const { doc_id: docId, uri, viewer_kind: viewerKind, metadata } = tab;
   const viewerTab = useMemo(
@@ -46,8 +52,20 @@ export const ActiveViewerHost = memo(function ActiveViewerHost({
         onOpenUri={onOpenUri}
         onRevealUri={onRevealUri}
         onReplaceTabUri={onReplaceTabUri}
+        onReloadTab={onReloadTab}
+        onCloseTab={onCloseTab}
+        onOpenWithDefaultApp={onOpenWithDefaultApp}
       />
     ),
-    [Viewer, viewerTab, onOpenUri, onRevealUri, onReplaceTabUri],
+    [
+      Viewer,
+      viewerTab,
+      onOpenUri,
+      onRevealUri,
+      onReplaceTabUri,
+      onReloadTab,
+      onCloseTab,
+      onOpenWithDefaultApp,
+    ],
   );
 });

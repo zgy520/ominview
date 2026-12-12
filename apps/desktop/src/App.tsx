@@ -10,16 +10,15 @@ import {
 import { useTranslation } from 'react-i18next';
 import { CommandPalette } from './components/CommandPalette';
 import { EntitlementModal } from './components/EntitlementModal';
+import { FileContextMenuActions } from './components/FileContextMenuActions';
 import {
   FileTypeBadgeIcon,
   IconBrand,
   IconClose,
-  IconExternalLink,
+  IconCommand,
   IconFolderOpen,
   IconHome,
   IconPlus,
-  IconRotateCw,
-  IconSearch,
   IconSettings,
   IconSnapshot,
   IconUpload,
@@ -204,8 +203,22 @@ export function App() {
 
   // Callbacks of the active viewer: stable, so the memoized host skips the viewer when only the
   // shell re-renders; they call the handlers of the latest render.
-  const viewerHandlersRef = useRef({ handleOpenUri, handleRevealInFolder, handleReplaceTabUri });
-  viewerHandlersRef.current = { handleOpenUri, handleRevealInFolder, handleReplaceTabUri };
+  const viewerHandlersRef = useRef({
+    handleOpenUri,
+    handleRevealInFolder,
+    handleReplaceTabUri,
+    handleReloadTab,
+    handleCloseTab,
+    handleOpenWithDefaultApp,
+  });
+  viewerHandlersRef.current = {
+    handleOpenUri,
+    handleRevealInFolder,
+    handleReplaceTabUri,
+    handleReloadTab,
+    handleCloseTab,
+    handleOpenWithDefaultApp,
+  };
   const viewerCallbacks = useMemo(
     () => ({
       onOpenUri: (uri: string, options?: { fragment?: string | null }) =>
@@ -213,6 +226,10 @@ export function App() {
       onRevealUri: (uri: string) => void viewerHandlersRef.current.handleRevealInFolder(uri),
       onReplaceTabUri: (oldDocId: number, uri: string, fallbackUris?: string[]) =>
         void viewerHandlersRef.current.handleReplaceTabUri(oldDocId, uri, fallbackUris),
+      onReloadTab: (docId: number) => void viewerHandlersRef.current.handleReloadTab(docId),
+      onCloseTab: (docId: number) => void viewerHandlersRef.current.handleCloseTab(docId),
+      onOpenWithDefaultApp: (uri: string) =>
+        void viewerHandlersRef.current.handleOpenWithDefaultApp(uri),
     }),
     [],
   );
@@ -653,7 +670,7 @@ export function App() {
     e.preventDefault();
     e.stopPropagation();
     const menuWidth = 224;
-    const menuHeight = (docId !== null ? 184 : 52) + viewerItems.length * 30;
+    const menuHeight = (docId !== null ? 216 : 84) + viewerItems.length * 30;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 720;
     // A right click inside a document frame (EPUB books) reports frame coordinates.
@@ -698,10 +715,12 @@ export function App() {
 
   async function handleCopyFilePath(fullPath: string) {
     setFileMenuOpen(false);
+    setFileContextMenu(null);
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(fullPath);
         setPathCopied(true);
+        showShellToast(t('menu.path_copied'));
         window.setTimeout(() => setPathCopied(false), 1400);
       } catch {
         // Ignore clipboard denial in restricted environments
@@ -817,12 +836,17 @@ export function App() {
       } else if (e.key === 'F5' && !mod && !e.altKey) {
         const state = useAppStore.getState();
         const curTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
-        // Preserve PdfViewer's F5 presentation shortcut; prevent WebView2 full-app reload elsewhere.
-        if (curTab?.viewer_kind !== 'pdf') {
+        // Preserve presentation mode F5 for PDF and PPTX; toggle Zen Mode fullscreen elsewhere
+        // while always preventing WebView2 page reload (including on Home).
+        const isPresentationTab =
+          curTab?.viewer_kind === 'pdf' ||
+          (curTab?.viewer_kind === 'office' &&
+            curTab.metadata.mime_or_ext.toLowerCase() === 'pptx');
+        if (!isPresentationTab) {
           e.preventDefault();
           const modalOpen = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
           if (!modalOpen && curTab) {
-            void reloadTabRef.current(curTab.doc_id);
+            state.setZenMode(!state.zenMode);
           }
         }
       } else if (mod && e.key >= '1' && e.key <= '9') {
@@ -833,12 +857,21 @@ export function App() {
           selectTab(list[idx].doc_id);
         }
       } else if (e.key === 'Escape') {
+        const hadShellOverlay = Boolean(
+          document.querySelector(
+            '[role="dialog"][aria-modal="true"], [data-testid="file-context-menu"], [data-testid="file-menu-popover"], [data-testid="view-menu-popover"], [data-testid="tab-overflow-popover"]',
+          ),
+        );
         setPaletteOpen(false);
         setEntitlementOpen(false);
         setFileMenuOpen(false);
         setViewMenuOpen(false);
         setTabMenuOpen(false);
         setFileContextMenu(null);
+        const st = useAppStore.getState();
+        if (!e.defaultPrevented && !hadShellOverlay && st.zenMode) {
+          st.setZenMode(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1316,6 +1349,7 @@ export function App() {
 
             <button
               type="button"
+              data-testid="shell-command-palette-btn"
               title={t('palette.button_label')}
               aria-label={t('palette.button_label')}
               onClick={() => {
@@ -1325,7 +1359,7 @@ export function App() {
               }}
               className="ov-btn-ghost"
             >
-              <IconSearch size={13} />
+              <IconCommand size={13} />
             </button>
 
             <button
@@ -1431,6 +1465,9 @@ export function App() {
                   onOpenUri={viewerCallbacks.onOpenUri}
                   onRevealUri={viewerCallbacks.onRevealUri}
                   onReplaceTabUri={viewerCallbacks.onReplaceTabUri}
+                  onReloadTab={viewerCallbacks.onReloadTab}
+                  onCloseTab={viewerCallbacks.onCloseTab}
+                  onOpenWithDefaultApp={viewerCallbacks.onOpenWithDefaultApp}
                 />
               );
             })()}
@@ -1462,7 +1499,7 @@ export function App() {
                     onClick={() => setPaletteOpen(true)}
                     className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 text-xs text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
                   >
-                    <IconSearch size={13} />
+                    <IconCommand size={13} />
                     <kbd className="ov-kbd">Ctrl+K</kbd>
                   </button>
                 </div>
@@ -1731,85 +1768,54 @@ export function App() {
               <div className="my-1 border-t border-[var(--ov-border)]" />
             </>
           )}
-          {fileContextMenu.docId !== null && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="ctx-reload-file-btn"
-              onClick={() => {
-                const targetDocId = fileContextMenu.docId;
-                if (targetDocId !== null) {
-                  void handleReloadTab(targetDocId);
-                }
-              }}
-              className="ov-menu-item justify-between gap-3"
-            >
-              <span className="flex items-center gap-2">
-                <IconRotateCw size={13} className="shrink-0 text-[var(--ov-accent)]" />
-                <span>{t('app_shell.reload_file')}</span>
-              </span>
-              <kbd className="ov-kbd">Ctrl+R</kbd>
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void handleRevealInFolder(fileContextMenu.uri)}
-            className="ov-menu-item"
-          >
-            <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
-            <span>{t('app_shell.reveal_in_folder')}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="ctx-open-default-app-btn"
-            onClick={() => void handleOpenWithDefaultApp(fileContextMenu.uri)}
-            className="ov-menu-item"
-          >
-            <IconExternalLink size={14} className="shrink-0 text-[var(--ov-accent)]" />
-            <span>{t('app_shell.open_with_default_app')}</span>
-          </button>
-
-          {fileContextMenu.docId !== null && (
-            <>
-              <div className="my-1 border-t border-[var(--ov-border)]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const targetDocId = fileContextMenu.docId;
-                  setFileContextMenu(null);
-                  if (targetDocId !== null) {
-                    void handleCloseTab(targetDocId);
+          <FileContextMenuActions
+            onReload={
+              fileContextMenu.docId !== null
+                ? () => {
+                    const targetDocId = fileContextMenu.docId;
+                    if (targetDocId !== null) {
+                      void handleReloadTab(targetDocId);
+                    }
                   }
-                }}
-                className="ov-menu-item"
-              >
-                {t('toolbar.close_tab')}
-              </button>
-              {tabs.length > 1 && (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleCloseOtherTabs(fileContextMenu.docId)}
-                    className="ov-menu-item"
-                  >
-                    {t('app_shell.close_other_tabs')}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => void handleCloseAllTabs()}
-                    className="ov-menu-item ov-menu-item-danger"
-                  >
-                    {t('app_shell.close_all_tabs')}
-                  </button>
-                </>
-              )}
-            </>
-          )}
+                : undefined
+            }
+            onRevealInFolder={() => void handleRevealInFolder(fileContextMenu.uri)}
+            onOpenWithDefaultApp={() => void handleOpenWithDefaultApp(fileContextMenu.uri)}
+            onCopyPath={() => {
+              const targetTab = tabs.find((tb) => tb.doc_id === fileContextMenu.docId);
+              const fullPath = formatResourceUriLocation(
+                fileContextMenu.uri,
+                targetTab?.metadata.title,
+              ).fullPath;
+              void handleCopyFilePath(fullPath);
+            }}
+            onCloseTab={
+              fileContextMenu.docId !== null
+                ? () => {
+                    const targetDocId = fileContextMenu.docId;
+                    setFileContextMenu(null);
+                    if (targetDocId !== null) {
+                      void handleCloseTab(targetDocId);
+                    }
+                  }
+                : undefined
+            }
+            onCloseOtherTabs={
+              fileContextMenu.docId !== null && tabs.length > 1
+                ? () => void handleCloseOtherTabs(fileContextMenu.docId)
+                : undefined
+            }
+            onCloseAllTabs={
+              fileContextMenu.docId !== null && tabs.length > 1
+                ? () => void handleCloseAllTabs()
+                : undefined
+            }
+            testIds={{
+              reload: 'ctx-reload-file-btn',
+              openDefault: 'ctx-open-default-app-btn',
+              copyPath: 'ctx-copy-path-btn',
+            }}
+          />
         </div>
       )}
       </div>
