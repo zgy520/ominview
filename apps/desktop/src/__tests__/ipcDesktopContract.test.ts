@@ -206,9 +206,11 @@ describe('desktop PDF attachment and print commands (M3) through pdfClient and r
       args: { docId: pdfDocId, index: 0 },
     });
     expect(uri).toMatch(/^file:\/\/\/.*invoice\.csv$/);
-    expect(await invoke('contract.inspect_attachment')).toMatchObject({
-      temp_entries: [`doc-${pdfDocId}-att-0`],
-    });
+    const inspected = (await invoke('contract.inspect_attachment')) as {
+      temp_entries: string[];
+    };
+    expect(inspected.temp_entries).toHaveLength(1);
+    expect(inspected.temp_entries[0]).toMatch(new RegExp(`^pid-\\d+-doc-${pdfDocId}-att-0$`));
 
     await docClient.docClose(pdfDocId);
     pdfDocId = 0;
