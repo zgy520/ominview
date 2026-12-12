@@ -65,9 +65,27 @@ import type {
   PdfInteractionMode,
   PdfLayoutMode,
   PdfPaperToneMode,
+  PdfRenderCrop,
   PdfSidebarMode,
   PdfTabViewState,
 } from '../types/pdf';
+
+function findRowAtOffset(rowOffsets: number[], y: number): number {
+  if (rowOffsets.length === 0) return 0;
+  let lo = 0;
+  let hi = rowOffsets.length - 1;
+  let ans = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (rowOffsets[mid] <= y) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
 
 const PAGE_GAP_PX = 16;
 const STAGE_PAD_PX = 20;
@@ -228,7 +246,10 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   });
   const spaceHeldRef = useRef<boolean>(false);
   const spaceDraggedRef = useRef<boolean>(false);
+  const spaceHoldTimerRef = useRef<number | null>(null);
   const wheelPageTurnCooldownRef = useRef<number>(0);
+  const cropCacheRef = useRef<Map<number, PdfRenderCrop>>(new Map());
+  const lastScrollTsRef = useRef<number>(0);
 
   const savedView =
     getViewerState<PersistedPdfState>(tab.doc_id) ??
@@ -323,6 +344,12 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   });
 
   const nextReqId = useCallback(() => nextEngineRequestId(), []);
+  // Stable (never breaks memo): pages mounted within 120 ms of a scroll event defer metadata IPC.
+  const getMetadataDelayMs = useCallback(() => {
+    const last = lastScrollTsRef.current;
+    if (last === 0) return 0;
+    return performance.now() - last < 120 ? 80 : 0;
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -520,13 +547,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         let rowFracY = 0;
         if (isContinuousLayout && continuousRowLayout.rowOffsets.length > 0) {
           const docY = Math.max(0, el.scrollTop + anchorY - STAGE_PAD_PX);
-          for (let r = 0; r < continuousRowLayout.rowOffsets.length; r += 1) {
-            if (continuousRowLayout.rowOffsets[r] <= docY) {
-              anchorRowIdx = r;
-            } else {
-              break;
-            }
-          }
+          anchorRowIdx = findRowAtOffset(continuousRowLayout.rowOffsets, docY);
           const rOff = continuousRowLayout.rowOffsets[anchorRowIdx] ?? 0;
           const rH = Math.max(1, continuousRowLayout.rowHeights[anchorRowIdx] ?? 1);
           rowFracY = Math.max(0, Math.min(1, (docY - rOff) / rH));
@@ -552,7 +573,6 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     docId: tab.doc_id,
     stageRef,
     info,
-    currentPage,
     setCurrentPage,
     currentPageRef,
     rotation,
@@ -613,6 +633,9 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       if (scrollRafRef.current !== null) {
         window.cancelAnimationFrame(scrollRafRef.current);
       }
+      if (spaceHoldTimerRef.current !== null) {
+        window.clearTimeout(spaceHoldTimerRef.current);
+      }
       setZenMode(false);
     };
   }, [setZenMode]);
@@ -666,6 +689,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   const handlePluginProgressEvent = docActions.handlePluginProgressEvent;
   const handleSearchProgressEvent = search.handleSearchProgressEvent;
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void engineClient
       .onEngineEvent((evt) => {
@@ -679,9 +703,14 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       });
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, [tab.doc_id, handlePluginProgressEvent, handleSearchProgressEvent]);
@@ -690,6 +719,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   useEffect(() => {
     setContentBoxes({});
     fetchingBoxesRef.current.clear();
+    cropCacheRef.current.clear();
     setSplitOpen(false);
     setPresentationOpen(false);
     prevLayoutRef.current = null;
@@ -700,12 +730,24 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     const el = stageRef.current;
     if (!el) return;
     const measure = () => {
-      setViewportBox((prev) => ({
-        scrollLeft: el.scrollLeft,
-        scrollTop: el.scrollTop,
-        width: el.clientWidth > 0 ? el.clientWidth : prev.width,
-        height: el.clientHeight > 0 ? el.clientHeight : prev.height,
-      }));
+      setViewportBox((prev) => {
+        const nextWidth = el.clientWidth > 0 ? el.clientWidth : prev.width;
+        const nextHeight = el.clientHeight > 0 ? el.clientHeight : prev.height;
+        if (
+          prev.scrollLeft === el.scrollLeft &&
+          prev.scrollTop === el.scrollTop &&
+          prev.width === nextWidth &&
+          prev.height === nextHeight
+        ) {
+          return prev;
+        }
+        return {
+          scrollLeft: el.scrollLeft,
+          scrollTop: el.scrollTop,
+          width: nextWidth,
+          height: nextHeight,
+        };
+      });
     };
     measure();
     if (typeof ResizeObserver !== 'undefined') {
@@ -871,33 +913,29 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     return () => el.removeEventListener('wheel', onWheel);
   }, [isDocReady, applyZoom, nav.stepPageRef]);
 
-  // Visible rows & page indices
+  // Visible rows & page indices (binary-search bounds)
   const visibleRowIndices = useMemo<number[]>(() => {
     if (!info || !isDocReady || info.pages.length === 0) return [];
     if (!isContinuousLayout) return [];
+    const { rows, rowOffsets, rowHeights, pageToRow } = continuousRowLayout;
+    if (rows.length === 0) return [];
     const minY = Math.max(0, viewportBox.scrollTop - 300);
     const maxY = viewportBox.scrollTop + viewportBox.height + 300;
     const out: number[] = [];
-    for (let r = 0; r < continuousRowLayout.rows.length; r += 1) {
-      const top = continuousRowLayout.rowOffsets[r] ?? 0;
-      const bottom = top + (continuousRowLayout.rowHeights[r] ?? 0);
-      if (bottom >= minY && top <= maxY) {
+    const startIdx = findRowAtOffset(rowOffsets, minY);
+    for (let r = startIdx; r < rows.length; r += 1) {
+      const top = rowOffsets[r] ?? 0;
+      if (top > maxY) break;
+      const bottom = top + (rowHeights[r] ?? 0);
+      if (bottom >= minY) {
         out.push(r);
       }
     }
-    if (out.length === 0 && continuousRowLayout.rows.length > 0) {
-      out.push(continuousRowLayout.pageToRow[Math.min(currentPage, info.pages.length - 1)] ?? 0);
+    if (out.length === 0) {
+      out.push(pageToRow[Math.min(currentPage, info.pages.length - 1)] ?? 0);
     }
     return out;
-  }, [
-    info,
-    isDocReady,
-    isContinuousLayout,
-    viewportBox.scrollTop,
-    viewportBox.height,
-    continuousRowLayout,
-    currentPage,
-  ]);
+  }, [info, isDocReady, isContinuousLayout, viewportBox.scrollTop, viewportBox.height, continuousRowLayout, currentPage]);
 
   const visibleIndices = useMemo<number[]>(() => {
     if (!info || !isDocReady || info.pages.length === 0) return [];
@@ -951,12 +989,26 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   // Background adjacent page prefetch
   useEffect(() => {
     if (!info || !isDocReady || info.page_count <= 1) return;
-    const step = isSpreadLayout ? 2 : 1;
     const candidates: number[] = [];
-    for (const delta of [1, -1, step + 1]) {
-      const idx = currentPage + delta;
-      if (idx >= 0 && idx < info.page_count && !candidates.includes(idx)) {
-        candidates.push(idx);
+    if (isSpreadLayout && spreadRows.length > 0) {
+      const curRow = findSpreadRowIndex(spreadRows, currentPage);
+      const neighborRows = [spreadRows[curRow + 1], spreadRows[curRow - 1], spreadRows[curRow + 2]];
+      for (const row of neighborRows) {
+        if (!row) continue;
+        for (const idx of row) {
+          if (idx !== currentPage && idx >= 0 && idx < info.page_count && !candidates.includes(idx)) {
+            candidates.push(idx);
+            if (candidates.length >= 4) break;
+          }
+        }
+        if (candidates.length >= 4) break;
+      }
+    } else {
+      for (const delta of [1, -1, 2]) {
+        const idx = currentPage + delta;
+        if (idx >= 0 && idx < info.page_count && !candidates.includes(idx)) {
+          candidates.push(idx);
+        }
       }
     }
     if (candidates.length === 0) return;
@@ -966,7 +1018,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       void engineClient.pdfPrefetchPages(tab.doc_id, candidates, scale, rotation);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [tab.doc_id, info, isDocReady, currentPage, zoom, rotation, isSpreadLayout]);
+  }, [tab.doc_id, info, isDocReady, currentPage, zoom, rotation, isSpreadLayout, spreadRows]);
 
   const rotateBy = useCallback((deltaDeg: number) => {
     setRotation((prev) => normalizeRotation(prev + deltaDeg));
@@ -1137,7 +1189,15 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         e.preventDefault();
         spaceHeldRef.current = true;
         spaceDraggedRef.current = false;
-        setSpaceHandActive(true);
+        if (spaceHoldTimerRef.current !== null) {
+          window.clearTimeout(spaceHoldTimerRef.current);
+        }
+        spaceHoldTimerRef.current = window.setTimeout(() => {
+          spaceHoldTimerRef.current = null;
+          if (spaceHeldRef.current) {
+            setSpaceHandActive(true);
+          }
+        }, 160);
       } else if (e.key === ' ' && e.repeat && !isInteractiveControlTarget(e.target)) {
         e.preventDefault();
       }
@@ -1146,6 +1206,10 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === ' ' && spaceHeldRef.current) {
         spaceHeldRef.current = false;
+        if (spaceHoldTimerRef.current !== null) {
+          window.clearTimeout(spaceHoldTimerRef.current);
+          spaceHoldTimerRef.current = null;
+        }
         setSpaceHandActive(false);
         if (
           !spaceDraggedRef.current &&
@@ -1168,6 +1232,10 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       if (spaceHeldRef.current) {
         spaceHeldRef.current = false;
         spaceDraggedRef.current = false;
+        if (spaceHoldTimerRef.current !== null) {
+          window.clearTimeout(spaceHoldTimerRef.current);
+          spaceHoldTimerRef.current = null;
+        }
         setSpaceHandActive(false);
       }
     };
@@ -1220,8 +1288,15 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       return;
     }
     const isMiddle = e.button === 1;
-    const isPrimaryHand = e.button === 0 && effectiveHandMode;
+    const isPrimaryHand = e.button === 0 && (effectiveHandMode || spaceHeldRef.current);
     if (!isMiddle && !isPrimaryHand) return;
+    if (spaceHeldRef.current && !spaceHandActive) {
+      if (spaceHoldTimerRef.current !== null) {
+        window.clearTimeout(spaceHoldTimerRef.current);
+        spaceHoldTimerRef.current = null;
+      }
+      setSpaceHandActive(true);
+    }
 
     e.preventDefault();
     panDragRef.current = {
@@ -1316,6 +1391,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   function handleStageScroll() {
     const el = stageRef.current;
     if (!el) return;
+    lastScrollTsRef.current = performance.now();
     if (selectionMenu) setSelectionMenu(null);
     if (nav.linkPeek) {
       nav.dismissLinkPeek();
@@ -1367,14 +1443,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       0,
       el.scrollTop - STAGE_PAD_PX + (el.clientHeight || viewportBox.height) * 0.35,
     );
-    let foundRow = 0;
-    for (let r = 0; r < continuousRowLayout.rowOffsets.length; r += 1) {
-      if (continuousRowLayout.rowOffsets[r] <= probeY) {
-        foundRow = r;
-      } else {
-        break;
-      }
-    }
+    const foundRow = findRowAtOffset(continuousRowLayout.rowOffsets, probeY);
     const firstPageInRow = continuousRowLayout.rows[foundRow]?.[0] ?? 0;
     if (firstPageInRow !== currentPage) setCurrentPage(firstPageInRow);
   }
@@ -1505,6 +1574,18 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     activeOutlineIdx >= 0 ? info.outline[activeOutlineIdx]?.title?.trim() ?? null : null;
 
   const dpr = getDevicePixelRatioSafe();
+  const stabilizeCrop = (pageIdx: number, next: PdfRenderCrop | null): PdfRenderCrop | null => {
+    if (!next) {
+      cropCacheRef.current.delete(pageIdx);
+      return null;
+    }
+    const prev = cropCacheRef.current.get(pageIdx);
+    if (prev && prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h) {
+      return prev;
+    }
+    cropCacheRef.current.set(pageIdx, next);
+    return next;
+  };
   const stageContentWidth = Math.max(
     viewportBox.width - STAGE_PAD_PX * 2,
     continuousRowLayout.maxWidth,
@@ -1643,12 +1724,15 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
                           (rotatedTrim ? Math.round(rotatedTrim.y * fullH) : 0);
                         cursorLeft += outerW + PAGE_GAP_PX;
 
-                        const viewportCrop = shouldUseCropRendering(m, zoom, rotation, dpr)
-                          ? computeNormalizedViewportCrop(
-                              { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH },
-                              viewportBox,
-                            )
-                          : null;
+                        const viewportCrop = stabilizeCrop(
+                          pIdx,
+                          shouldUseCropRendering(m, zoom, rotation, dpr)
+                            ? computeNormalizedViewportCrop(
+                                { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH },
+                                viewportBox,
+                              )
+                            : null,
+                        );
                         const hits = search.highlightsMuted
                           ? EMPTY_HIGHLIGHTS
                           : (search.highlightsByPage.get(pIdx) ?? EMPTY_HIGHLIGHTS);
@@ -1666,6 +1750,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
                             contentBox={trimBox}
                             viewportCrop={viewportCrop}
                             nextReqId={nextReqId}
+                            getMetadataDelayMs={getMetadataDelayMs}
                             highlights={hits}
                             landingFlashY={
                               nav.landingFlash && nav.landingFlash.pageIndex === pIdx
@@ -1712,12 +1797,15 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
                     pageOuterLeft - (rotatedTrim ? Math.round(rotatedTrim.x * fullW) : 0);
                   const pageFullTop =
                     STAGE_PAD_PX - (rotatedTrim ? Math.round(rotatedTrim.y * fullH) : 0);
-                  const viewportCrop = shouldUseCropRendering(m, zoom, rotation, dpr)
-                    ? computeNormalizedViewportCrop(
-                        { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH },
-                        viewportBox,
-                      )
-                    : null;
+                  const viewportCrop = stabilizeCrop(
+                    pIdx,
+                    shouldUseCropRendering(m, zoom, rotation, dpr)
+                      ? computeNormalizedViewportCrop(
+                          { left: pageFullLeft, top: pageFullTop, width: fullW, height: fullH },
+                          viewportBox,
+                        )
+                      : null,
+                  );
                   const hits = search.highlightsMuted
                     ? EMPTY_HIGHLIGHTS
                     : (search.highlightsByPage.get(pIdx) ?? EMPTY_HIGHLIGHTS);

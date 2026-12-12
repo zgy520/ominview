@@ -25,6 +25,8 @@ const MAX_NAV_HISTORY = 50;
 export interface NavHistorySpot {
   pageIndex: number;
   normY: number;
+  alignTop?: boolean;
+  alreadyRotated?: boolean;
 }
 
 export interface PdfPageDisplayBox {
@@ -50,7 +52,6 @@ export interface UsePdfNavigationParams {
   docId: number;
   stageRef: RefObject<HTMLDivElement | null>;
   info: PdfDocumentInfo | null;
-  currentPage: number;
   setCurrentPage: Dispatch<SetStateAction<number>>;
   currentPageRef: MutableRefObject<number>;
   rotation: PdfRotation;
@@ -67,7 +68,6 @@ export function usePdfNavigation({
   docId,
   stageRef,
   info,
-  currentPage,
   setCurrentPage,
   currentPageRef,
   rotation,
@@ -87,6 +87,9 @@ export function usePdfNavigation({
     null,
   );
   const [linkPeek, setLinkPeek] = useState<PdfLinkPeekState | null>(null);
+
+  const viewportBoxRef = useRef<ViewportBox>(viewportBox);
+  viewportBoxRef.current = viewportBox;
 
   const captureSpotRef = useRef<() => NavHistorySpot>(() => ({ pageIndex: 0, normY: 0 }));
   const programmaticJumpRef = useRef<{ pageIndex: number; scrollTop: number; ts: number } | null>(
@@ -151,7 +154,7 @@ export function usePdfNavigation({
       setCurrentPage(clamped);
       let nextTop = 0;
       const el = stageRef.current;
-      const vh = el?.clientHeight || viewportBox.height;
+      const vh = el?.clientHeight || viewportBoxRef.current.height;
       const { fullW, fullH, rotatedTrim } = getPageDisplayBox(clamped);
 
       let effNormY: number | undefined = targetNormY;
@@ -217,28 +220,26 @@ export function usePdfNavigation({
       continuousRowLayout.pageToRow,
       continuousRowLayout.rowOffsets,
       getPageDisplayBox,
-      viewportBox.height,
       setViewportBox,
     ],
   );
 
   const captureCurrentSpot = useCallback((): NavHistorySpot => {
     const pIdx = currentPageRef.current;
-    const scrollTop = stageRef.current?.scrollTop ?? viewportBox.scrollTop;
+    const scrollTop = stageRef.current?.scrollTop ?? viewportBoxRef.current.scrollTop;
     if (isContinuousLayout && continuousRowLayout.rowOffsets.length > 0) {
       const rowIdx = continuousRowLayout.pageToRow[pIdx] ?? 0;
       const rowY = continuousRowLayout.rowOffsets[rowIdx] ?? 0;
       const rowH = Math.max(1, continuousRowLayout.rowHeights[rowIdx] ?? 1);
       const normY = Math.max(0, Math.min(1, (scrollTop - STAGE_PAD_PX - rowY) / rowH));
-      return { pageIndex: pIdx, normY };
+      return { pageIndex: pIdx, normY, alignTop: true, alreadyRotated: true };
     }
     const { outerH } = getPageDisplayBox(pIdx);
     const normY = Math.max(0, Math.min(1, (scrollTop - STAGE_PAD_PX) / Math.max(1, outerH)));
-    return { pageIndex: pIdx, normY };
+    return { pageIndex: pIdx, normY, alignTop: true, alreadyRotated: true };
   }, [
     currentPageRef,
     stageRef,
-    viewportBox.scrollTop,
     isContinuousLayout,
     continuousRowLayout.pageToRow,
     continuousRowLayout.rowOffsets,
@@ -277,7 +278,12 @@ export function usePdfNavigation({
       if (flashLanding && normY !== undefined) {
         triggerLandingFlash(clamped, normY);
       }
-      const destSpot: NavHistorySpot = { pageIndex: clamped, normY: normY ?? 0 };
+      const destSpot: NavHistorySpot = {
+        pageIndex: clamped,
+        normY: normY ?? 0,
+        alignTop: normY === undefined,
+        alreadyRotated,
+      };
 
       if (
         curSpot.pageIndex === destSpot.pageIndex &&
@@ -319,7 +325,8 @@ export function usePdfNavigation({
     if (!spot) return;
     setNavHistory((prev) => ({ ...prev, cursor: nextCursor }));
     jumpToPageDirect(spot.pageIndex, spot.normY > 0.005 ? spot.normY : undefined, {
-      alignTop: true,
+      alignTop: spot.alignTop ?? true,
+      alreadyRotated: spot.alreadyRotated ?? true,
     });
   }, [navHistory, jumpToPageDirect]);
 
@@ -330,23 +337,25 @@ export function usePdfNavigation({
     if (!spot) return;
     setNavHistory((prev) => ({ ...prev, cursor: nextCursor }));
     jumpToPageDirect(spot.pageIndex, spot.normY > 0.005 ? spot.normY : undefined, {
-      alignTop: true,
+      alignTop: spot.alignTop ?? true,
+      alreadyRotated: spot.alreadyRotated ?? true,
     });
   }, [navHistory, jumpToPageDirect]);
 
   const stepPage = useCallback(
     (direction: -1 | 1) => {
       if (!info || info.page_count === 0) return;
+      const curPage = currentPageRef.current;
       if (isSpreadLayout && spreadRows.length > 0) {
-        const curRow = findSpreadRowIndex(spreadRows, currentPage);
+        const curRow = findSpreadRowIndex(spreadRows, curPage);
         const nextRow = Math.max(0, Math.min(spreadRows.length - 1, curRow + direction));
         const nextFirstPage = spreadRows[nextRow]?.[0] ?? 0;
         jumpToPageDirect(nextFirstPage);
         return;
       }
-      jumpToPageDirect(currentPage + direction);
+      jumpToPageDirect(curPage + direction);
     },
-    [info, isSpreadLayout, spreadRows, currentPage, jumpToPageDirect],
+    [info, isSpreadLayout, spreadRows, currentPageRef, jumpToPageDirect],
   );
   stepPageRef.current = stepPage;
 

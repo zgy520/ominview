@@ -158,13 +158,20 @@ export function PdfViewerControls({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenToolbarMenu('none');
+      if (e.key === 'Escape') {
+        // A modal (presentation, properties) above the toolbar owns Escape.
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setOpenToolbarMenu('none');
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [openToolbarMenu]);
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type WheelEvent as ReactWheelEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl } from '../../services/engineClient';
 import type { ThemeId } from '../../store/appStore';
@@ -83,6 +83,7 @@ export function PdfLinkPeekCard({
   const { t, i18n } = useTranslation('common');
   const [fullPage, setFullPage] = useState(false);
   const [panDelta, setPanDelta] = useState(0);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
 
   const peekTargetPage = peek?.targetPage ?? null;
   const peekTargetY = peek?.targetY ?? null;
@@ -92,6 +93,25 @@ export function PdfLinkPeekCard({
     setFullPage(false);
     setPanDelta(0);
   }, [peekTargetPage, peekTargetY, peekLabel]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !peek) return;
+    const onWheel = (e: WheelEvent) => {
+      if (fullPage || e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaY > 0 ? 0.08 : -0.08;
+      const baseCrop = computePdfPeekCrop(peek.targetY, peek.linkLabel, 0);
+      const maxCropY = 1 - baseCrop.h;
+      setPanDelta((prev) => {
+        const nextY = Math.max(0, Math.min(maxCropY, baseCrop.y + prev + step));
+        return nextY - baseCrop.y;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [peek, fullPage]);
 
   if (!peek) return null;
 
@@ -105,19 +125,6 @@ export function PdfLinkPeekCard({
     crop,
     priority: 'high',
   });
-
-  const handleViewportWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    if (fullPage || e.deltaY === 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const step = e.deltaY > 0 ? 0.08 : -0.08;
-    const baseCrop = computePdfPeekCrop(peek.targetY, peek.linkLabel, 0);
-    const maxCropY = 1 - baseCrop.h;
-    setPanDelta((prev) => {
-      const nextY = Math.max(0, Math.min(maxCropY, baseCrop.y + prev + step));
-      return nextY - baseCrop.y;
-    });
-  };
 
   const paperVisual = resolvePdfPaperVisual(paperTone, theme);
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -178,7 +185,7 @@ export function PdfLinkPeekCard({
         </div>
       </div>
       <div
-        onWheel={handleViewportWheel}
+        ref={viewportRef}
         style={{
           height: `${cardH - 36}px`,
           backgroundColor: paperVisual.backgroundColor,
@@ -190,6 +197,7 @@ export function PdfLinkPeekCard({
           src={imgSrc}
           alt=""
           draggable={false}
+          decoding="async"
           style={{
             filter: paperVisual.imageFilter,
             mixBlendMode: paperVisual.mixBlendMode,

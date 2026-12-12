@@ -195,15 +195,29 @@ export function PdfSidebarPanel({
   const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const thumbScrollRef = useRef<HTMLDivElement | null>(null);
+  const thumbScrollRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       resizeCleanupRef.current?.();
       resizeCleanupRef.current = null;
+      if (thumbScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(thumbScrollRafRef.current);
+      }
     };
   }, []);
   const [thumbScrollTop, setThumbScrollTop] = useState(0);
   const [thumbViewportH, setThumbViewportH] = useState(520);
+
+  useEffect(() => {
+    setOutlineFilter('');
+    setAnnotFilter('');
+    setCollapsedNodes({});
+    setThumbScrollTop(0);
+    if (thumbScrollRef.current) {
+      thumbScrollRef.current.scrollTop = 0;
+    }
+  }, [docId]);
 
   const outlineTree = useMemo(() => buildOutlineTree(outline), [outline]);
   const activeOutlineIdx = useMemo(
@@ -618,7 +632,20 @@ export function PdfSidebarPanel({
           <div
             ref={thumbScrollRef}
             data-testid="pdf-thumbs-viewport"
-            onScroll={(e) => setThumbScrollTop(e.currentTarget.scrollTop)}
+            onScroll={() => {
+              if (typeof window.requestAnimationFrame === 'function') {
+                if (thumbScrollRafRef.current === null) {
+                  thumbScrollRafRef.current = window.requestAnimationFrame(() => {
+                    thumbScrollRafRef.current = null;
+                    if (thumbScrollRef.current) {
+                      setThumbScrollTop(thumbScrollRef.current.scrollTop);
+                    }
+                  });
+                }
+              } else if (thumbScrollRef.current) {
+                setThumbScrollTop(thumbScrollRef.current.scrollTop);
+              }
+            }}
             className="min-h-0 flex-1 overflow-auto p-2"
           >
             <div style={{ position: 'relative', height: `${totalThumbHeight}px` }}>
@@ -659,6 +686,7 @@ export function PdfSidebarPanel({
                               })}
                               alt={t('pdf_viewer.page_number', { page: m.page_index + 1 })}
                               loading="lazy"
+                              decoding="async"
                               className={`w-auto rounded bg-white shadow-xs ${
                                 thumbCols === 2 ? 'max-h-24' : 'max-h-36'
                               }`}

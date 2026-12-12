@@ -217,7 +217,12 @@ export function measureSpanScaleX(
     ctx.font = `${roundedFont}px sans-serif`;
     measured = ctx.measureText(text).width;
     if (measureCache.size >= MAX_MEASURE_CACHE) {
-      measureCache.clear();
+      let evictCount = Math.floor(MAX_MEASURE_CACHE / 2);
+      for (const oldKey of measureCache.keys()) {
+        if (evictCount <= 0) break;
+        measureCache.delete(oldKey);
+        evictCount -= 1;
+      }
     }
     measureCache.set(key, measured);
   }
@@ -308,7 +313,11 @@ export function extractPdfSelectionText(
       ? Math.abs(curr.x - prev.x) <= refH * 0.55
       : Math.abs(curr.y - prev.y) <= refH * 0.55;
     if (sameLine) {
+      const prevLastChar = prev.text[prev.text.length - 1] ?? '';
+      const currFirstChar = curr.text[0] ?? '';
+      const hasCjkBoundary = CJK_CHAR_RE.test(prevLastChar) || CJK_CHAR_RE.test(currFirstChar);
       const needsSpace =
+        !hasCjkBoundary &&
         prev.text.length > 0 &&
         curr.text.length > 0 &&
         !/\s$/.test(prev.text) &&

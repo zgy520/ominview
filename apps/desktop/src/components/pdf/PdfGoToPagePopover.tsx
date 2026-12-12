@@ -52,9 +52,12 @@ export function PdfGoToPagePopover({
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     const curLabel = pages?.[currentPage]?.label?.trim();
     setValue(curLabel || String(currentPage + 1));
     setError(null);

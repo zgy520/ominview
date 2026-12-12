@@ -49,6 +49,8 @@ export interface PdfPageSurfaceProps {
   contentBox: PdfContentBox | null;
   viewportCrop: PdfRenderCrop | null;
   nextReqId?: () => number;
+  /** Delay before page metadata IPC; non-zero while the stage is scrolling so passed-over pages skip it. */
+  getMetadataDelayMs?: () => number;
   highlights: PdfSurfaceHighlightRect[];
   landingFlashY?: number | null;
   pageLabel: string;
@@ -106,6 +108,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   theme,
   contentBox,
   viewportCrop,
+  getMetadataDelayMs,
   highlights,
   landingFlashY = null,
   pageLabel,
@@ -146,7 +149,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
   // Deterministic low-res placeholder (req=0 -> browser HTTP cache hit across scroll/zoom).
   const lowSrc = useMemo(
-    () => buildPdfPageAssetUrl(docId, metric.page_index, 0.5, 0, { rotation }),
+    () => buildPdfPageAssetUrl(docId, metric.page_index, 0.5, 0, { rotation, priority: 'normal' }),
     [docId, metric.page_index, rotation],
   );
 
@@ -162,15 +165,23 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   const [links, setLinks] = useState<PdfPageLink[]>([]);
   const [annotations, setAnnotations] = useState<PdfPageAnnotation[]>([]);
   const [activeAnnotIdx, setActiveAnnotIdx] = useState<number | null>(null);
-  const [hoveredTextLink, setHoveredTextLink] = useState<{
-    idx: number;
-    title: string;
-    link: PdfPageLink;
-  } | null>(null);
+  const [hoveredTextLinkIdx, setHoveredTextLinkIdx] = useState<number | null>(null);
   const hoveredTextLinkIdxRef = useRef<number | null>(null);
+  const unmountedRef = useRef<boolean>(false);
+  const latestPendingHiRef = useRef<string | null>(null);
+  const latestPendingCropRef = useRef<string | null>(null);
+  latestPendingHiRef.current = pendingHiSrc;
+  latestPendingCropRef.current = pendingCrop?.src ?? null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   // Reset committed frames only when document, page index, or rotation changes (NOT on zoom!).
   useEffect(() => {
@@ -181,30 +192,49 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   }, [docId, metric.page_index, rotation]);
 
   // Fetch normalized page text spans, links & read-only comment annotations ONLY when (docId, pageIndex) changes.
+  // Pages mounted mid-scroll defer the 3 IPCs so pages scrolled past unmount before firing them.
   useEffect(() => {
     let cancelled = false;
     setActiveAnnotIdx(null);
-    void engineClient
-      .pdfGetPageText(docId, metric.page_index)
-      .then((res) => {
-        if (!cancelled) setSpans(res);
-      })
-      .catch(() => {});
-    void engineClient
-      .pdfGetPageLinks(docId, metric.page_index)
-      .then((res) => {
-        if (!cancelled) setLinks(res);
-      })
-      .catch(() => {});
-    void engineClient
-      .pdfGetPageAnnotations(docId, metric.page_index)
-      .then((res) => {
-        if (!cancelled) setAnnotations(res);
-      })
-      .catch(() => {});
+    setHoveredTextLinkIdx(null);
+    hoveredTextLinkIdxRef.current = null;
+    setSpans([]);
+    setLinks([]);
+    setAnnotations([]);
+    const fetchMetadata = () => {
+      if (cancelled) return;
+      void engineClient
+        .pdfGetPageText(docId, metric.page_index)
+        .then((res) => {
+          if (!cancelled) setSpans(res);
+        })
+        .catch(() => {});
+      void engineClient
+        .pdfGetPageLinks(docId, metric.page_index)
+        .then((res) => {
+          if (!cancelled) setLinks(res);
+        })
+        .catch(() => {});
+      void engineClient
+        .pdfGetPageAnnotations(docId, metric.page_index)
+        .then((res) => {
+          if (!cancelled) setAnnotations(res);
+        })
+        .catch(() => {});
+    };
+    const delayMs = getMetadataDelayMs?.() ?? 0;
+    let timer: number | null = null;
+    if (delayMs > 0) {
+      timer = window.setTimeout(fetchMetadata, delayMs);
+    } else {
+      fetchMetadata();
+    }
     return () => {
       cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
     };
+    // getMetadataDelayMs is read once per page mount on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docId, metric.page_index]);
 
   useEffect(() => {
@@ -305,6 +335,62 @@ export const PdfPageSurface = memo(function PdfPageSurface({
   const activeAnnot =
     activeAnnotIdx !== null ? (rotatedAnnotations[activeAnnotIdx] ?? null) : null;
 
+  const preparedSpans = useMemo(
+    () =>
+      spans.map((sp) => {
+        const tr = transformRectForRotation(sp, rotation);
+        const intrinsicAngle = normalizeRotation(sp.angle_deg);
+        const effectiveAngle = normalizeRotation(intrinsicAngle + rotation);
+        const effectiveSideways = effectiveAngle === 90 || effectiveAngle === 270;
+        const targetW = tr.w * fullWidthPx;
+        const targetH = tr.h * fullHeightPx;
+        const lenPx = effectiveSideways ? targetH : targetW;
+        const linePx = effectiveSideways ? targetW : targetH;
+        const fontPx = Math.max(4, linePx * 0.88);
+        const scaleX = measureSpanScaleX(sp.text, fontPx, lenPx);
+
+        const leftPct =
+          effectiveAngle === 90 || effectiveAngle === 180 ? (tr.x + tr.w) * 100 : tr.x * 100;
+        const topPct =
+          effectiveAngle === 180 || effectiveAngle === 270 ? (tr.y + tr.h) * 100 : tr.y * 100;
+        const transforms: string[] = [];
+        if (effectiveAngle !== 0) transforms.push(`rotate(${effectiveAngle}deg)`);
+        if (scaleX !== 1) transforms.push(`scaleX(${scaleX})`);
+
+        const cx = tr.x + tr.w * 0.5;
+        const cy = tr.y + tr.h * 0.5;
+        const overlappingLinkIdx =
+          !handMode && rotatedLinks.length > 0
+            ? rotatedLinks.findIndex(
+                ({ rect }) =>
+                  cx >= rect.x &&
+                  cx <= rect.x + Math.max(0.01, rect.w) &&
+                  cy >= rect.y &&
+                  cy <= rect.y + Math.max(0.01, rect.h),
+              )
+            : -1;
+        const overlappingLink =
+          overlappingLinkIdx >= 0 ? rotatedLinks[overlappingLinkIdx] : undefined;
+        const hitPadY =
+          effectiveAngle === 0 ? Math.max(1, Math.min(4, Math.round(linePx * 0.16))) : 0;
+
+        return {
+          text: sp.text,
+          tr,
+          effectiveAngle,
+          leftPct,
+          topPct,
+          linePx,
+          fontPx,
+          transformStr: transforms.length > 0 ? transforms.join(' ') : undefined,
+          hitPadY,
+          overlappingLinkIdx,
+          overlappingLink,
+        };
+      }),
+    [spans, rotation, fullWidthPx, fullHeightPx, handMode, rotatedLinks],
+  );
+
   function activateLink(lk: PdfPageLink) {
     if (lk.target.target_kind === 'internal_page') {
       onInternalLinkClick?.(lk.target.page_index, lk.target.target_y);
@@ -387,6 +473,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
             src={lowSrc}
             alt={pageLabel}
             draggable={false}
+            decoding="async"
             className="block h-full w-full select-none object-fill"
           />
 
@@ -396,6 +483,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               src={committedHiSrc}
               alt=""
               draggable={false}
+              decoding="async"
               className="pointer-events-none absolute inset-0 block h-full w-full select-none object-fill"
             />
           )}
@@ -407,14 +495,26 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               src={pendingHiSrc}
               alt=""
               draggable={false}
-              onLoad={() => {
-                setCommittedHiSrc(pendingHiSrc);
-                setPendingHiSrc(null);
+              decoding="async"
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                const targetSrc = pendingHiSrc;
+                const commit = () => {
+                  if (!unmountedRef.current && latestPendingHiRef.current === targetSrc) {
+                    setCommittedHiSrc(targetSrc);
+                    setPendingHiSrc(null);
+                  }
+                };
+                if (typeof img.decode === 'function') {
+                  void img.decode().then(commit, commit);
+                } else {
+                  commit();
+                }
               }}
               onError={() => {
                 setPendingHiSrc(null);
               }}
-              className="pointer-events-none absolute inset-0 block h-full w-full select-none object-fill opacity-0 transition-opacity duration-100"
+              className="pointer-events-none absolute inset-0 block h-full w-full select-none object-fill opacity-0"
             />
           )}
 
@@ -424,6 +524,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               src={activeCropDisplay.src}
               alt=""
               draggable={false}
+              decoding="async"
               style={{
                 left: `${activeCropDisplay.crop.x * 100}%`,
                 top: `${activeCropDisplay.crop.y * 100}%`,
@@ -441,9 +542,21 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               src={pendingCrop.src}
               alt=""
               draggable={false}
-              onLoad={() => {
-                setCommittedCrop(pendingCrop);
-                setPendingCrop(null);
+              decoding="async"
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                const targetCrop = pendingCrop;
+                const commit = () => {
+                  if (!unmountedRef.current && latestPendingCropRef.current === targetCrop.src) {
+                    setCommittedCrop(targetCrop);
+                    setPendingCrop(null);
+                  }
+                };
+                if (typeof img.decode === 'function') {
+                  void img.decode().then(commit, commit);
+                } else {
+                  commit();
+                }
               }}
               onError={() => {
                 setPendingCrop(null);
@@ -552,7 +665,11 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                   width: `${Math.max(1, tr.w * 100)}%`,
                   height: `${Math.max(1, tr.h * 100)}%`,
                 }}
-                className="pointer-events-auto absolute cursor-pointer rounded-[2px] border border-transparent transition-colors hover:border-sky-500/60 hover:bg-sky-400/15"
+                className={`pointer-events-auto absolute cursor-pointer rounded-[2px] border transition-colors hover:border-sky-500/60 hover:bg-sky-400/15 ${
+                  hoveredTextLinkIdx === idx
+                    ? 'border-sky-500/60 bg-sky-400/15'
+                    : 'border-transparent'
+                }`}
               />
             ))}
           </div>
@@ -593,7 +710,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               const matched = rotatedLinks[foundIdx];
               if (hoveredTextLinkIdxRef.current !== foundIdx) {
                 hoveredTextLinkIdxRef.current = foundIdx;
-                setHoveredTextLink({ idx: foundIdx, title: matched.title, link: matched.link });
+                setHoveredTextLinkIdx(foundIdx);
                 if (matched.link.target.target_kind === 'internal_page') {
                   onInternalLinkHover?.(
                     matched.link.target.page_index,
@@ -608,14 +725,14 @@ export const PdfPageSurface = memo(function PdfPageSurface({
               }
             } else if (hoveredTextLinkIdxRef.current !== null) {
               hoveredTextLinkIdxRef.current = null;
-              setHoveredTextLink(null);
+              setHoveredTextLinkIdx(null);
               onInternalLinkLeave?.();
             }
           }}
           onMouseLeave={() => {
             if (hoveredTextLinkIdxRef.current !== null) {
               hoveredTextLinkIdxRef.current = null;
-              setHoveredTextLink(null);
+              setHoveredTextLinkIdx(null);
               onInternalLinkLeave?.();
             }
           }}
@@ -624,7 +741,7 @@ export const PdfPageSurface = memo(function PdfPageSurface({
           } ${
             textSelectionDisabled
               ? 'pointer-events-none'
-              : `pointer-events-auto ${hoveredTextLink ? 'cursor-pointer' : 'cursor-text'}`
+              : `pointer-events-auto ${hoveredTextLinkIdx !== null ? 'cursor-pointer' : 'cursor-text'}`
           }`}
         >
           <div
@@ -632,67 +749,41 @@ export const PdfPageSurface = memo(function PdfPageSurface({
             aria-hidden="true"
             className="ov-pdf-text-end pointer-events-none absolute inset-0 z-[1] select-none"
           />
-          {spans.map((sp, idx) => {
-            const tr = transformRectForRotation(sp, rotation);
-            const intrinsicAngle = normalizeRotation(sp.angle_deg);
-            const effectiveAngle = normalizeRotation(intrinsicAngle + rotation);
-            const effectiveSideways = effectiveAngle === 90 || effectiveAngle === 270;
-            const targetW = tr.w * fullWidthPx;
-            const targetH = tr.h * fullHeightPx;
-            const lenPx = effectiveSideways ? targetH : targetW;
-            const linePx = effectiveSideways ? targetW : targetH;
-            const fontPx = Math.max(4, linePx * 0.88);
-            const scaleX = measureSpanScaleX(sp.text, fontPx, lenPx);
-
-            // Origin corner of unrotated top-left (0, 0) under combined intrinsic + user CW rotation
-            const leftPct =
-              effectiveAngle === 90 || effectiveAngle === 180 ? (tr.x + tr.w) * 100 : tr.x * 100;
-            const topPct =
-              effectiveAngle === 180 || effectiveAngle === 270 ? (tr.y + tr.h) * 100 : tr.y * 100;
-            const transforms: string[] = [];
-            if (effectiveAngle !== 0) transforms.push(`rotate(${effectiveAngle}deg)`);
-            if (scaleX !== 1) transforms.push(`scaleX(${scaleX})`);
-
-            const cx = tr.x + tr.w * 0.5;
-            const cy = tr.y + tr.h * 0.5;
-            const overlappingLink =
-              !handMode && rotatedLinks.length > 0
-                ? rotatedLinks.find(
-                    ({ rect }) =>
-                      cx >= rect.x &&
-                      cx <= rect.x + Math.max(0.01, rect.w) &&
-                      cy >= rect.y &&
-                      cy <= rect.y + Math.max(0.01, rect.h),
-                  )
-                : undefined;
-            const hitPadY =
-              effectiveAngle === 0 ? Math.max(1, Math.min(4, Math.round(linePx * 0.16))) : 0;
-            const spanHasPointerLink = Boolean(overlappingLink);
+          {preparedSpans.map((sp, idx) => {
+            const spanHasPointerLink = Boolean(sp.overlappingLink);
 
             return (
               <span
                 key={idx}
                 data-pdf-span="1"
                 data-pdf-page={metric.page_index}
-                data-pdf-angle={effectiveAngle}
-                data-pdf-x={tr.x.toFixed(5)}
-                data-pdf-y={tr.y.toFixed(5)}
-                data-pdf-h={tr.h.toFixed(5)}
-                title={hoveredTextLink?.title ?? overlappingLink?.title}
+                data-pdf-angle={sp.effectiveAngle}
+                data-pdf-x={sp.tr.x.toFixed(5)}
+                data-pdf-y={sp.tr.y.toFixed(5)}
+                data-pdf-h={sp.tr.h.toFixed(5)}
+                title={sp.overlappingLink?.title}
                 onMouseEnter={(e) => {
                   if (e.buttons !== 0) return;
-                  if (overlappingLink?.link.target.target_kind === 'internal_page') {
+                  if (sp.overlappingLinkIdx >= 0) {
+                    hoveredTextLinkIdxRef.current = sp.overlappingLinkIdx;
+                    setHoveredTextLinkIdx(sp.overlappingLinkIdx);
+                  }
+                  if (sp.overlappingLink?.link.target.target_kind === 'internal_page') {
                     onInternalLinkHover?.(
-                      overlappingLink.link.target.page_index,
-                      overlappingLink.link.target.target_y ?? null,
+                      sp.overlappingLink.link.target.page_index,
+                      sp.overlappingLink.link.target.target_y ?? null,
                       e.clientX,
                       e.clientY,
-                      overlappingLink.link.label ?? sp.text,
+                      sp.overlappingLink.link.label ?? sp.text,
                     );
                   }
                 }}
                 onMouseLeave={() => {
-                  if (overlappingLink?.link.target.target_kind === 'internal_page') {
+                  if (sp.overlappingLinkIdx >= 0 && hoveredTextLinkIdxRef.current === sp.overlappingLinkIdx) {
+                    hoveredTextLinkIdxRef.current = null;
+                    setHoveredTextLinkIdx(null);
+                  }
+                  if (sp.overlappingLink?.link.target.target_kind === 'internal_page') {
                     onInternalLinkLeave?.();
                   }
                 }}
@@ -704,18 +795,18 @@ export const PdfPageSurface = memo(function PdfPageSurface({
                 style={{
                   position: 'absolute',
                   zIndex: 2,
-                  left: `${leftPct}%`,
-                  top: `${topPct}%`,
-                  height: `${Math.max(1, linePx)}px`,
-                  paddingBlock: hitPadY > 0 ? `${hitPadY}px` : undefined,
-                  marginTop: hitPadY > 0 ? `-${hitPadY}px` : undefined,
-                  boxSizing: hitPadY > 0 ? 'content-box' : undefined,
+                  left: `${sp.leftPct}%`,
+                  top: `${sp.topPct}%`,
+                  height: `${Math.max(1, sp.linePx)}px`,
+                  paddingBlock: sp.hitPadY > 0 ? `${sp.hitPadY}px` : undefined,
+                  marginTop: sp.hitPadY > 0 ? `-${sp.hitPadY}px` : undefined,
+                  boxSizing: sp.hitPadY > 0 ? 'content-box' : undefined,
                   color: 'transparent',
-                  fontSize: `${fontPx}px`,
+                  fontSize: `${sp.fontPx}px`,
                   fontFamily: 'sans-serif',
-                  lineHeight: `${Math.max(1, linePx)}px`,
+                  lineHeight: `${Math.max(1, sp.linePx)}px`,
                   whiteSpace: 'pre',
-                  transform: transforms.length > 0 ? transforms.join(' ') : undefined,
+                  transform: sp.transformStr,
                   transformOrigin: '0% 0%',
                 }}
               >

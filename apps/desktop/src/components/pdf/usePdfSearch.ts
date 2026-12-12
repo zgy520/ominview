@@ -59,6 +59,9 @@ export function usePdfSearch({
     wholeWord: boolean;
   } | null>(null);
   const restoredSearchTriggeredRef = useRef<boolean>(false);
+  const userSelectedMatchRef = useRef<boolean>(false);
+  const activeMatchIdxRef = useRef<number>(0);
+  activeMatchIdxRef.current = activeMatchIdx;
 
   useEffect(() => {
     return () => {
@@ -69,11 +72,22 @@ export function usePdfSearch({
   }, []);
 
   useEffect(() => {
+    const prevId = activeSearchIdRef.current;
+    if (prevId > 0) {
+      activeSearchIdRef.current = nextReqId();
+      void engineClient.requestCancel(prevId);
+    }
+    setSearching(false);
+    setSearchMatches([]);
+    setSearchTruncated(false);
+    setSearchScannedNoText(false);
     setSearchProgress(null);
     setHighlightsMuted(false);
+    setActiveMatchIdx(0);
+    userSelectedMatchRef.current = false;
     lastExecutedSearchRef.current = null;
     restoredSearchTriggeredRef.current = false;
-  }, [docId]);
+  }, [docId, nextReqId]);
 
   const handleSearchProgressEvent = useCallback(
     (evtDocId: number, requestId: number, progress: PdfSearchProgress) => {
@@ -90,9 +104,12 @@ export function usePdfSearch({
   );
 
   const focusSearchMatch = useCallback(
-    (matches: PdfSearchMatch[], idx: number) => {
+    (matches: PdfSearchMatch[], idx: number, fromUser = true) => {
       const target = matches[idx];
       if (!target) return;
+      if (fromUser) {
+        userSelectedMatchRef.current = true;
+      }
       setHighlightsMuted(false);
       setActiveMatchIdx(idx);
       const firstRect = target.rects[0];
@@ -130,6 +147,7 @@ export function usePdfSearch({
       const nextId = nextReqId();
       activeSearchIdRef.current = nextId;
       const trimmed = q.trim();
+      userSelectedMatchRef.current = false;
       setSearchMatches([]);
       setSearchTruncated(false);
       setSearchScannedNoText(false);
@@ -155,9 +173,13 @@ export function usePdfSearch({
         setSearchMatches(res.matches);
         setSearchTruncated(res.truncated);
         setSearchScannedNoText(Boolean(res.scanned_no_text));
-        setActiveMatchIdx(0);
-        if (autoJump && res.matches.length > 0) {
-          focusSearchMatch(res.matches, 0);
+        const shouldAutoSelectFirst =
+          !userSelectedMatchRef.current || activeMatchIdxRef.current >= res.matches.length;
+        if (shouldAutoSelectFirst) {
+          setActiveMatchIdx(0);
+          if (autoJump && res.matches.length > 0) {
+            focusSearchMatch(res.matches, 0, false);
+          }
         }
       } catch {
         // Cancelled or failed search ignored cleanly
@@ -228,7 +250,7 @@ export function usePdfSearch({
         last.query === trimmed &&
         last.caseSensitive === searchCaseSensitive &&
         last.wholeWord === searchWholeWord;
-      if (matchesUpToDate && searchMatches.length > 0) {
+      if ((matchesUpToDate || searching) && searchMatches.length > 0) {
         stepSearchHit(shiftKey ? -1 : 1);
       } else {
         scheduleSearch(searchQuery, searchCaseSensitive, searchWholeWord, true);
@@ -238,6 +260,7 @@ export function usePdfSearch({
       searchQuery,
       searchCaseSensitive,
       searchWholeWord,
+      searching,
       searchMatches.length,
       stepSearchHit,
       scheduleSearch,
