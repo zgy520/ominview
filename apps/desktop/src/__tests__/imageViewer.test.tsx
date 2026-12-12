@@ -19,6 +19,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
+import { getViewportFitController, invokeViewportFitAction } from '../utils/viewportFitRegistry';
 
 const baseImageTab: DocOpenResponse = {
   doc_id: 10,
@@ -134,12 +135,13 @@ describe('ImageViewer component', () => {
     fireEvent(stage, new MouseEvent('pointerup', { bubbles: true, button: 0 }));
     expect(layer.style.transform).toBe(initialTransform);
 
-    // Rotate 90deg right via icon button
-    fireEvent.click(screen.getByLabelText('Rotate Right'));
+    // Rotate 90deg right via More menu icon button (then menu remains open for next click, or re-open)
+    fireEvent.click(screen.getByTestId('image-more-tools-btn'));
+    fireEvent.click(screen.getByTestId('image-rotate-cw'));
     expect(layer.style.transform).toContain('rotate(90deg)');
 
-    // Toggle EXIF info drawer & histogram via icon button
-    fireEvent.click(screen.getByLabelText('Info'));
+    // Toggle EXIF info drawer & histogram via Alt+Enter shortcut (same action as File menu Properties)
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     const sidebar = await screen.findByTestId('image-exif-sidebar');
     expect(sidebar).toHaveTextContent('OmniCam OV-1');
     expect(sidebar).toHaveTextContent('1/125 s');
@@ -164,9 +166,8 @@ describe('ImageViewer component', () => {
     expect(filmstrip).toBeInTheDocument();
     expect(screen.getByTestId('image-filmstrip-active')).toHaveAttribute('title', 'a.png');
 
-    // Zoom to 1:1 via Zoom Preset menu -> minimap appears and panning becomes enabled
-    fireEvent.click(screen.getByTestId('image-zoom-preset-btn'));
-    fireEvent.click(screen.getByTestId('image-actual-size-menu-btn'));
+    // Zoom to 1:1 via keyboard '1' (Actual Size) -> minimap appears and panning becomes enabled
+    fireEvent.keyDown(window, { key: '1' });
     expect(screen.getByTestId('image-minimap')).toBeInTheDocument();
     expect(stage.className).toContain('cursor-grab');
     const zoomedTransform = layer.style.transform;
@@ -236,16 +237,19 @@ describe('ImageViewer component', () => {
 
     await screen.findByText(/1200 × 2400 · PNG/);
 
-    // Single quick-fit button toggles Fit Width <-> Fit Window
-    const quickFit = screen.getByTestId('image-fit-width-btn');
-    fireEvent.click(quickFit);
-    expect(quickFit.className).toContain('ov-btn-ghost-active');
-    fireEvent.click(quickFit);
-    expect(quickFit.className).not.toContain('ov-btn-ghost-active');
+    // Fit Width <-> Fit Window via shell ViewportFit registry
+    act(() => {
+      expect(invokeViewportFitAction(baseImageTab.doc_id, 'fit_width')).toBe(true);
+    });
+    expect(getViewportFitController(baseImageTab.doc_id)?.getActiveMode?.()).toBe('fit_width');
+    act(() => {
+      expect(invokeViewportFitAction(baseImageTab.doc_id, 'fit_page')).toBe(true);
+    });
+    expect(getViewportFitController(baseImageTab.doc_id)?.getActiveMode?.()).toBe('fit_page');
 
-    // Open Filmstrip, Info sidebar, and pick Dark backdrop
+    // Open Filmstrip, Info sidebar (via Alt+Enter), and pick Dark backdrop
     fireEvent.click(screen.getByTestId('image-filmstrip-toggle'));
-    fireEvent.click(screen.getByLabelText('Info'));
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     fireEvent.click(screen.getByTestId('image-view-menu-btn'));
     fireEvent.click(screen.getByTestId('image-backdrop-dark'));
 
@@ -372,15 +376,19 @@ describe('ImageViewer component', () => {
 
     expect(await screen.findByText('Tiled')).toBeInTheDocument();
 
-    // Mid-zoom (50%) selects z=1 half-res tiles so intermediate zooms stay crisp without exceeding tile cap
-    fireEvent.click(screen.getByTestId('image-zoom-preset-btn'));
-    fireEvent.click(screen.getByText('50%'));
+    // Mid-zoom (~51%) selects z=1 half-res tiles so intermediate zooms stay crisp without exceeding tile cap
+    fireEvent.keyDown(window, { key: '1' });
+    act(() => {
+      const ctrl = getViewportFitController(11);
+      ctrl?.zoomOut?.();
+      ctrl?.zoomOut?.();
+      ctrl?.zoomOut?.();
+    });
     const halfTile = await screen.findByTestId('image-tile-z1-3-3');
     expect(halfTile.getAttribute('src')).toContain('/image/11/tile/1/3/3');
 
     // 100% zoom switches cleanly to z=0 full-resolution tiles
-    fireEvent.click(screen.getByTestId('image-zoom-preset-btn'));
-    fireEvent.click(screen.getByTestId('image-actual-size-menu-btn'));
+    fireEvent.keyDown(window, { key: '1' });
 
     const tile = await screen.findByTestId('image-tile-7-7');
     expect(tile.getAttribute('src')).toContain('/image/11/tile/0/7/7');
@@ -613,7 +621,7 @@ describe('ImageViewer component', () => {
       expect(await screen.findByText(/800 × 600 · GIF/)).toBeInTheDocument();
 
       // EXIF sidebar shows readable ICC/bit depth, lens, GPS, and histogram toggle
-      fireEvent.click(screen.getByLabelText('Info'));
+      fireEvent.keyDown(window, { key: 'Enter', altKey: true });
       const sidebar = await screen.findByTestId('image-exif-sidebar');
       expect(sidebar).toHaveTextContent('8-bit RGBA · Display P3');
       expect(sidebar).toHaveTextContent('XF 23mm F1.4 R LM WR');
@@ -708,14 +716,12 @@ describe('ImageViewer component', () => {
       expect(await screen.findByText(/900 × 4500 · PNG/)).toBeInTheDocument();
 
       // Switch to Fit Width: plain wheel scrolls vertically without leaving Fit Width
-      const fitBtn = screen.getByTestId('image-fit-width-btn');
       fireEvent.keyDown(window, { key: 'w' });
-      expect(fitBtn.className).toContain('ov-btn-ghost-active');
       const layer = screen.getByTestId('image-transform-layer');
       const beforeScrollTransform = layer.style.transform;
       fireEvent.wheel(screen.getByTestId('image-stage'), { deltaY: 120 });
       expect(layer.style.transform).not.toBe(beforeScrollTransform);
-      expect(fitBtn.className).toContain('ov-btn-ghost-active');
+      expect(getViewportFitController(50)?.getActiveMode?.()).toBe('fit_width');
 
       // Rotate, flip, change backdrop, lock eyedropper -> Esc exits eyedropper
       fireEvent.keyDown(window, { key: 'r' });
@@ -733,10 +739,10 @@ describe('ImageViewer component', () => {
       expect(document.documentElement.dataset.ovPrint).toBeUndefined();
 
       // Reset View restores rotation=0, flip=off, Fit Window
-      fireEvent.click(screen.getByTestId('image-view-menu-btn'));
+      fireEvent.click(screen.getByTestId('image-more-tools-btn'));
       fireEvent.click(screen.getByTestId('image-reset-view-btn'));
       expect(layer.style.transform).toContain('scale(1, 1) rotate(0deg)');
-      expect(fitBtn.className).not.toContain('ov-btn-ghost-active');
+      expect(getViewportFitController(50)?.getActiveMode?.()).not.toBe('fit_width');
 
       // Image decode error displays clean fallback message
       const img = layer.querySelector('img');
@@ -977,8 +983,11 @@ describe('ImageViewer component', () => {
       </I18nextProvider>,
     );
     expect(await screen.findByText(/1920 × 1080 · SVG/)).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('image-zoom-preset-btn'));
-    fireEvent.click(screen.getByText('800%'));
+    fireEvent.keyDown(window, { key: '1' });
+    act(() => {
+      const ctrl = getViewportFitController(201);
+      for (let i = 0; i < 4; i += 1) ctrl?.zoomIn?.();
+    });
     const svgLayer = screen.getByTestId('image-transform-layer');
     const rasterBox = svgLayer.firstElementChild as HTMLElement | null;
     expect(rasterBox).not.toBeNull();

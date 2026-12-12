@@ -10,6 +10,7 @@ import { MarkdownViewerPane, MD_READER_MAX_HITS } from '../components/text/Markd
 import { BLOCKED_MARKDOWN_HREF, resolveMarkdownAnchor } from '../components/text/utils/markdownAnchors';
 import { resolveSyntaxLanguage, tokenizeSyntaxLine } from '../components/text/utils/syntaxHighlight';
 import { assertNoLayoutViolations } from './support/layoutInvariants';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { HEAVY_TEST_TIMEOUT_MS } from './support/budgets';
 import { activeReaderHitIndex, readerHitTexts } from './support/highlightApi';
 
@@ -474,10 +475,9 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     expect(widthBtn).toHaveAttribute('aria-pressed', 'false');
     expect(widthBtn.innerHTML).toBe(standardSvgHtml);
 
-    // Print / PDF marks the document so print CSS isolates the article, until `afterprint`
+    // Print / PDF invokes printMarkdownArticle() via shell File menu controller
     expect(article).toHaveAttribute('data-ov-print-root');
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    fireEvent.click(screen.getByTestId('md-print-btn'));
+    getViewportFitController(805)?.print?.();
     expect(printSpy).toHaveBeenCalledTimes(1);
     expect(document.documentElement.dataset.ovPrint).toBe('markdown');
     window.dispatchEvent(new Event('afterprint'));
@@ -492,7 +492,7 @@ describe('TextViewer Rich Views: Syntax Highlight, JSON Tree, CSV Sticky Header,
     fireEvent.change(tocFilter, { target: { value: '' } });
 
     // In-reader search highlights matches without leaving Reader View and steps hits on Enter
-    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     const searchInput = await screen.findByPlaceholderText('Find in document...');
     fireEvent.change(searchInput, { target: { value: 'OmniView' } });
     await waitFor(() => {
@@ -722,7 +722,7 @@ describe('Markdown reader defect fixes', () => {
       </I18nextProvider>,
     );
     await screen.findByTestId('md-article');
-    fireEvent.click(screen.getByRole('button', { name: 'Find' }));
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     fireEvent.change(await screen.findByPlaceholderText('Find in document...'), {
       target: { value: 'hit' },
     });

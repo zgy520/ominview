@@ -17,6 +17,7 @@ import type { EpubBookInfo, EpubChapterContent } from '../types/epub';
 import type { OfficeDocumentInfo } from '../types/office';
 import type { PdfDocumentInfo } from '../types/pdf';
 import { frameWindows } from './support/frames';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
 const imageTab: DocOpenResponse = {
@@ -322,8 +323,8 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     );
 
     expect(await screen.findByText(/1200 × 800 · PNG/)).toBeInTheDocument();
-    const zoomBtn = screen.getByTestId('image-zoom-preset-btn');
-    const parseZoomPct = () => parseInt(zoomBtn.textContent?.replace(/[^\d]/g, '') ?? '0', 10);
+    const parseZoomPct = () =>
+      parseInt(getViewportFitController(imageTab.doc_id)?.getZoomLabel?.()?.replace(/[^\d]/g, '') ?? '0', 10);
     const layer = screen.getByTestId('image-transform-layer');
     const initialTransform = layer.style.transform;
 
@@ -368,13 +369,14 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
       </I18nextProvider>,
     );
 
-    const zoomTrigger = await screen.findByTestId('pdf-zoom-trigger');
+    await screen.findByTestId('pdf-view-menu-btn');
+    const pdfCtrl = getViewportFitController(pdfTab.doc_id);
 
     // Ctrl+= zooms up from 100%, Ctrl+0 resets to 100% when defaultFitMode === 'actual_size'
     fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });
-    expect(zoomTrigger.textContent).not.toBe('100%');
+    expect(pdfCtrl?.getZoomLabel?.()).not.toBe('100%');
     fireEvent.keyDown(window, { key: '0', code: 'Digit0', ctrlKey: true });
-    expect(zoomTrigger).toHaveTextContent('100%');
+    expect(pdfCtrl?.getZoomLabel?.()).toBe('100%');
 
     // Open search bar (BAR=40) and view menu popover (POPOVER=60)
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
@@ -436,20 +438,20 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
     );
 
     expect(await screen.findByTestId('pptx-slide-stage')).toBeInTheDocument();
-    const fitBtn = screen.getByLabelText('Fit Page');
-    expect(fitBtn.className).toContain('ov-btn-ghost-active');
+    const pptxCtrl = getViewportFitController(officePptxTab.doc_id);
+    expect(pptxCtrl?.getZoomLabel?.()).toBe('100%');
 
     fireEvent.keyDown(window, { key: '+', code: 'NumpadAdd', ctrlKey: true });
-    expect(fitBtn.className).not.toContain('ov-btn-ghost-active');
+    expect(pptxCtrl?.getZoomLabel?.()).toBe('115%');
 
     fireEvent.keyDown(window, { key: '0', code: 'Digit0', ctrlKey: true });
-    expect(fitBtn.className).toContain('ov-btn-ghost-active');
+    expect(pptxCtrl?.getZoomLabel?.()).toBe('100%');
 
     // Typing inside search box must not zoom or trigger presentation
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     const searchInput = (await screen.findByTestId('office-search-bar')).querySelector('input')!;
     fireEvent.keyDown(searchInput, { key: '+' });
-    expect(fitBtn.className).toContain('ov-btn-ghost-active');
+    expect(pptxCtrl?.getZoomLabel?.()).toBe('100%');
 
     // Escape closes search bar first
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -503,19 +505,19 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
 
     await waitFor(() => expect(frameWindows().length).toBeGreaterThan(0));
     const frameWin = frameWindows()[0];
-    fireEvent.click(screen.getByLabelText(i18n.t('epub_viewer.typography_toggle')));
-    expect(screen.getByText(String(DEFAULT_EPUB_FONT_SIZE))).toBeInTheDocument();
+    const epubCtrl = getViewportFitController(epubTab.doc_id);
+    expect(epubCtrl?.getZoomLabel?.()).toBe('100%');
 
     fireEvent.keyDown(frameWin.document, { key: '=', code: 'Equal', ctrlKey: true });
-    expect(screen.getByText(String(DEFAULT_EPUB_FONT_SIZE + 1))).toBeInTheDocument();
+    expect(epubCtrl?.getZoomLabel?.()).toBe(`${Math.round(((DEFAULT_EPUB_FONT_SIZE + 1) / DEFAULT_EPUB_FONT_SIZE) * 100)}%`);
 
     fireEvent.keyDown(frameWin.document, { key: '-', code: 'Minus', ctrlKey: true });
-    expect(screen.getByText(String(DEFAULT_EPUB_FONT_SIZE))).toBeInTheDocument();
+    expect(epubCtrl?.getZoomLabel?.()).toBe('100%');
 
     fireEvent.keyDown(frameWin.document, { key: '=', code: 'Equal', ctrlKey: true });
-    expect(screen.getByText(String(DEFAULT_EPUB_FONT_SIZE + 1))).toBeInTheDocument();
+    expect(epubCtrl?.getZoomLabel?.()).toBe(`${Math.round(((DEFAULT_EPUB_FONT_SIZE + 1) / DEFAULT_EPUB_FONT_SIZE) * 100)}%`);
     fireEvent.keyDown(frameWin.document, { key: '0', code: 'Digit0', ctrlKey: true });
-    expect(screen.getByText(String(DEFAULT_EPUB_FONT_SIZE))).toBeInTheDocument();
+    expect(epubCtrl?.getZoomLabel?.()).toBe('100%');
 
     reflowRender.unmount();
 
@@ -531,14 +533,15 @@ describe('S1 unified shortcuts, zoom fallback, editable guard, and layered Escap
       </I18nextProvider>,
     );
 
-    const fxlZoomBtn = await screen.findByTestId('epub-fxl-zoom-fit');
-    expect(fxlZoomBtn).toHaveTextContent('Fit');
+    await screen.findByTestId('epub-typography-btn');
+    const fxlCtrl = getViewportFitController(107);
+    expect(fxlCtrl?.getZoomLabel?.()).toBe('Fit');
 
     fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true });
-    expect(fxlZoomBtn).not.toHaveTextContent('Fit');
+    expect(fxlCtrl?.getZoomLabel?.()).not.toBe('Fit');
 
     fireEvent.keyDown(window, { key: '0', code: 'Digit0', ctrlKey: true });
-    expect(fxlZoomBtn).toHaveTextContent('100%');
+    expect(fxlCtrl?.getZoomLabel?.()).toBe('100%');
 
     fxlRender.unmount();
     document.body.removeChild(slotMenu);

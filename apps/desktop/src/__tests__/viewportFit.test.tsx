@@ -125,11 +125,15 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
       </I18nextProvider>,
     );
 
-    const fitWidthBtn = await screen.findByTestId('image-fit-width-btn');
-    expect(fitWidthBtn).toBeInTheDocument();
-    fireEvent.click(fitWidthBtn);
-    expect(fitWidthBtn.className).toContain('ov-btn-ghost-active');
-    expect(getViewportFitController(301)?.getActiveMode?.()).toBe('fit_width');
+    await screen.findByTestId('image-more-tools-btn');
+    act(() => {
+      expect(invokeViewportFitAction(301, 'fit_width')).toBe(true);
+    });
+    const imgCtrl = getViewportFitController(301);
+    expect(imgCtrl?.getActiveMode?.()).toBe('fit_width');
+    expect(imgCtrl?.zoomIn).toBeTypeOf('function');
+    expect(imgCtrl?.print).toBeTypeOf('function');
+    expect(imgCtrl?.openProperties).toBeTypeOf('function');
 
     document.body.removeChild(slot);
   });

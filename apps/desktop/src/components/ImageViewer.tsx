@@ -13,14 +13,15 @@ import { useTranslation } from 'react-i18next';
 import {
   IconChevronLeft,
   IconChevronRight,
+  IconCopy,
   IconFilmstrip,
-  IconFitPage,
-  IconFitWidth,
-  IconInfo,
+  IconReset,
   IconRotateCcw,
   IconRotateCw,
 } from './Icons';
 import { ViewerMenuControls, ViewerStatusItems } from './ShellSlots';
+import { ViewerMoreMenu } from './ViewerMoreMenu';
+import { ViewerStepper } from './ViewerStepper';
 import { ImageAnimationBar } from './image/ImageAnimationBar';
 import { ImageContextMenu } from './image/ImageContextMenu';
 import { ImageExifSidebar } from './image/ImageExifSidebar';
@@ -33,9 +34,7 @@ import {
   setCachedImageSiblings,
 } from './image/imageDirectoryCache';
 import {
-  MAX_IMAGE_SCALE,
   MIN_IMAGE_SCALE,
-  ZOOM_PRESETS,
   canImagePan,
   clampImagePan,
   clampImageScale,
@@ -152,7 +151,7 @@ export function ImageViewer({
     scaleX: number;
     scaleY: number;
   } | null>(null);
-  const zoomMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const inertiaRafRef = useRef<number | null>(null);
   const mountPerfRef = useRef<number>(performance.now());
   const firstFrameRecordedRef = useRef<boolean>(false);
@@ -193,7 +192,7 @@ export function ImageViewer({
   const setShowFilmstrip = useImageSessionPrefs((s) => s.setFilmstripOpen);
   const showInfo = useImageSessionPrefs((s) => s.infoOpen);
   const setShowInfo = useImageSessionPrefs((s) => s.setInfoOpen);
-  const [zoomMenuOpen, setZoomMenuOpen] = useState<boolean>(false);
+  const [openToolbarMenu, setOpenToolbarMenu] = useState<'none' | 'more'>('none');
   const [baseImgLoaded, setBaseImgLoaded] = useState<boolean>(false);
   const [imageLoadError, setImageLoadError] = useState<boolean>(false);
   const [showLoadingHint, setShowLoadingHint] = useState<boolean>(false);
@@ -383,22 +382,24 @@ export function ImageViewer({
   ]);
 
   useEffect(() => {
-    if (!zoomMenuOpen) return;
+    if (openToolbarMenu === 'none') return;
     const onPointerDown = (e: globalThis.PointerEvent) => {
-      if (zoomMenuRef.current && !zoomMenuRef.current.contains(e.target as Node)) {
-        setZoomMenuOpen(false);
+      const target = e.target as Node;
+      const inMore = moreMenuWrapRef.current?.contains(target) ?? false;
+      if (!inMore) {
+        setOpenToolbarMenu('none');
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
     const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
-      setZoomMenuOpen(false);
+      setOpenToolbarMenu('none');
       return true;
     });
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
       unregisterDismiss();
     };
-  }, [zoomMenuOpen]);
+  }, [openToolbarMenu]);
 
   useEffect(() => {
     if (!eyedropperLocked) return;
@@ -587,15 +588,60 @@ export function ImageViewer({
     flashHud(t('image_viewer.actual_size'));
   }, [stageSize.w, stageSize.h, stopInertia, flashHud, t]);
 
+  const shellCtrlRef = useRef({
+    applyFitWidth,
+    applyFit,
+    applyActualSize,
+    fitKind,
+    zoomIn: () => zoomAtPoint(latestRef.current.scale * 1.25, stageSize.w / 2, stageSize.h / 2),
+    zoomOut: () => zoomAtPoint(latestRef.current.scale / 1.25, stageSize.w / 2, stageSize.h / 2),
+    resetZoom: () => {
+      const pref = useAppStore.getState().defaultFitMode;
+      if (pref === 'fit_width') applyFitWidth();
+      else if (pref === 'actual_size') applyActualSize();
+      else applyFit();
+    },
+    print: () => {},
+    toggleInfo: () => setShowInfo(!latestRef.current.showInfo),
+  });
+  shellCtrlRef.current = {
+    applyFitWidth,
+    applyFit,
+    applyActualSize,
+    fitKind,
+    zoomIn: () => zoomAtPoint(latestRef.current.scale * 1.25, stageSize.w / 2, stageSize.h / 2),
+    zoomOut: () => zoomAtPoint(latestRef.current.scale / 1.25, stageSize.w / 2, stageSize.h / 2),
+    resetZoom: () => {
+      const pref = useAppStore.getState().defaultFitMode;
+      if (pref === 'fit_width') applyFitWidth();
+      else if (pref === 'actual_size') applyActualSize();
+      else applyFit();
+    },
+    print: shellCtrlRef.current.print,
+    toggleInfo: () => setShowInfo(!latestRef.current.showInfo),
+  };
+
   useEffect(() => {
     return registerViewportFitController(tab.doc_id, {
-      fitWidth: applyFitWidth,
-      fitPage: applyFit,
-      actualSize: applyActualSize,
+      fitWidth: () => shellCtrlRef.current.applyFitWidth(),
+      fitPage: () => shellCtrlRef.current.applyFit(),
+      actualSize: () => shellCtrlRef.current.applyActualSize(),
       getActiveMode: () =>
-        fitKind === 'width' ? 'fit_width' : fitKind === 'window' ? 'fit_page' : 'custom',
+        shellCtrlRef.current.fitKind === 'width'
+          ? 'fit_width'
+          : shellCtrlRef.current.fitKind === 'window'
+            ? 'fit_page'
+            : 'custom',
+      zoomIn: () => shellCtrlRef.current.zoomIn(),
+      zoomOut: () => shellCtrlRef.current.zoomOut(),
+      resetZoom: () => shellCtrlRef.current.resetZoom(),
+      getZoomLabel: () =>
+        t('image_viewer.zoom_percent', { zoom: Math.round(latestRef.current.scale * 100) }),
+      print: () => shellCtrlRef.current.print(),
+      openProperties: () => shellCtrlRef.current.toggleInfo(),
+      propertiesLabelKey: 'image_viewer.info_toggle',
     });
-  }, [tab.doc_id, applyFitWidth, applyFit, applyActualSize, fitKind]);
+  }, [tab.doc_id, fitKind, t]);
 
   const rotateBy = useCallback(
     (deltaDeg: number) => {
@@ -814,6 +860,7 @@ export function ImageViewer({
       cleanup();
     }
   }, [info, imageLoadError]);
+  shellCtrlRef.current.print = handlePrintImage;
 
   useEffect(() => {
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1356,7 +1403,6 @@ export function ImageViewer({
   const showChecker = shouldRenderCheckerboard(checkerMode, info);
   const screenConstantCheckerPx = Math.max(2, 14 / Math.max(MIN_IMAGE_SCALE, scale));
 
-  const zoomPercent = Math.round(scale * 100);
   const exposureSummary = info
     ? [
         info.exif.focal_length,
@@ -1711,39 +1757,10 @@ export function ImageViewer({
         />
       )}
 
-      {/* Document-Specific Menu Bar Controls (Classic Icon-Driven Layout) */}
+      {/* Document-Specific Menu Bar Controls (Unified 4-Slot Top Bar) */}
       <ViewerMenuControls>
         {siblings.length > 1 && (
           <>
-            <div className="ov-segmented shrink-0">
-              <button
-                type="button"
-                aria-label={t('image_viewer.prev')}
-                title={`${t('image_viewer.prev')} (←)`}
-                onClick={() => stepSibling(-1)}
-                className="ov-seg-item px-1.5"
-              >
-                <IconChevronLeft size={13} />
-              </button>
-              <span className="ov-num px-1.5 font-mono text-[11px] text-[var(--ov-muted)]">
-                {currentSiblingIndex >= 0
-                  ? t('image_viewer.sibling_counter', {
-                      current: currentSiblingIndex + 1,
-                      total: siblings.length,
-                    })
-                  : '—'}
-              </span>
-              <button
-                type="button"
-                aria-label={t('image_viewer.next')}
-                title={`${t('image_viewer.next')} (→)`}
-                onClick={() => stepSibling(1)}
-                className="ov-seg-item px-1.5"
-              >
-                <IconChevronRight size={13} />
-              </button>
-            </div>
-
             <button
               type="button"
               data-testid="image-filmstrip-toggle"
@@ -1759,161 +1776,7 @@ export function ImageViewer({
           </>
         )}
 
-        {/* Zoom Stepper + Unified Fit/Preset Popover */}
-        <div ref={zoomMenuRef} className="relative inline-flex shrink-0 items-center">
-          <div className="ov-segmented">
-            <button
-              type="button"
-              aria-label={t('image_viewer.zoom_out')}
-              title={`${t('image_viewer.zoom_out')} (-)`}
-              onClick={() => zoomAtPoint(scale / 1.25, stageSize.w / 2, stageSize.h / 2)}
-              className="ov-seg-item"
-            >
-              -
-            </button>
-            <button
-              type="button"
-              data-testid="image-zoom-preset-btn"
-              aria-expanded={zoomMenuOpen}
-              onClick={() => setZoomMenuOpen((v) => !v)}
-              className="ov-seg-item ov-num min-w-13 justify-center gap-0.5 font-mono text-[11px] text-[var(--ov-fg)]"
-            >
-              <span>{t('image_viewer.zoom_percent', { zoom: zoomPercent })}</span>
-              <span aria-hidden="true" className="text-[9px] text-[var(--ov-muted)]">
-                ▾
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-label={t('image_viewer.zoom_in')}
-              title={`${t('image_viewer.zoom_in')} (+)`}
-              onClick={() => zoomAtPoint(scale * 1.25, stageSize.w / 2, stageSize.h / 2)}
-              className="ov-seg-item"
-            >
-              +
-            </button>
-          </div>
-
-          {zoomMenuOpen && (
-            <div
-              role="menu"
-              data-testid="image-zoom-preset-menu"
-              className="ov-popover absolute end-0 top-full z-40 mt-1.5 flex w-44 flex-col gap-0.5 rounded-lg p-1 text-xs text-[var(--ov-popover-fg)]"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  applyFit();
-                  setZoomMenuOpen(false);
-                }}
-                className={`flex items-center justify-between rounded-md px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] ${
-                  fitKind === 'window' ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
-                }`}
-              >
-                <span>{t('image_viewer.fit_window')}</span>
-                <kbd className="ov-kbd">F</kbd>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  applyFitWidth();
-                  setZoomMenuOpen(false);
-                }}
-                className={`flex items-center justify-between rounded-md px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] ${
-                  fitKind === 'width' ? 'bg-[var(--ov-accent-soft)] font-medium' : ''
-                }`}
-              >
-                <span>{t('image_viewer.fit_width')}</span>
-                <kbd className="ov-kbd">W</kbd>
-              </button>
-              <button
-                type="button"
-                data-testid="image-actual-size-menu-btn"
-                onClick={() => {
-                  applyActualSize();
-                  setZoomMenuOpen(false);
-                }}
-                className={`flex items-center justify-between rounded-md px-2 py-1 text-start hover:bg-[var(--ov-popover-hover)] ${
-                  fitKind === 'custom' && Math.abs(scale - 1) < 0.02
-                    ? 'bg-[var(--ov-accent-soft)] font-medium'
-                    : ''
-                }`}
-              >
-                <span>{t('image_viewer.actual_size')}</span>
-                <kbd className="ov-kbd">1</kbd>
-              </button>
-              <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
-              <div className="grid grid-cols-3 gap-0.5 p-0.5">
-                {ZOOM_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => {
-                      zoomAtPoint(
-                        Math.min(MAX_IMAGE_SCALE, preset),
-                        stageSize.w / 2,
-                        stageSize.h / 2,
-                      );
-                      setZoomMenuOpen(false);
-                    }}
-                    className={`ov-num rounded px-1.5 py-1 text-center font-mono text-[11px] hover:bg-[var(--ov-popover-hover)] ${
-                      Math.abs(scale - preset) < 0.03 ? 'bg-[var(--ov-accent-soft)] font-semibold' : ''
-                    }`}
-                  >
-                    {t('image_viewer.zoom_percent', { zoom: Math.round(preset * 100) })}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Single Quick-Fit Toggle (matches PdfViewer: Fit Width <-> Fit Window; presets inside 100% menu) */}
-        <button
-          type="button"
-          data-testid="image-fit-width-btn"
-          aria-label={
-            fitKind === 'window'
-              ? t('image_viewer.fit_width')
-              : t('image_viewer.fit_window')
-          }
-          onClick={() => {
-            if (fitKind === 'window') {
-              applyFitWidth();
-            } else {
-              applyFit();
-            }
-          }}
-          className={`ov-btn-ghost ov-md-tool shrink-0 px-2 ${
-            fitKind === 'width' ? 'ov-btn-ghost-active' : ''
-          }`}
-        >
-          {fitKind === 'custom' ? <IconFitPage size={14} /> : <IconFitWidth size={14} />}
-        </button>
-
-        <div className="ov-divider shrink-0" />
-
-        {/* Icon-Only Rotate Pair */}
-        <button
-          type="button"
-          aria-label={t('image_viewer.rotate_ccw')}
-          onClick={() => rotateBy(-90)}
-          className="ov-btn-ghost ov-md-tool shrink-0 px-2"
-        >
-          <IconRotateCcw size={14} />
-        </button>
-        <button
-          type="button"
-          aria-label={t('image_viewer.rotate_cw')}
-          onClick={() => rotateBy(90)}
-          className="ov-btn-ghost ov-md-tool shrink-0 px-2"
-        >
-          <IconRotateCw size={14} />
-        </button>
-
-        <div className="ov-divider shrink-0" />
-
-        {/* Unified Backdrop / Transparency / Adjustments Menu + Info Inspector */}
+        {/* Display Adjustments Menu + Shared More Tools Menu */}
         <ImageViewMenu
           stageBg={stageBg}
           checkerMode={checkerMode}
@@ -1922,25 +1785,81 @@ export function ImageViewer({
           flipV={flipV}
           pixelated={pixelated}
           eyedropperActive={eyedropperActive}
-          hasResettableState={hasResettableState}
           onChangeStageBg={setStageBg}
           onChangeCheckerMode={setCheckerMode}
           onToggleFlipH={() => setFlipH((v) => !v)}
           onToggleFlipV={() => setFlipV((v) => !v)}
           onTogglePixelated={() => setPixelated((v) => !v)}
           onToggleEyedropper={() => setEyedropperLocked((v) => !v)}
-          onResetView={handleResetView}
         />
 
-        <button
-          type="button"
-          aria-label={t('image_viewer.info_toggle')}
-          aria-pressed={showInfo}
-          onClick={() => setShowInfo(!showInfo)}
-          className={`ov-btn-ghost ov-md-tool shrink-0 px-2 ${showInfo ? 'ov-btn-ghost-active' : ''}`}
+        <ViewerMoreMenu
+          wrapRef={moreMenuWrapRef}
+          open={openToolbarMenu === 'more'}
+          active={rotation !== 0}
+          label={t('image_viewer.more_tools')}
+          onToggle={() =>
+            setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
+          }
+          buttonTestId="image-more-tools-btn"
+          menuTestId="image-more-tools-menu"
+          menuClassName="w-56"
         >
-          <IconInfo size={14} />
-        </button>
+          <div className="flex items-center gap-1 px-0.5 pb-1">
+            <button
+              type="button"
+              data-testid="image-rotate-ccw"
+              aria-label={t('image_viewer.rotate_ccw')}
+              title={`${t('image_viewer.rotate_ccw')} (Shift+R)`}
+              onClick={() => rotateBy(-90)}
+              className="ov-btn-ghost flex-1 justify-center"
+            >
+              <IconRotateCcw size={13} />
+            </button>
+            <button
+              type="button"
+              data-testid="image-rotate-cw"
+              aria-label={t('image_viewer.rotate_cw')}
+              title={`${t('image_viewer.rotate_cw')} (R)`}
+              onClick={() => rotateBy(90)}
+              className="ov-btn-ghost flex-1 justify-center"
+            >
+              <IconRotateCw size={13} />
+            </button>
+          </div>
+          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="image-copy-btn"
+            onClick={() => {
+              setOpenToolbarMenu('none');
+              void handleCopyImage();
+            }}
+            className="flex items-center justify-between rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+          >
+            <span className="flex items-center gap-2">
+              <IconCopy size={13} />
+              <span>{t('image_viewer.copy_image')}</span>
+            </span>
+            <kbd className="ov-kbd">Ctrl+C</kbd>
+          </button>
+          <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="image-reset-view-btn"
+            disabled={!hasResettableState}
+            onClick={() => {
+              handleResetView();
+              setOpenToolbarMenu('none');
+            }}
+            className="flex items-center gap-2 rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <IconReset />
+            <span>{t('image_viewer.reset_view')}</span>
+          </button>
+        </ViewerMoreMenu>
       </ViewerMenuControls>
 
       {contextMenuPos && info && (
@@ -1964,6 +1883,27 @@ export function ImageViewer({
 
       {/* Document-Specific Bottom Status Items */}
       <ViewerStatusItems>
+        {siblings.length > 1 && (
+          <ViewerStepper
+            prevLabel={t('image_viewer.prev')}
+            nextLabel={t('image_viewer.next')}
+            label={
+              currentSiblingIndex >= 0
+                ? t('image_viewer.sibling_counter', {
+                    current: currentSiblingIndex + 1,
+                    total: siblings.length,
+                  })
+                : '—'
+            }
+            canPrev={currentSiblingIndex > 0}
+            canNext={currentSiblingIndex >= 0 && currentSiblingIndex < siblings.length - 1}
+            onPrev={() => stepSibling(-1)}
+            onNext={() => stepSibling(1)}
+            prevTestId="image-prev-btn"
+            nextTestId="image-next-btn"
+            labelTestId="image-sibling-counter"
+          />
+        )}
         {info?.is_tiled && (
           <span className="hidden rounded-full bg-[var(--ov-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--ov-fg)] md:inline-flex">
             {t('image_viewer.tiled_badge')}

@@ -500,7 +500,7 @@ describe('S4 unified F3/Shift+F3, Ctrl+P print, Alt+Enter properties/EXIF, and s
       </I18nextProvider>,
     );
 
-    await screen.findByTestId('pdf-zoom-trigger');
+    await screen.findByTestId('pdf-view-menu-btn');
 
     // Alt+Enter opens & closes PdfPropertiesModal
     fireEvent.keyDown(window, { key: 'Enter', altKey: true });

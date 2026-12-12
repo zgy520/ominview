@@ -253,18 +253,42 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(pathEl).toHaveTextContent('D:\\docs\\技术文档');
     expect(pathEl).toHaveAttribute('title', 'D:\\docs\\技术文档\\notes.md');
 
-    // Row 2 contextual menu shows text controls (encoding is in bottom status bar, not menu)
+    // Row 2 contextual menu shows format-specific text controls only (source toggle, width, bookmark);
+    // Find, Zoom, Print, Zen Mode live in the left common main menu bar.
+    const commonMenu = screen.getByTestId('common-menu-group');
     const menuSlot = screen.getByTestId('contextual-menu-slot');
     const source = await within(menuSlot).findByRole('button', { name: 'Switch to source view' });
-    const actions = within(menuSlot).getAllByRole('button');
-    expect(actions).toHaveLength(4);
-    for (const button of actions) {
+    const iconTools = menuSlot.querySelectorAll('.ov-md-tool');
+    expect(iconTools).toHaveLength(3);
+    for (const button of iconTools) {
       expect(button.querySelector('svg')).not.toBeNull();
       expect(button.textContent).toBe('');
       expect(button).toHaveAccessibleName();
     }
+    expect(within(menuSlot).queryByTestId('text-zoom-trigger')).not.toBeInTheDocument();
     expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
-    expect(within(menuSlot).getByRole('button', { name: 'Find' })).toBeInTheDocument();
+    expect(within(menuSlot).queryByRole('button', { name: 'Find' })).not.toBeInTheDocument();
+    expect(await within(commonMenu).findByTestId('shell-find-btn')).toBeInTheDocument();
+
+    // Left View menu exposes Chrome-style zoom controls & Zen Mode; Ctrl++ triggers transient zoom toast
+    fireEvent.click(within(commonMenu).getByRole('button', { name: 'View' }));
+    const viewPopover = await screen.findByTestId('view-menu-popover');
+    expect(within(viewPopover).getByTestId('view-menu-zoom-label')).toHaveTextContent('100%');
+    fireEvent.click(within(viewPopover).getByTestId('view-menu-zoom-in'));
+    expect(within(viewPopover).getByTestId('view-menu-zoom-label')).toHaveTextContent('107%');
+    fireEvent.click(within(viewPopover).getByTestId('view-menu-zoom-reset'));
+    expect(within(viewPopover).getByTestId('view-menu-zoom-label')).toHaveTextContent('100%');
+    expect(within(viewPopover).getByTestId('view-menu-zen-btn')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    fireEvent.keyDown(window, { key: '=', ctrlKey: true });
+    expect(await screen.findByTestId('shell-zoom-toast')).toHaveTextContent('107%');
+
+    // Left File menu exposes Print for Markdown Reader
+    fireEvent.click(within(commonMenu).getByRole('button', { name: 'File' }));
+    const filePopover = await screen.findByTestId('file-menu-popover');
+    expect(within(filePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
 
     // Restore the global side preference, then change it with this outline open.
     // The outline handle appears once the rendered headings have been collected.
@@ -286,8 +310,9 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     // Markdown files open in Reader View by default; switching to Source reveals line indicator
     fireEvent.click(source);
     expect(within(statusbar).getByText('Ln 1')).toBeInTheDocument();
+    expect(within(menuSlot).getByTestId('text-wrap-toggle-btn')).toBeInTheDocument();
     fireEvent.click(within(menuSlot).getByRole('button', { name: 'More' }));
-    expect(within(menuSlot).getByRole('menuitemcheckbox', { name: 'Wrap Off' })).toBeInTheDocument();
+    expect(within(menuSlot).getByRole('menuitem', { name: /Go To/ })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
 
     const encodingSelect = within(statusbar).getByLabelText('Encoding') as HTMLSelectElement;
@@ -326,8 +351,15 @@ describe('3-part desktop shell layout (Title+Path, Common->Contextual Menu, Bott
     expect(screen.getByTestId('titlebar-filepath')).toHaveTextContent('E:\\photos\\2026');
 
     await waitFor(() => {
-      expect(within(menuSlot).getByLabelText('Rotate Right')).toBeInTheDocument();
+      expect(within(menuSlot).queryByTestId('image-zoom-preset-btn')).not.toBeInTheDocument();
+      expect(within(menuSlot).getByTestId('image-more-tools-btn')).toBeInTheDocument();
     });
+    expect(within(commonMenu).queryByTestId('shell-find-btn')).not.toBeInTheDocument();
+    fireEvent.click(within(commonMenu).getByRole('button', { name: 'File' }));
+    const imgFilePopover = await screen.findByTestId('file-menu-popover');
+    expect(within(imgFilePopover).getByTestId('file-menu-print-btn')).toBeInTheDocument();
+    expect(within(imgFilePopover).getByTestId('file-menu-properties-btn')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
     expect(within(menuSlot).queryByLabelText('Encoding')).not.toBeInTheDocument();
     expect(await within(statusbar).findByText('1600 × 1200 · PNG')).toBeInTheDocument();
 

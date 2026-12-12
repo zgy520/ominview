@@ -5,15 +5,38 @@ export interface ViewportFitController {
   fitPage?: () => void;
   actualSize?: () => void;
   getActiveMode?: () => ViewportFitAction | 'custom';
+  zoomIn?: () => void;
+  zoomOut?: () => void;
+  resetZoom?: () => void;
+  getZoomLabel?: () => string;
+  toggleFind?: () => void;
+  print?: () => void;
+  isPrinting?: () => boolean;
+  openProperties?: () => void;
+  propertiesLabelKey?: string;
 }
 
 const controllers = new Map<number, ViewportFitController>();
 const listeners = new Set<() => void>();
+const zoomFeedbackListeners = new Set<(label: string) => void>();
 
 function notify(): void {
   for (const fn of listeners) {
     fn();
   }
+}
+
+export function emitZoomFeedback(label: string): void {
+  for (const fn of zoomFeedbackListeners) {
+    fn(label);
+  }
+}
+
+export function subscribeZoomFeedback(listener: (label: string) => void): () => void {
+  zoomFeedbackListeners.add(listener);
+  return () => {
+    zoomFeedbackListeners.delete(listener);
+  };
 }
 
 export function registerViewportFitController(

@@ -31,7 +31,8 @@
     "window_minimize": "Minimieren",
     "window_maximize": "Maximieren / Wiederherstellen",
     "window_close": "Schließen",
-    "zen_exit": "Zen beenden (F11 / Esc)"
+    "zen_exit": "Zen beenden (F11 / Esc)",
+    "zen_mode": "Zen-Modus"
   },
   "toolbar": {
     "open_file": "Datei öffnen",
@@ -81,7 +82,14 @@
     "copy_path": "Dateipfad kopieren",
     "path_copied": "Pfad kopiert",
     "common_group": "Allgemeines Menü",
-    "doc_group": "Dokumentaktionen"
+    "doc_group": "Dokumentaktionen",
+    "find": "Suchen",
+    "print": "Drucken",
+    "document_properties": "Dokumenteigenschaften",
+    "zoom": "Zoom",
+    "zoom_in": "Vergrößern",
+    "zoom_out": "Verkleinern",
+    "zoom_reset": "Zurücksetzen"
   },
   "ad": {
     "sponsored_badge": "Gesponsert",
@@ -446,7 +454,8 @@
     "histogram_bar_aria": "{label}: {total, number} Zeilen ({errors, number} ERROR, {warns, number} WARN)",
     "csv_col_stats_window_suffix": " (Ausschnitt {rows, number} Zeilen)",
     "export_failed": "Export fehlgeschlagen. Zielpfad prüfen und erneut versuchen.",
-    "filter_indexing_partial": " (Indizierung)"
+    "filter_indexing_partial": " (Indizierung)",
+    "zoom_presets": "Zoom-Voreinstellungen"
   },
   "image_viewer": {
     "prev": "Zurück",
@@ -463,7 +472,7 @@
     "rotate_cw": "90° rechts drehen",
     "flip_h": "Horizontal spiegeln",
     "flip_v": "Vertikal spiegeln",
-    "view_menu": "Ansicht",
+    "view_menu": "Anzeigeanpassung",
     "backdrop_heading": "Leinwand-Hintergrund",
     "backdrop_auto": "Theme folgen",
     "backdrop_neutral": "Neutralgrau",
@@ -512,7 +521,9 @@
     "reset_view": "Ansicht zurücksetzen",
     "print_image": "Drucken",
     "load_error": "Dieses Bild kann nicht angezeigt werden. Die Datei ist möglicherweise beschädigt oder nicht unterstützt.",
-    "loading": "Bild wird geladen..."
+    "loading": "Bild wird geladen...",
+    "more_tools": "Weitere Bildwerkzeuge",
+    "zoom_presets": "Zoom-Voreinstellungen"
   },
   "epub_viewer": {
     "toc_toggle": "Inhalt",
@@ -656,7 +667,11 @@
     "footnote_heading": "{title} · {label}",
     "footnote_display": "Fußnoten",
     "footnote_popup": "Pop-up",
-    "footnote_inline": "Im Text"
+    "footnote_inline": "Im Text",
+    "more_tools": "Weitere Lesewerkzeuge",
+    "fxl_zoom_presets": "Zoom-Voreinstellungen",
+    "fxl_actual_size": "100%",
+    "section_layout": "Seitenlayout"
   },
   "plugin": {
     "pdf_title": "Integrierte PDF-Engine wiederherstellen",
@@ -854,7 +869,12 @@
     "selection_stats": "{count} Zellen · Summe {sum} · Mittel {avg}",
     "slide_list": "Folienliste",
     "speaker_notes": "Vortragsnotizen",
-    "present_mode": "Präsentationsmodus"
+    "present_mode": "Präsentationsmodus",
+    "more_tools": "Weitere Dokumentwerkzeuge",
+    "zoom_in": "Vergrößern",
+    "zoom_out": "Verkleinern",
+    "zoom_presets": "Zoom-Voreinstellungen",
+    "zoom_percent": "{zoom}%"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",

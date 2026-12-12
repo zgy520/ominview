@@ -183,18 +183,19 @@ describe('Text adaptive UI profile & full-line search results drawer', () => {
     expect(screen.queryByTestId('log-level-facets')).not.toBeInTheDocument();
     expect(screen.queryByTestId('level-facet-error')).not.toBeInTheDocument();
 
-    // Open Tools popover: Fold Stacks and Timeline hidden, manual Log Analysis Mode toggle visible
+    // Open More popover: Go To and manual Log Analysis Mode visible; log-only controls hidden on plain txt
     fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
     expect(screen.getByTestId('goto-toggle-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('export-toggle-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('export-toggle-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('fold-stacks-toggle-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('histogram-toggle-btn')).not.toBeInTheDocument();
 
-    // Manually enable Log Analysis Mode -> unlocks Tail -F & Timeline
+    // Manually enable Log Analysis Mode -> unlocks Tail -F, Timeline & Export Excerpt
     fireEvent.click(screen.getByTestId('log-mode-toggle-btn'));
     expect(await screen.findByTestId('tail-toggle-btn')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('log-tools-menu-btn'));
     expect(screen.getByTestId('histogram-toggle-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('export-toggle-btn')).toBeInTheDocument();
   });
 
   it('shows only present log level buttons and renders full untruncated lines in SearchResultsDrawer', async () => {

@@ -15,6 +15,7 @@ import projectCss from '../index.css?raw';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EpubBookInfo, EpubChapterContent } from '../types/engine';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { frameScreen } from './support/frames';
 import { PRELOAD_TIMEOUT_MS, preloadViewers } from './support/preloadViewers';
 
@@ -336,7 +337,7 @@ describe('EPUB book frames', () => {
     const framePrint = vi.spyOn(frameWin, 'print').mockImplementation(() => {});
     const appPrint = vi.spyOn(window, 'print').mockImplementation(() => {});
 
-    fireEvent.click(frameScreen.getByTestId('epub-print-btn'));
+    getViewportFitController(90)?.print?.();
     expect(framePrint).toHaveBeenCalledTimes(1);
     expect(appPrint).not.toHaveBeenCalled();
   });
@@ -369,7 +370,7 @@ describe('EPUB book frames', () => {
       expect(writeText).toHaveBeenCalledTimes(2);
       expect(writeText).toHaveBeenLastCalledWith('let answer = 42;');
 
-      // A paged layout renders a new article: contrast fix, media notice and code toolbar return.
+      // A paged layout renders a new article: contrast fix, media notice and code toolbar return (Appearance popover is already open).
       const before = frameScreen.getByTestId('epub-chapter-article');
       fireEvent.click(frameScreen.getByText('Single Page'));
       await waitFor(() => {

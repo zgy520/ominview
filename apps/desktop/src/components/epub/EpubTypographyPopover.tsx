@@ -3,6 +3,7 @@ import type {
   EpubFontFamily,
   EpubFontWeight,
   EpubFootnoteDisplay,
+  EpubLayoutMode,
   EpubMeasureWidth,
   EpubParagraphSpacing,
   EpubStyleMode,
@@ -10,11 +11,19 @@ import type {
   EpubVerticalStepMode,
   EpubWritingMode,
 } from '../../types/epub';
-import { DEFAULT_EPUB_FONT_SIZE, LINE_HEIGHTS, MARGIN_VALUES } from './epubPagination';
+import { LINE_HEIGHTS, MARGIN_VALUES } from './epubPagination';
 import { formatDecimal, formatInteger } from './epubFormat';
 
+const LAYOUT_OPTIONS: { id: EpubLayoutMode; key: string }[] = [
+  { id: 'scroll', key: 'epub_viewer.layout_scroll' },
+  { id: 'single', key: 'epub_viewer.layout_single' },
+  { id: 'spread', key: 'epub_viewer.layout_spread' },
+];
+
 interface EpubTypographyPopoverProps {
-  fontSize: number;
+  isFixedLayout: boolean;
+  layout: EpubLayoutMode;
+  fxlSpreadEnabled: boolean;
   lineHeightIdx: number;
   marginLevel: number;
   fontFamily: EpubFontFamily;
@@ -29,7 +38,8 @@ interface EpubTypographyPopoverProps {
   footnoteDisplay?: EpubFootnoteDisplay;
   writingMode: EpubWritingMode;
   verticalStepMode: EpubVerticalStepMode;
-  onChangeFontSize: (updater: (prev: number) => number) => void;
+  onChangeLayout: (next: EpubLayoutMode) => void;
+  onToggleFxlSpread: () => void;
   onCycleLineHeight: () => void;
   onCycleMargin: () => void;
   onChangeFontFamily: (next: EpubFontFamily) => void;
@@ -49,7 +59,9 @@ interface EpubTypographyPopoverProps {
 const FONT_CYCLE: EpubFontFamily[] = ['publisher', 'serif', 'sans', 'system_sans', 'mono'];
 
 export function EpubTypographyPopover({
-  fontSize,
+  isFixedLayout,
+  layout,
+  fxlSpreadEnabled,
   lineHeightIdx,
   marginLevel,
   fontFamily,
@@ -64,7 +76,8 @@ export function EpubTypographyPopover({
   footnoteDisplay = 'popup',
   writingMode,
   verticalStepMode,
-  onChangeFontSize,
+  onChangeLayout,
+  onToggleFxlSpread,
   onCycleLineHeight,
   onCycleMargin,
   onChangeFontFamily,
@@ -107,35 +120,34 @@ export function EpubTypographyPopover({
       className="ov-popover absolute end-0 top-full z-40 mt-1.5 flex w-72 flex-col gap-2.5 rounded-xl p-3 text-xs text-[var(--ov-popover-fg)]"
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[var(--ov-muted)]">{t('epub_viewer.typography_toggle')}</span>
-        <div className="flex items-center gap-1">
+        <span className="text-[var(--ov-muted)]">{t('epub_viewer.section_layout')}</span>
+        {isFixedLayout ? (
+          <button
+            type="button"
+            data-testid="epub-fxl-spread-btn"
+            onClick={onToggleFxlSpread}
+            className={`rounded-md border px-2.5 py-1 transition-colors ${
+              fxlSpreadEnabled
+                ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                : 'border-[var(--ov-border)] bg-[var(--ov-surface)] hover:bg-[var(--ov-popover-hover)]'
+            }`}
+          >
+            {t('epub_viewer.fxl_spread_toggle')}
+          </button>
+        ) : (
           <div className="ov-segmented">
-            <button
-              type="button"
-              aria-label={t('epub_viewer.font_smaller')}
-              onClick={() => onChangeFontSize((s) => Math.max(12, s - 1))}
-              className="ov-seg-item text-[var(--ov-fg)]"
-            >
-              A-
-            </button>
-            <button
-              type="button"
-              title={t('epub_viewer.font_reset')}
-              onClick={() => onChangeFontSize(() => DEFAULT_EPUB_FONT_SIZE)}
-              className="ov-num px-2 font-mono text-[11px] hover:text-[var(--ov-fg)]"
-            >
-              {formatInteger(locale, fontSize)}
-            </button>
-            <button
-              type="button"
-              aria-label={t('epub_viewer.font_larger')}
-              onClick={() => onChangeFontSize((s) => Math.min(30, s + 1))}
-              className="ov-seg-item text-[var(--ov-fg)]"
-            >
-              A+
-            </button>
+            {LAYOUT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChangeLayout(opt.id)}
+                className={`ov-seg-item ${layout === opt.id ? 'ov-seg-item-active' : ''}`}
+              >
+                {t(opt.key)}
+              </button>
+            ))}
           </div>
-        </div>
+        )}
       </div>
 
       <div className="flex items-center justify-between gap-2 border-t border-[var(--ov-border-subtle)] pt-2">
@@ -381,6 +393,7 @@ export function EpubTypographyPopover({
           <div className="ov-segmented">
             <button
               type="button"
+              data-testid="epub-vertical-step-page"
               onClick={() => onChangeVerticalStepMode('page')}
               className={`ov-seg-item ${verticalStepMode === 'page' ? 'ov-seg-item-active' : ''}`}
             >
@@ -388,6 +401,7 @@ export function EpubTypographyPopover({
             </button>
             <button
               type="button"
+              data-testid="epub-vertical-step-line"
               onClick={() => onChangeVerticalStepMode('line')}
               className={`ov-seg-item ${verticalStepMode === 'line' ? 'ov-seg-item-active' : ''}`}
             >

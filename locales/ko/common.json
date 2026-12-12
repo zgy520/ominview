@@ -31,7 +31,8 @@
     "window_minimize": "최소화",
     "window_maximize": "최대화 / 복원",
     "window_close": "닫기",
-    "zen_exit": "집중 모드 종료 (F11 / Esc)"
+    "zen_exit": "집중 모드 종료 (F11 / Esc)",
+    "zen_mode": "집중 모드"
   },
   "toolbar": {
     "open_file": "파일 열기",
@@ -81,7 +82,14 @@
     "copy_path": "파일 경로 복사",
     "path_copied": "경로 복사됨",
     "common_group": "공통 메뉴",
-    "doc_group": "문서 작업"
+    "doc_group": "문서 작업",
+    "find": "찾기",
+    "print": "인쇄",
+    "document_properties": "문서 속성",
+    "zoom": "확대/축소",
+    "zoom_in": "확대",
+    "zoom_out": "축소",
+    "zoom_reset": "초기화"
   },
   "ad": {
     "sponsored_badge": "스폰서",
@@ -446,7 +454,8 @@
     "histogram_bar_aria": "{label}: 총 {total, number}줄 (ERROR {errors, number}, WARN {warns, number})",
     "csv_col_stats_window_suffix": " (현재 창 {rows, number}행)",
     "export_failed": "내보내기에 실패했습니다. 대상 경로를 확인하고 다시 시도하세요.",
-    "filter_indexing_partial": " (인덱싱 중)"
+    "filter_indexing_partial": " (인덱싱 중)",
+    "zoom_presets": "확대/축소 프리셋"
   },
   "image_viewer": {
     "prev": "이전",
@@ -463,7 +472,7 @@
     "rotate_cw": "오른쪽 90° 회전",
     "flip_h": "좌우 반전",
     "flip_v": "상하 반전",
-    "view_menu": "보기",
+    "view_menu": "표시 조정",
     "backdrop_heading": "캔버스 배경",
     "backdrop_auto": "테마 맞춤",
     "backdrop_neutral": "중립 회색",
@@ -512,7 +521,9 @@
     "reset_view": "보기 초기화",
     "print_image": "인쇄",
     "load_error": "이 이미지를 표시할 수 없습니다. 파일이 손상되었거나 지원되지 않는 형식일 수 있습니다.",
-    "loading": "이미지 불러오는 중..."
+    "loading": "이미지 불러오는 중...",
+    "more_tools": "더 많은 이미지 도구",
+    "zoom_presets": "확대/축소 프리셋"
   },
   "epub_viewer": {
     "toc_toggle": "목차",
@@ -656,7 +667,11 @@
     "footnote_heading": "{title} · {label}",
     "footnote_display": "각주",
     "footnote_popup": "팝업",
-    "footnote_inline": "본문"
+    "footnote_inline": "본문",
+    "more_tools": "더 많은 읽기 도구",
+    "fxl_zoom_presets": "확대/축소 프리셋",
+    "fxl_actual_size": "100%",
+    "section_layout": "페이지 레이아웃"
   },
   "plugin": {
     "pdf_title": "내장 PDF 엔진 복구",
@@ -854,7 +869,12 @@
     "selection_stats": "{count}개 셀 · 합계 {sum} · 평균 {avg}",
     "slide_list": "슬라이드 목록",
     "speaker_notes": "발표자 노트",
-    "present_mode": "프레젠테이션 모드"
+    "present_mode": "프레젠테이션 모드",
+    "more_tools": "더 많은 문서 도구",
+    "zoom_in": "확대",
+    "zoom_out": "축소",
+    "zoom_presets": "확대/축소 프리셋",
+    "zoom_percent": "{zoom}%"
   },
   "palette": {
     "button_label": "명령 팔레트 (Ctrl+K)",

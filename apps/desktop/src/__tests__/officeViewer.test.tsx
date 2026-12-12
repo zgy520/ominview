@@ -8,6 +8,7 @@ import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
 import type { OfficeDocumentInfo, SheetRangeResponse } from '../types/office';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 
 const baseOfficeTab: DocOpenResponse = {
   doc_id: 40,
@@ -163,8 +164,8 @@ describe('OfficeViewer component', () => {
     expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('B2');
     expect(await screen.findByText('财务概览')).toBeInTheDocument();
 
-    // Open search bar and search inside active sheet
-    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    // Open search bar (Ctrl+F / shell Find) and search inside active sheet
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     const searchBar = await screen.findByTestId('office-search-bar');
     const searchInput = searchBar.querySelector('input')!;
     fireEvent.change(searchInput, { target: { value: '1280' } });
@@ -183,13 +184,12 @@ describe('OfficeViewer component', () => {
     fireEvent.keyDown(window, { key: 'ArrowUp', shiftKey: true });
     expect(await screen.findByTestId('office-selection-stats')).toHaveTextContent('2,560');
 
-    // Switch sheet & trigger default app
+    // Switch sheet; default app action lives in shell File/Context menus, not in Spreadsheet toolbar
     fireEvent.click(screen.getByText('Metrics'));
     expect(await screen.findByText('Metric')).toBeInTheDocument();
     expect(rangeSpy).toHaveBeenCalledWith(40, 1, 0, expect.any(Number), 0, expect.any(Number));
-
-    fireEvent.click(screen.getByTestId('office-open-default-btn'));
-    expect(openDefaultSpy).toHaveBeenCalledWith(baseOfficeTab.uri);
+    expect(screen.queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
+    expect(openDefaultSpy).not.toHaveBeenCalled();
 
     unmount();
     document.body.removeChild(slotMenu);
@@ -253,16 +253,22 @@ describe('OfficeViewer component', () => {
     fireEvent.keyDown(screen.getByTestId('docx-outline-sidebar').parentElement!, { key: 'Escape' });
     expect(screen.queryByTestId('docx-outline-sidebar')).not.toBeInTheDocument();
 
-    // Font zoom in via Ctrl+=
+    // Font zoom in via Ctrl+= and shell View controller reset
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });
     expect(parseFloat(article.style.fontSize)).toBeCloseTo(15.4, 2);
+    const docxCtrl = getViewportFitController(41);
+    expect(docxCtrl?.getZoomLabel?.()).toBe('110%');
+    act(() => {
+      docxCtrl?.resetZoom?.();
+    });
+    expect(parseFloat(article.style.fontSize)).toBeCloseTo(14, 2);
 
-    // Print button invokes printReaderArticle('office')
-    fireEvent.click(screen.getByTestId('office-print-btn'));
+    // Print via shell File controller invokes printReaderArticle('office')
+    docxCtrl?.print?.();
     expect(printSpy).toHaveBeenCalled();
 
-    // DOCX DOM search
-    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    // DOCX DOM search (via Ctrl+F / shell Find)
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     const docxSearchBar = await screen.findByTestId('office-search-bar');
     const docxInput = docxSearchBar.querySelector('input')!;
     fireEvent.change(docxInput, { target: { value: 'Rich' } });
@@ -270,8 +276,8 @@ describe('OfficeViewer component', () => {
       expect(docxSearchBar).toHaveTextContent('1 / 1');
     });
 
-    fireEvent.click(screen.getByTestId('office-open-default-btn'));
-    expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/document.docx');
+    expect(screen.queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
+    expect(openDefaultSpy).not.toHaveBeenCalled();
 
     unmount();
     document.body.removeChild(slotMenu);
@@ -329,11 +335,23 @@ describe('OfficeViewer component', () => {
     expect(await screen.findByTestId('pptx-slide-stage')).toBeInTheDocument();
     expect(screen.getByText('Slide 1 / 2')).toBeInTheDocument();
 
+    // Shell zoom controller & zoom shortcut
+    const pptxCtrl = getViewportFitController(42);
+    expect(pptxCtrl?.getZoomLabel?.()).toBe('100%');
+    act(() => {
+      pptxCtrl?.zoomIn?.();
+    });
+    expect(pptxCtrl?.getZoomLabel?.()).toBe('115%');
+    act(() => {
+      pptxCtrl?.fitPage?.();
+    });
+    expect(pptxCtrl?.getZoomLabel?.()).toBe('100%');
+
     // Notes drawer
     fireEvent.click(screen.getByTestId('pptx-notes-btn'));
     expect(await screen.findByTestId('pptx-speaker-notes')).toHaveTextContent('Speaker hint slide 1');
 
-    // Presentation overlay & Esc exit
+    // Presentation overlay (direct toolbar icon) & Esc exit
     fireEvent.click(screen.getByTestId('pptx-present-btn'));
     expect(await screen.findByTestId('pptx-presentation-overlay')).toBeInTheDocument();
     act(() => {
@@ -341,8 +359,8 @@ describe('OfficeViewer component', () => {
     });
     expect(screen.queryByTestId('pptx-presentation-overlay')).not.toBeInTheDocument();
 
-    // Slide search jumps to Slide 2
-    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    // Slide search jumps to Slide 2 (via Ctrl+F / shell Find)
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     const pptxSearchBar = await screen.findByTestId('office-search-bar');
     const pptxInput = pptxSearchBar.querySelector('input')!;
     fireEvent.change(pptxInput, { target: { value: 'Summary' } });
@@ -352,8 +370,8 @@ describe('OfficeViewer component', () => {
     });
     expect(await screen.findByText('Slide 2 / 2')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('office-open-default-btn'));
-    expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/slides.pptx');
+    expect(screen.queryByTestId('office-open-default-btn')).not.toBeInTheDocument();
+    expect(openDefaultSpy).not.toHaveBeenCalled();
     unmount();
     document.body.removeChild(slotMenu);
 

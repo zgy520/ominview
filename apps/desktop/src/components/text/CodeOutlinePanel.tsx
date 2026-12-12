@@ -93,9 +93,9 @@ export function CodeOutlinePanel({
     <aside
       data-testid="code-outline-panel"
       aria-label={t('text_viewer.code_outline_title')}
-      className="flex w-60 shrink-0 flex-col border-s border-[var(--ov-border)] bg-[var(--ov-chrome)] text-xs"
+      className="ov-md-toc-panel flex min-h-0 min-w-0 shrink-0 flex-col bg-[var(--ov-chrome)] text-xs"
     >
-      <div className="flex items-center justify-between border-b border-[var(--ov-border-subtle)] px-3 py-2">
+      <div className="flex items-center justify-between border-b border-[var(--ov-border-subtle)] px-3 py-2 pe-8">
         <div className="flex items-center gap-1.5">
           <span className="font-semibold text-[var(--ov-fg)]">
             {t('text_viewer.code_outline_title')}

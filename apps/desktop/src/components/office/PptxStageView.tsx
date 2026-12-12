@@ -11,16 +11,17 @@ import {
   registerDismissible,
   registerViewerKeyHandler,
 } from '../../utils/shortcut';
+import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
-  IconExternalLink,
-  IconFitPage,
+  IconNotes,
   IconPresentation,
   IconSearch,
 } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
+import { ViewerStepper } from '../ViewerStepper';
 import { rewriteOfficeMediaHtml } from './officeHelpers';
 
 export interface PptxStageViewProps {
@@ -31,7 +32,6 @@ export interface PptxStageViewProps {
   onSelectSlide: (slideIndex: number) => void;
   onPrevSlide: () => void;
   onNextSlide: () => void;
-  onOpenWithDefaultApp: () => void;
 }
 
 export function PptxStageView({
@@ -42,7 +42,6 @@ export function PptxStageView({
   onSelectSlide,
   onPrevSlide,
   onNextSlide,
-  onOpenWithDefaultApp,
 }: PptxStageViewProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
@@ -55,6 +54,8 @@ export function PptxStageView({
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const [presenting, setPresenting] = useState<boolean>(false);
   const [zoomFactor, setZoomFactor] = useState<number>(1);
+  const zoomFactorRef = useRef<number>(zoomFactor);
+  zoomFactorRef.current = zoomFactor;
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 800, h: 520 });
 
   // Search state
@@ -101,6 +102,50 @@ export function PptxStageView({
     });
   }, [presenting]);
 
+  const isDefaultZoom = Math.abs(zoomFactor - 1) < 0.01;
+  const shellCtrlRef = useRef({
+    toggleFind: () => {},
+  });
+  shellCtrlRef.current = {
+    toggleFind: () => {
+      setSearchOpen((prev) => {
+        const next = !prev;
+        if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return next;
+      });
+    },
+  };
+
+  useEffect(() => {
+    return registerViewportFitController(docId, {
+      fitPage: () => {
+        zoomFactorRef.current = 1;
+        setZoomFactor(1);
+      },
+      actualSize: () => {
+        zoomFactorRef.current = 1;
+        setZoomFactor(1);
+      },
+      getActiveMode: () => (Math.abs(zoomFactorRef.current - 1) < 0.01 ? 'fit_page' : 'custom'),
+      zoomIn: () => {
+        const next = Math.min(2.5, Math.round((zoomFactorRef.current + 0.15) * 100) / 100);
+        zoomFactorRef.current = next;
+        setZoomFactor(next);
+      },
+      zoomOut: () => {
+        const next = Math.max(0.5, Math.round((zoomFactorRef.current - 0.15) * 100) / 100);
+        zoomFactorRef.current = next;
+        setZoomFactor(next);
+      },
+      resetZoom: () => {
+        zoomFactorRef.current = 1;
+        setZoomFactor(1);
+      },
+      getZoomLabel: () => `${Math.round(zoomFactorRef.current * 100)}%`,
+      toggleFind: () => shellCtrlRef.current.toggleFind(),
+    });
+  }, [docId, isDefaultZoom]);
+
   // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, F3/Shift+F3 find step, Ctrl++/-/0 zoom, presentation navigation
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
@@ -123,17 +168,25 @@ export function PptxStageView({
       if (!ctx.isEditable) {
         if (isZoomInShortcut(e)) {
           e.preventDefault();
-          setZoomFactor((prev) => Math.min(2.5, Math.round((prev + 0.15) * 100) / 100));
+          const next = Math.min(2.5, Math.round((zoomFactorRef.current + 0.15) * 100) / 100);
+          zoomFactorRef.current = next;
+          setZoomFactor(next);
+          emitZoomFeedback(`${Math.round(next * 100)}%`);
           return true;
         }
         if (isZoomOutShortcut(e)) {
           e.preventDefault();
-          setZoomFactor((prev) => Math.max(0.5, Math.round((prev - 0.15) * 100) / 100));
+          const next = Math.max(0.5, Math.round((zoomFactorRef.current - 0.15) * 100) / 100);
+          zoomFactorRef.current = next;
+          setZoomFactor(next);
+          emitZoomFeedback(`${Math.round(next * 100)}%`);
           return true;
         }
         if (isZoomResetShortcut(e)) {
           e.preventDefault();
+          zoomFactorRef.current = 1;
           setZoomFactor(1);
+          emitZoomFeedback('100%');
           return true;
         }
       }
@@ -384,88 +437,45 @@ export function PptxStageView({
       </div>
 
       <ViewerMenuControls>
-        <div className="ov-segmented">
-          <button
-            type="button"
-            disabled={slideIndex <= 0}
-            onClick={onPrevSlide}
-            className="ov-seg-item disabled:opacity-40"
-          >
-            {t('office_viewer.prev_slide')}
-          </button>
-          <button
-            type="button"
-            disabled={slideIndex >= info.slide_count - 1}
-            onClick={onNextSlide}
-            className="ov-seg-item disabled:opacity-40"
-          >
-            {t('office_viewer.next_slide')}
-          </button>
-        </div>
-        <button
-          type="button"
-          onClick={() => setZoomFactor(1)}
-          aria-label={t('viewport_fit.fit_page')}
-          title={t('viewport_fit.fit_page')}
-          className={`ov-btn-ghost ov-md-tool ${zoomFactor === 1 ? 'ov-btn-ghost-active' : ''}`}
-        >
-          <IconFitPage size={14} />
-        </button>
         {hasNotes && (
           <button
             type="button"
             data-testid="pptx-notes-btn"
+            aria-label={t('office_viewer.speaker_notes')}
+            aria-pressed={notesOpen}
             onClick={() => setNotesOpen((v) => !v)}
-            className={`ov-btn-ghost ${notesOpen ? 'ov-btn-ghost-active' : ''}`}
+            className={`ov-btn-ghost ov-md-tool ${notesOpen ? 'ov-btn-ghost-active' : ''}`}
           >
-            {t('office_viewer.speaker_notes')}
+            <IconNotes size={14} />
           </button>
         )}
+
         <button
           type="button"
           data-testid="pptx-present-btn"
-          onClick={() => setPresenting(true)}
           aria-label={t('office_viewer.present_mode')}
-          title={t('office_viewer.present_mode')}
+          onClick={() => setPresenting(true)}
           className="ov-btn-ghost ov-md-tool"
         >
           <IconPresentation size={14} />
         </button>
-        <button
-          type="button"
-          data-testid="office-search-toggle-btn"
-          onClick={() => {
-            setSearchOpen((prev) => {
-              const next = !prev;
-              if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
-              return next;
-            });
-          }}
-          aria-label={t('text_viewer.search_toggle')}
-          title={t('text_viewer.search_toggle')}
-          className={`ov-btn-ghost ov-md-tool ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
-        >
-          <IconSearch size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="office-open-default-btn"
-          onClick={onOpenWithDefaultApp}
-          title={t('office_viewer.open_default_app')}
-          aria-label={t('office_viewer.open_default_app')}
-          className="ov-btn-ghost ov-md-tool"
-        >
-          <IconExternalLink size={14} />
-        </button>
       </ViewerMenuControls>
 
       <ViewerStatusItems>
-        <span className="ov-num font-mono text-[11px]">
-          {t('office_viewer.slide_counter', {
+        <ViewerStepper
+          prevLabel={t('office_viewer.prev_slide')}
+          nextLabel={t('office_viewer.next_slide')}
+          label={t('office_viewer.slide_counter', {
             current: currentSlideFmt,
             total: totalSlidesFmt,
           })}
-        </span>
+          canPrev={slideIndex > 0}
+          canNext={slideIndex < info.slide_count - 1}
+          onPrev={onPrevSlide}
+          onNext={onNextSlide}
+          prevTestId="pptx-prev-slide-btn"
+          nextTestId="pptx-next-slide-btn"
+        />
         {info.has_complex_elements && (
           <span
             data-testid="office-complex-notice"

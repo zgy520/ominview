@@ -30,6 +30,7 @@ import {
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import type {
   DocOpenResponse,
   PdfDocumentInfo,
@@ -391,10 +392,12 @@ describe('PdfViewer component', () => {
     fireEvent.keyDown(window, { key: 'h' });
     expect(screen.getByTestId('pdf-viewport-stage').className).toContain('cursor-grab');
 
-    // Zoom to 400% via zoom popover -> triggers Scheme A cropped overlay without refetching page text
+    // Zoom to 400% via shell zoom controller -> triggers Scheme A cropped overlay without refetching page text
     const textCallsBeforeZoom = textSpy.mock.calls.length;
-    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-400'));
+    act(() => {
+      const ctrl = getViewportFitController(33);
+      for (let i = 0; i < 8; i += 1) ctrl?.zoomIn?.();
+    });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 90));
     });
@@ -680,9 +683,8 @@ describe('PdfViewer component', () => {
     fireEvent.click(screen.getByTestId('pdf-search-sidebar-btn'));
     expect(await screen.findByTestId('pdf-search-result-1')).toBeInTheDocument();
 
-    // Open Document Properties modal via More Tools menu
-    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
-    fireEvent.click(await screen.findByTestId('pdf-properties-btn'));
+    // Open Document Properties modal via Alt+Enter (same handler as File -> Properties)
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     const modal = await screen.findByTestId('pdf-properties-modal');
     expect(within(modal).getByText('Academic Research')).toBeInTheDocument();
     expect(within(modal).getByText('Dr. Ada')).toBeInTheDocument();
@@ -926,8 +928,10 @@ describe('PdfViewer component', () => {
     fireEvent.click(screen.getByTestId('pdf-page-jump-trigger'));
     fireEvent.change(await screen.findByTestId('pdf-goto-input'), { target: { value: '101' } });
     fireEvent.click(screen.getByTestId('pdf-goto-submit'));
-    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-200'));
+    act(() => {
+      const ctrl = getViewportFitController(38);
+      for (let i = 0; i < 5; i += 1) ctrl?.zoomIn?.();
+    });
     // Before zoom, viewport center (y=400) was 384px into Page 101 (1056px tall).
     // At 200% (2112px tall), keeping that exact line at viewport center places scrollTop at pageTop + 768 - 400 + 16 = pageTop + 384.
     const expectedPage100TopAt200 = 20 + 100 * (2112 + 16);
@@ -939,8 +943,11 @@ describe('PdfViewer component', () => {
     fireEvent.click(screen.getByTestId('pdf-page-jump-trigger'));
     fireEvent.change(await screen.findByTestId('pdf-goto-input'), { target: { value: '150' } });
     fireEvent.click(screen.getByTestId('pdf-goto-submit'));
-    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-50'));
+    act(() => {
+      const ctrl = getViewportFitController(38);
+      ctrl?.actualSize?.();
+      for (let i = 0; i < 5; i += 1) ctrl?.zoomOut?.();
+    });
     fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
     fireEvent.click(await screen.findByTestId('pdf-nav-back'));
     const expectedPage100TopAt50 = 20 + 100 * (528 + 16);
@@ -1045,13 +1052,15 @@ describe('PdfViewer component', () => {
     // 3) Single mode 200% zoom -> Sidebar Search tab has direct input -> search scrolls to y=0.85
     fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
     fireEvent.click(await screen.findByTestId('pdf-layout-single'));
-    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-200'));
+    act(() => {
+      const ctrl = getViewportFitController(40);
+      for (let i = 0; i < 5; i += 1) ctrl?.zoomIn?.();
+    });
     const stage = screen.getByTestId('pdf-viewport-stage');
     Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 600 });
     stage.scrollTop = 0;
 
-    fireEvent.click(screen.getByTestId('pdf-sidebar-toggle'));
+    fireEvent.click(screen.getByTestId('pdf-toc-toggle-btn'));
     fireEvent.click(await screen.findByTestId('pdf-sidebar-tab-search'));
     const sideInput = await screen.findByTestId('pdf-sidebar-search-input');
     fireEvent.change(sideInput, { target: { value: 'Alpha' } });
@@ -1171,9 +1180,8 @@ describe('PdfViewer component', () => {
     expect(guide).toHaveAttribute('data-center-y', '300');
     expect(guide.style.getPropertyValue('--ov-guide-y')).toBe('300px');
 
-    // 5) Properties modal displays formatted dates & decoded permissions
-    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
-    fireEvent.click(await screen.findByTestId('pdf-properties-btn'));
+    // 5) Properties modal displays formatted dates & decoded permissions (via Alt+Enter / File menu)
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     const propModal = await screen.findByTestId('pdf-properties-modal');
     expect(within(propModal).getAllByText(/2026/)).toHaveLength(2);
     expect(within(propModal).getByText('Print')).toBeInTheDocument();
@@ -1288,35 +1296,33 @@ describe('PdfViewer component', () => {
     fireEvent.wheel(stage, { deltaY: 120 });
     expect(screen.getByText('Page 3 / 4')).toBeInTheDocument();
 
-    // 4) Toolbar +/- uses logarithmic ZOOM_STEPS (100% -> 110% -> 125% -> 110%)
-    const zoomInBtn = screen.getByLabelText('Zoom In');
-    const zoomOutBtn = screen.getByLabelText('Zoom Out');
-    const zoomTrigger = screen.getByTestId('pdf-zoom-trigger');
-    fireEvent.click(zoomInBtn);
-    await waitFor(() => {
-      expect(zoomTrigger).toHaveTextContent('110%');
+    // 4) Shell zoom +/- uses logarithmic ZOOM_STEPS (100% -> 110% -> 125% -> 110%)
+    const pdfCtrl43 = getViewportFitController(43)!;
+    act(() => {
+      pdfCtrl43.zoomIn?.();
     });
-    fireEvent.click(zoomInBtn);
-    await waitFor(() => {
-      expect(zoomTrigger).toHaveTextContent('125%');
+    expect(pdfCtrl43.getZoomLabel?.()).toBe('110%');
+    act(() => {
+      pdfCtrl43.zoomIn?.();
     });
-    fireEvent.click(zoomOutBtn);
-    await waitFor(() => {
-      expect(zoomTrigger).toHaveTextContent('110%');
+    expect(pdfCtrl43.getZoomLabel?.()).toBe('125%');
+    act(() => {
+      pdfCtrl43.zoomOut?.();
     });
+    expect(pdfCtrl43.getZoomLabel?.()).toBe('110%');
 
     // 5) Double-clicking a text span in Select mode does NOT zoom; double-clicking empty stage zooms to 200% then back to Fit Width
     fireEvent.doubleClick(screen.getByText('Intrinsic90Line'));
-    expect(zoomTrigger).toHaveTextContent('110%');
+    expect(pdfCtrl43.getZoomLabel?.()).toBe('110%');
 
     fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
     await waitFor(() => {
-      expect(zoomTrigger).toHaveTextContent('200%');
+      expect(pdfCtrl43.getZoomLabel?.()).toBe('200%');
     });
 
     fireEvent.doubleClick(stage, { clientX: 400, clientY: 300 });
     await waitFor(() => {
-      expect(zoomTrigger).not.toHaveTextContent('200%');
+      expect(pdfCtrl43.getZoomLabel?.()).not.toBe('200%');
     });
   });
 
@@ -1403,20 +1409,14 @@ describe('PdfViewer component', () => {
       expect(sidebar.style.width).toBe('256px');
 
       // 4) Compact toolbar dropdowns are mutually exclusive and dismiss on Escape
-      fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-      const zoomMenu = await screen.findByTestId('pdf-zoom-menu');
-      expect(within(zoomMenu).getByTestId('pdf-fit-width-btn')).toBeInTheDocument();
-      expect(within(zoomMenu).getByTestId('pdf-fit-page-btn')).toBeInTheDocument();
-
       fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
-      expect(screen.queryByTestId('pdf-zoom-menu')).toBeNull();
       const viewMenu = await screen.findByTestId('pdf-view-menu');
       expect(within(viewMenu).getByTestId('pdf-trim-margins-btn')).toBeInTheDocument();
 
       fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
       expect(screen.queryByTestId('pdf-view-menu')).toBeNull();
       const moreMenu = await screen.findByTestId('pdf-more-tools-menu');
-      expect(within(moreMenu).getByTestId('pdf-properties-btn')).toBeInTheDocument();
+      expect(within(moreMenu).getByTestId('pdf-presentation-btn')).toBeInTheDocument();
 
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(screen.queryByTestId('pdf-more-tools-menu')).toBeNull();
@@ -1684,14 +1684,15 @@ describe('PdfViewer component', () => {
     fireEvent.click(screen.getByTestId('pdf-sidebar-tab-search'));
     expect(await screen.findByTestId('pdf-search-scanned-hint')).toBeInTheDocument();
 
-    // 4. Ctrl+P triggers native Print & More-menu Print shows permission restriction toast
+    // 4. Ctrl+P triggers native Print & File-menu Print shows permission restriction toast
     fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
     await waitFor(() => {
       expect(printSpy).toHaveBeenCalledWith(46, 2);
       expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Sent 3 page(s) to printer');
     });
-    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
-    fireEvent.click(await screen.findByTestId('pdf-print-btn'));
+    act(() => {
+      getViewportFitController(46)?.print?.();
+    });
     await waitFor(() => {
       expect(screen.getByTestId('pdf-toast')).toHaveTextContent('Printing is disabled');
     });
@@ -1810,10 +1811,10 @@ describe('PdfViewer component', () => {
     expect(screen.queryByTestId('pdf-link-peek')).not.toBeInTheDocument();
 
     // Double-clicking a gap inside the text layer in Select mode must NOT trigger 200% zoom
-    const zoomTrigger = screen.getByTestId('pdf-zoom-trigger');
-    expect(zoomTrigger).toHaveTextContent('100%');
+    const ctrl99 = getViewportFitController(99)!;
+    expect(ctrl99.getZoomLabel?.()).toBe('100%');
     fireEvent.doubleClick(textLayer);
-    expect(zoomTrigger).toHaveTextContent('100%');
+    expect(ctrl99.getZoomLabel?.()).toBe('100%');
   });
 
   it('keeps scroll hot-path stable, defers mid-scroll metadata IPC, and cleans up async event listener', async () => {
@@ -2179,7 +2180,8 @@ describe('PdfViewer component', () => {
     );
     await screen.findByTestId('pdf-page-0');
     expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
-    expect(screen.queryByTestId('pdf-toc-toggle-btn')).toBeNull();
+    expect(screen.getByTestId('pdf-toc-toggle-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('pdf-sidebar-toggle')).toBeNull();
     expect(screen.queryByTestId('pdf-tool-select')).toBeNull();
     expect(screen.queryByTestId('pdf-tool-hand')).toBeNull();
     expect(screen.queryByTestId('pdf-quick-fit-btn')).toBeNull();
@@ -2270,13 +2272,11 @@ describe('PdfViewer component', () => {
       fireEvent.click(trimBadge);
       expect(screen.queryByTestId('pdf-trim-badge')).toBeNull();
 
-      // Zoom menu deduplicates 100% and reserves Ctrl+1 / Ctrl+2 for shell tab switching
-      fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-      const zoomMenu = await screen.findByTestId('pdf-zoom-menu');
-      expect(within(zoomMenu).queryByTestId('pdf-zoom-preset-100')).toBeNull();
-      expect(within(zoomMenu).getByTestId('pdf-actual-size-btn')).toBeInTheDocument();
-      expect(within(zoomMenu).queryByText('Ctrl+1')).toBeNull();
-      expect(within(zoomMenu).queryByText('Ctrl+2')).toBeNull();
+      // Reserves Ctrl+1 / Ctrl+2 for shell tab switching; pointer tool & fit actions remain intact
+      const ctrl50 = getViewportFitController(50)!;
+      expect(ctrl50.fitWidth).toBeTypeOf('function');
+      expect(ctrl50.fitPage).toBeTypeOf('function');
+      expect(ctrl50.actualSize).toBeTypeOf('function');
 
       // Pointer tool (Select / Hand) moved cleanly into More Tools popover
       fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
@@ -2284,7 +2284,7 @@ describe('PdfViewer component', () => {
       fireEvent.click(within(moreMenu).getByTestId('pdf-tool-hand'));
       expect(screen.getByTestId('pdf-viewport-stage').className).toContain('cursor-grab');
 
-      // Ctrl+1 & Ctrl+2 do not hijack zoom in PdfViewer; Fit Width / Fit Page menu buttons still update zoom
+      // Ctrl+1 & Ctrl+2 do not hijack zoom in PdfViewer; shell Fit Page action still updates zoom
       const stageEl = screen.getByTestId('pdf-viewport-stage');
       Object.defineProperty(stageEl, 'clientWidth', { configurable: true, value: 900 });
       Object.defineProperty(stageEl, 'clientHeight', { configurable: true, value: 500 });
@@ -2295,10 +2295,11 @@ describe('PdfViewer component', () => {
       window.dispatchEvent(ctrl2);
       expect(ctrl1.defaultPrevented).toBe(false);
       expect(ctrl2.defaultPrevented).toBe(false);
-      expect(screen.getByTestId('pdf-zoom-trigger')).toHaveTextContent('100%');
-      fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-      fireEvent.click(await screen.findByTestId('pdf-fit-page-btn'));
-      expect(screen.getByTestId('pdf-zoom-trigger')).not.toHaveTextContent('100%');
+      expect(ctrl50.getZoomLabel?.()).toBe('100%');
+      act(() => {
+        ctrl50.fitPage?.();
+      });
+      expect(ctrl50.getZoomLabel?.()).not.toBe('100%');
 
       // Floating search pill disables Prev/Next when 0 matches, and F3 / Shift+F3 steps matches
       fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
@@ -2414,7 +2415,6 @@ describe('PdfViewer component', () => {
 
     const zoomCanvas = screen.getByTestId('pdf-zoom-canvas');
     expect(zoomCanvas.style.transform).toContain('scale(');
-    expect(screen.getByTestId('pdf-zoom-trigger')).not.toHaveTextContent('100%');
     expect(Number.parseInt(screen.getByTestId('pdf-page-0').style.width, 10)).toBe(origWidthPx);
 
     // Wait >120ms settle -> GPU transform clears and page commits once at zoomed width
@@ -2426,6 +2426,7 @@ describe('PdfViewer component', () => {
     expect(settledWidthPx).toBeGreaterThan(origWidthPx);
 
     // 3) Interrupting an active wheel preview with Ctrl+0 cancels timer & clears transform cleanly
+    const ctrl51 = getViewportFitController(51)!;
     act(() => {
       stage.dispatchEvent(
         new WheelEvent('wheel', {
@@ -2441,15 +2442,16 @@ describe('PdfViewer component', () => {
     expect(screen.getByTestId('pdf-zoom-canvas').style.transform).toContain('scale(');
     fireEvent.keyDown(window, { key: '0', ctrlKey: true });
     expect(screen.getByTestId('pdf-zoom-canvas').style.transform).toBe('');
-    expect(screen.getByTestId('pdf-zoom-trigger')).toHaveTextContent('100%');
+    expect(ctrl51.getZoomLabel?.()).toBe('100%');
     await act(async () => {
       await new Promise((r) => setTimeout(r, 160));
     });
-    expect(screen.getByTestId('pdf-zoom-trigger')).toHaveTextContent('100%');
+    expect(ctrl51.getZoomLabel?.()).toBe('100%');
 
     // 4) High-zoom (400%) hysteresis reuses crop on micro-scroll and updates on large scroll
-    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-    fireEvent.click(await screen.findByTestId('pdf-zoom-preset-400'));
+    act(() => {
+      for (let i = 0; i < 8; i += 1) ctrl51.zoomIn?.();
+    });
     stage.scrollTop = 500;
     fireEvent.scroll(stage);
     await waitFor(() => {

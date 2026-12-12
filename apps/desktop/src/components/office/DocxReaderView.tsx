@@ -12,13 +12,12 @@ import {
   registerDismissible,
   registerViewerKeyHandler,
 } from '../../utils/shortcut';
+import { emitZoomFeedback, registerViewportFitController } from '../../utils/viewportFitRegistry';
 import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
-  IconExternalLink,
   IconFitWidth,
-  IconPrint,
   IconSearch,
   IconWidthCentered,
 } from '../Icons';
@@ -35,10 +34,10 @@ export interface DocxReaderViewProps {
   paragraphIndex: number;
   onSelectParagraph: (paragraphIndex: number) => void;
   docxWidthMode: ContentWidthMode;
+  onSetWidthMode: (mode: ContentWidthMode) => void;
   onCycleWidthMode: () => void;
   docxZoom: number;
   onZoomChange: (zoom: number) => void;
-  onOpenWithDefaultApp: () => void;
 }
 
 export function DocxReaderView({
@@ -49,12 +48,12 @@ export function DocxReaderView({
   paragraphIndex,
   onSelectParagraph,
   docxWidthMode,
+  onSetWidthMode,
   onCycleWidthMode,
   docxZoom,
   onZoomChange,
-  onOpenWithDefaultApp,
 }: DocxReaderViewProps) {
-  const { t, i18n } = useTranslation('common');
+  const { t } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -66,6 +65,8 @@ export function DocxReaderView({
   const [rawHtml, setRawHtml] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
   const [activePara, setActivePara] = useState<number>(paragraphIndex);
+  const zoomRef = useRef<number>(docxZoom);
+  zoomRef.current = docxZoom;
 
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -235,6 +236,56 @@ export function DocxReaderView({
     });
   }, [searchOpen]);
 
+  const shellCtrlRef = useRef({
+    onSetWidthMode,
+    docxWidthMode,
+    onZoomChange,
+    toggleFind: () => {},
+  });
+  shellCtrlRef.current = {
+    onSetWidthMode,
+    docxWidthMode,
+    onZoomChange,
+    toggleFind: () => {
+      setSearchOpen((prev) => {
+        const next = !prev;
+        if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return next;
+      });
+    },
+  };
+
+  useEffect(() => {
+    return registerViewportFitController(docId, {
+      fitWidth: () => shellCtrlRef.current.onSetWidthMode('full'),
+      fitPage: () => shellCtrlRef.current.onSetWidthMode('wide'),
+      actualSize: () => shellCtrlRef.current.onSetWidthMode('standard'),
+      getActiveMode: () =>
+        shellCtrlRef.current.docxWidthMode === 'full'
+          ? 'fit_width'
+          : shellCtrlRef.current.docxWidthMode === 'wide'
+            ? 'fit_page'
+            : 'actual_size',
+      zoomIn: () => {
+        const next = Math.min(2.0, Math.round((zoomRef.current + 0.1) * 10) / 10);
+        zoomRef.current = next;
+        shellCtrlRef.current.onZoomChange(next);
+      },
+      zoomOut: () => {
+        const next = Math.max(0.7, Math.round((zoomRef.current - 0.1) * 10) / 10);
+        zoomRef.current = next;
+        shellCtrlRef.current.onZoomChange(next);
+      },
+      resetZoom: () => {
+        zoomRef.current = 1;
+        shellCtrlRef.current.onZoomChange(1);
+      },
+      getZoomLabel: () => `${Math.round(zoomRef.current * 100)}%`,
+      toggleFind: () => shellCtrlRef.current.toggleFind(),
+      print: () => printReaderArticle('office'),
+    });
+  }, [docId, docxWidthMode]);
+
   // Keyboard shortcuts: Ctrl+F search, F3/Shift+F3 find step, Ctrl+P print, Ctrl++/-/0 zoom
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
@@ -257,22 +308,30 @@ export function DocxReaderView({
       if (ctx.isEditable) return false;
       if (isZoomInShortcut(e)) {
         e.preventDefault();
-        onZoomChange(Math.min(1.6, Math.round((docxZoom + 0.1) * 10) / 10));
+        const next = Math.min(2.0, Math.round((zoomRef.current + 0.1) * 10) / 10);
+        zoomRef.current = next;
+        onZoomChange(next);
+        emitZoomFeedback(`${Math.round(next * 100)}%`);
         return true;
       }
       if (isZoomOutShortcut(e)) {
         e.preventDefault();
-        onZoomChange(Math.max(0.8, Math.round((docxZoom - 0.1) * 10) / 10));
+        const next = Math.max(0.7, Math.round((zoomRef.current - 0.1) * 10) / 10);
+        zoomRef.current = next;
+        onZoomChange(next);
+        emitZoomFeedback(`${Math.round(next * 100)}%`);
         return true;
       }
       if (isZoomResetShortcut(e)) {
         e.preventDefault();
+        zoomRef.current = 1;
         onZoomChange(1);
+        emitZoomFeedback('100%');
         return true;
       }
       return false;
     });
-  }, [docxZoom, onZoomChange]);
+  }, [onZoomChange]);
 
   const closeToc = useCallback(() => {
     onToggleOutline(false);
@@ -311,8 +370,6 @@ export function DocxReaderView({
       : docxWidthMode === 'wide'
         ? 'max-w-5xl'
         : 'max-w-3xl';
-
-  const zoomPct = new Intl.NumberFormat(i18n.language).format(Math.round(docxZoom * 100));
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -459,51 +516,13 @@ export function DocxReaderView({
           data-testid="docx-width-btn"
           onClick={onCycleWidthMode}
           aria-label={t(`text_viewer.md_width_${docxWidthMode}`)}
-          title={t(`text_viewer.md_width_${docxWidthMode}`)}
           className={`ov-btn-ghost ov-md-tool ${docxWidthMode !== 'standard' ? 'ov-btn-ghost-active' : ''}`}
         >
           {docxWidthMode === 'full' ? <IconFitWidth size={14} /> : <IconWidthCentered size={14} />}
         </button>
-        <button
-          type="button"
-          data-testid="office-search-toggle-btn"
-          onClick={() => {
-            setSearchOpen((prev) => {
-              const next = !prev;
-              if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
-              return next;
-            });
-          }}
-          aria-label={t('text_viewer.search_toggle')}
-          title={t('text_viewer.search_toggle')}
-          className={`ov-btn-ghost ov-md-tool ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
-        >
-          <IconSearch size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="office-print-btn"
-          onClick={() => printReaderArticle('office')}
-          aria-label={t('office_viewer.print_doc')}
-          title={t('office_viewer.print_doc')}
-          className="ov-btn-ghost ov-md-tool"
-        >
-          <IconPrint size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="office-open-default-btn"
-          onClick={onOpenWithDefaultApp}
-          aria-label={t('office_viewer.open_default_app')}
-          title={t('office_viewer.open_default_app')}
-          className="ov-btn-ghost ov-md-tool"
-        >
-          <IconExternalLink size={14} />
-        </button>
       </ViewerMenuControls>
 
       <ViewerStatusItems>
-        <span className="ov-num font-mono text-[11px]">{zoomPct}%</span>
         {info.has_complex_elements && (
           <span
             data-testid="office-complex-notice"

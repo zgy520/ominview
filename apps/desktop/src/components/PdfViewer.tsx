@@ -69,7 +69,7 @@ import {
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { formatResourceUriLocation } from '../utils/resourceUri';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
 import type { AnchorCoordinate, DocOpenResponse } from '../types/core';
 import type {
   PdfContentBox,
@@ -225,7 +225,6 @@ export function PdfViewer({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const zoomCanvasRef = useRef<HTMLDivElement | null>(null);
-  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
   const zoomPreviewRef = useRef<{
     active: boolean;
     baseZoom: number;
@@ -417,28 +416,20 @@ export function PdfViewer({
     }
   }, [closeSidebarPanel]);
 
-  const clearZoomPreview = useCallback(
-    (restoreLabel = false) => {
-      const zp = zoomPreviewRef.current;
-      if (zp.timer !== null) {
-        window.clearTimeout(zp.timer);
-        zp.timer = null;
-      }
-      zp.active = false;
-      const canvas = zoomCanvasRef.current;
-      if (canvas) {
-        canvas.style.transform = '';
-        canvas.style.transformOrigin = '';
-        canvas.style.willChange = '';
-      }
-      if (restoreLabel && zoomLabelRef.current) {
-        zoomLabelRef.current.textContent = t('pdf_viewer.zoom_percent', {
-          zoom: Math.round(latestRef.current.zoom * 100),
-        });
-      }
-    },
-    [t],
-  );
+  const clearZoomPreview = useCallback(() => {
+    const zp = zoomPreviewRef.current;
+    if (zp.timer !== null) {
+      window.clearTimeout(zp.timer);
+      zp.timer = null;
+    }
+    zp.active = false;
+    const canvas = zoomCanvasRef.current;
+    if (canvas) {
+      canvas.style.transform = '';
+      canvas.style.transformOrigin = '';
+      canvas.style.willChange = '';
+    }
+  }, []);
 
   const loadInfo = useCallback(async () => {
     setLoadError(null);
@@ -607,7 +598,7 @@ export function PdfViewer({
       const nextZoom = clampPdfZoom(nextZoomRaw);
       const prevZoom = latestRef.current.zoom;
       const unchanged = Math.abs(nextZoom - prevZoom) < 0.001;
-      clearZoomPreview(unchanged);
+      clearZoomPreview();
       setFitMode(nextFitMode);
       if (unchanged) return;
       latestRef.current.zoom = nextZoom;
@@ -806,7 +797,7 @@ export function PdfViewer({
   // Cancel any transient GPU wheel-zoom transform when doc, layout, rotation changes or unmounts
   useEffect(() => {
     return () => {
-      clearZoomPreview(true);
+      clearZoomPreview();
     };
   }, [clearZoomPreview, tab.doc_id, layout, rotation]);
 
@@ -995,12 +986,6 @@ export function PdfViewer({
           canvas.style.transform = `scale(${ratio.toFixed(4)})`;
         }
 
-        if (zoomLabelRef.current) {
-          zoomLabelRef.current.textContent = t('pdf_viewer.zoom_percent', {
-            zoom: Math.round(nextTarget * 100),
-          });
-        }
-
         if (zp.timer !== null) {
           window.clearTimeout(zp.timer);
         }
@@ -1008,7 +993,7 @@ export function PdfViewer({
           const committedTarget = zp.targetZoom;
           const committedAnchor = zp.anchor;
           const didChange = Math.abs(committedTarget - latestRef.current.zoom) >= 0.001;
-          clearZoomPreview(!didChange);
+          clearZoomPreview();
           if (didChange) {
             applyZoom(committedTarget, committedAnchor);
           }
@@ -1038,7 +1023,7 @@ export function PdfViewer({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [isDocReady, applyZoom, clearZoomPreview, nav.stepPageRef, t]);
+  }, [isDocReady, applyZoom, clearZoomPreview, nav.stepPageRef]);
 
   // Visible rows & page indices (binary-search bounds)
   const visibleRowIndices = useMemo<number[]>(() => {
@@ -1275,23 +1260,19 @@ export function PdfViewer({
       if (isZoomInShortcut(e)) {
         e.preventDefault();
         applyZoom(stepPdfZoom(latestRef.current.zoom, 1));
+        emitZoomFeedback(`${Math.round(latestRef.current.zoom * 100)}%`);
         return true;
       }
       if (isZoomOutShortcut(e)) {
         e.preventDefault();
         applyZoom(stepPdfZoom(latestRef.current.zoom, -1));
+        emitZoomFeedback(`${Math.round(latestRef.current.zoom * 100)}%`);
         return true;
       }
       if (isZoomResetShortcut(e)) {
         e.preventDefault();
-        const pref = useAppStore.getState().defaultFitMode;
-        if (pref === 'fit_width') {
-          fitHandlersRef.current.fitWidth();
-        } else if (pref === 'fit_page') {
-          fitHandlersRef.current.fitPage();
-        } else {
-          applyZoom(1.0);
-        }
+        fitHandlersRef.current.resetZoom();
+        emitZoomFeedback(`${Math.round(latestRef.current.zoom * 100)}%`);
         return true;
       }
 
@@ -1641,16 +1622,41 @@ export function PdfViewer({
     }
   }
 
+  function handleResetZoom() {
+    const pref = useAppStore.getState().defaultFitMode;
+    if (pref === 'fit_width') {
+      handleFitWidth();
+    } else if (pref === 'fit_page') {
+      handleFitPage();
+    } else {
+      applyZoom(1.0);
+    }
+  }
+
   const fitHandlersRef = useRef({
     fitWidth: handleFitWidth,
     fitPage: handleFitPage,
     actualSize: () => applyZoom(1.0),
+    zoomIn: () => applyZoom(stepPdfZoom(latestRef.current.zoom, 1)),
+    zoomOut: () => applyZoom(stepPdfZoom(latestRef.current.zoom, -1)),
+    resetZoom: handleResetZoom,
+    toggleSearch: search.toggleSearch,
+    printPdf: () => void docActions.handlePrintPdf(),
+    printing: docActions.printing,
+    openProperties: () => setPropertiesOpen(true),
     fitMode,
   });
   fitHandlersRef.current = {
     fitWidth: handleFitWidth,
     fitPage: handleFitPage,
     actualSize: () => applyZoom(1.0),
+    zoomIn: () => applyZoom(stepPdfZoom(latestRef.current.zoom, 1)),
+    zoomOut: () => applyZoom(stepPdfZoom(latestRef.current.zoom, -1)),
+    resetZoom: handleResetZoom,
+    toggleSearch: search.toggleSearch,
+    printPdf: () => void docActions.handlePrintPdf(),
+    printing: docActions.printing,
+    openProperties: () => setPropertiesOpen(true),
     fitMode,
   };
 
@@ -1660,8 +1666,17 @@ export function PdfViewer({
       fitPage: () => fitHandlersRef.current.fitPage(),
       actualSize: () => fitHandlersRef.current.actualSize(),
       getActiveMode: () => fitHandlersRef.current.fitMode,
+      zoomIn: () => fitHandlersRef.current.zoomIn(),
+      zoomOut: () => fitHandlersRef.current.zoomOut(),
+      resetZoom: () => fitHandlersRef.current.resetZoom(),
+      getZoomLabel: () => `${Math.round(latestRef.current.zoom * 100)}%`,
+      toggleFind: () => fitHandlersRef.current.toggleSearch(),
+      print: () => fitHandlersRef.current.printPdf(),
+      isPrinting: () => fitHandlersRef.current.printing,
+      openProperties: () => fitHandlersRef.current.openProperties(),
+      propertiesLabelKey: 'pdf_viewer.properties_title',
     });
-  }, [tab.doc_id]);
+  }, [tab.doc_id, fitMode]);
 
   function handleStageDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
     if (!isDocReady) return;
@@ -1794,7 +1809,6 @@ export function PdfViewer({
       : 0;
 
   const sidebarOpen = sidebar !== 'none' && !zenMode;
-  const hasOutline = info.outline.length > 0;
   const sidebarPanelId = `pdf-sidebar-${tab.doc_id}`;
 
   return (
@@ -1825,7 +1839,7 @@ export function PdfViewer({
           }
         }}
       >
-        {!zenMode && hasOutline && (
+        {!zenMode && (
           <button
             ref={tocToggleRef}
             type="button"
@@ -2261,16 +2275,8 @@ export function PdfViewer({
 
       {/* Menu Bar Controls + Bottom Status Items */}
       <PdfViewerControls
-        sidebar={sidebar}
-        onToggleSidebar={toggleSidebar}
         interactionMode={interactionMode}
         onSetInteractionMode={setInteractionMode}
-        zoom={zoom}
-        zoomLabelRef={zoomLabelRef}
-        fitMode={fitMode}
-        onApplyZoom={(nextZoom) => applyZoom(nextZoom)}
-        onFitWidth={handleFitWidth}
-        onFitPage={handleFitPage}
         layout={layout}
         isSpreadLayout={isSpreadLayout}
         onSetLayout={setLayout}
@@ -2280,8 +2286,6 @@ export function PdfViewer({
         onSetPaperTone={setPaperTone}
         trimMargins={trimMargins}
         onToggleTrimMargins={() => setTrimMargins((v) => !v)}
-        searchOpen={search.searchOpen}
-        onToggleSearch={search.toggleSearch}
         canGoBack={nav.canGoBack}
         canGoForward={nav.canGoForward}
         onGoBack={nav.goBack}
@@ -2301,11 +2305,6 @@ export function PdfViewer({
           setReadingGuideBandPx((cur) => (cur === 44 ? 64 : cur === 64 ? 96 : 44))
         }
         onOpenPresentation={() => setPresentationOpen(true)}
-        zenMode={zenMode}
-        onToggleZenMode={() => setZenMode(!zenMode)}
-        printing={docActions.printing}
-        onPrintPdf={() => void docActions.handlePrintPdf()}
-        onOpenProperties={() => setPropertiesOpen(true)}
         currentPage={currentPage}
         pageCount={info.page_count}
         currentPageLabel={currentPageLabel}

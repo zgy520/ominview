@@ -5,6 +5,8 @@ export interface ViewerMoreMenuProps {
   wrapRef?: RefObject<HTMLDivElement | null>;
   open: boolean;
   active?: boolean;
+  indicator?: boolean;
+  indicatorTestId?: string;
   label: string;
   onToggle: () => void;
   buttonTestId?: string;
@@ -21,6 +23,8 @@ export function ViewerMoreMenu({
   wrapRef,
   open,
   active = false,
+  indicator = false,
+  indicatorTestId,
   label,
   onToggle,
   buttonTestId,
@@ -40,6 +44,12 @@ export function ViewerMoreMenu({
         className={`ov-btn-ghost ov-md-tool ${open || active ? 'ov-btn-ghost-active' : ''}`}
       >
         <IconMore />
+        {indicator && (
+          <span
+            data-testid={indicatorTestId}
+            className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--ov-log-info)]"
+          />
+        )}
       </button>
       {open && (
         <div

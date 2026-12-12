@@ -61,6 +61,8 @@ export function useEpubViewState(tab: DocOpenResponse) {
     savedView?.verticalStepMode ?? 'page',
   );
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_EPUB_FONT_SIZE);
+  const fontSizeRef = useRef<number>(fontSize);
+  fontSizeRef.current = fontSize;
   const [lineHeightIdx, setLineHeightIdx] = useState<number>(() => {
     if (!savedView) return 1;
     const idx = LINE_HEIGHTS.findIndex((v) => Math.abs(v - savedView.lineHeight) < 0.05);
@@ -96,6 +98,8 @@ export function useEpubViewState(tab: DocOpenResponse) {
   const [splitFragment, setSplitFragment] = useState<string | null>(null);
   const [tocOpen, setTocOpen] = useState<boolean>(savedView?.tocOpen ?? false);
   const [fxlZoom, setFxlZoom] = useState<'fit' | number>('fit');
+  const fxlZoomRef = useRef<'fit' | number>(fxlZoom);
+  fxlZoomRef.current = fxlZoom;
   const [fxlSpreadEnabled, setFxlSpreadEnabled] = useState<boolean>(false);
 
   const writingModeSourceRef = useRef<{ docId: number; source?: EpubWritingModeSource }>({
@@ -111,20 +115,45 @@ export function useEpubViewState(tab: DocOpenResponse) {
   const lineHeight = LINE_HEIGHTS[lineHeightIdx] ?? 1.75;
   const padPx = MARGIN_VALUES[marginLevel] ?? 40;
 
-  function stepFxlZoom(deltaDir: number) {
-    setFxlZoom((prev) => {
-      if (prev === 'fit') {
-        return deltaDir > 0 ? 1.25 : 0.75;
-      }
-      const curIdx = FXL_ZOOM_STEPS.findIndex((s) => s >= prev);
-      const nextIdx =
-        curIdx === -1
-          ? deltaDir > 0
-            ? FXL_ZOOM_STEPS.length - 1
-            : 0
-          : Math.max(0, Math.min(FXL_ZOOM_STEPS.length - 1, curIdx + deltaDir));
-      return FXL_ZOOM_STEPS[nextIdx];
-    });
+  function computeNextFxlZoom(prev: 'fit' | number, deltaDir: number): number {
+    if (prev === 'fit') {
+      return deltaDir > 0 ? 1.25 : 0.75;
+    }
+    const curIdx = FXL_ZOOM_STEPS.findIndex((s) => s >= prev);
+    const nextIdx =
+      curIdx === -1
+        ? deltaDir > 0
+          ? FXL_ZOOM_STEPS.length - 1
+          : 0
+        : Math.max(0, Math.min(FXL_ZOOM_STEPS.length - 1, curIdx + deltaDir));
+    return FXL_ZOOM_STEPS[nextIdx];
+  }
+
+  function stepFxlZoom(deltaDir: number): number {
+    const next = computeNextFxlZoom(fxlZoomRef.current, deltaDir);
+    fxlZoomRef.current = next;
+    setFxlZoom(next);
+    return next;
+  }
+
+  function applyFxlZoom(next: 'fit' | number): 'fit' | number {
+    fxlZoomRef.current = next;
+    setFxlZoom(next);
+    return next;
+  }
+
+  function stepFontSize(delta: number): number {
+    const next = Math.min(30, Math.max(12, fontSizeRef.current + delta));
+    fontSizeRef.current = next;
+    setFontSize(next);
+    return next;
+  }
+
+  function applyFontSize(next: number): number {
+    const clamped = Math.min(30, Math.max(12, next));
+    fontSizeRef.current = clamped;
+    setFontSize(clamped);
+    return clamped;
   }
 
   return {
@@ -138,7 +167,10 @@ export function useEpubViewState(tab: DocOpenResponse) {
     verticalStepMode,
     setVerticalStepMode,
     fontSize,
+    fontSizeRef,
     setFontSize,
+    stepFontSize,
+    applyFontSize,
     lineHeightIdx,
     setLineHeightIdx,
     lineHeight,
@@ -174,7 +206,9 @@ export function useEpubViewState(tab: DocOpenResponse) {
     tocOpen,
     setTocOpen,
     fxlZoom,
+    fxlZoomRef,
     setFxlZoom,
+    applyFxlZoom,
     stepFxlZoom,
     fxlSpreadEnabled,
     setFxlSpreadEnabled,

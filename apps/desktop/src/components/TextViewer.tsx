@@ -37,7 +37,8 @@ import {
   registerDismissible,
   registerViewerKeyHandler,
 } from '../utils/shortcut';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
+import { emitZoomFeedback, registerViewportFitController } from '../utils/viewportFitRegistry';
+import { IconChevronLeft, IconChevronRight } from './Icons';
 import { CodeOutlinePanel } from './text/CodeOutlinePanel';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
@@ -98,6 +99,7 @@ export function TextViewer({
   onOpenWithDefaultApp,
 }: TextViewerProps) {
   const { t, i18n } = useTranslation('common');
+  const tocSide = useAppStore((s) => s.tocSide);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
   const viewportSeqRef = useRef<number>(0);
@@ -125,11 +127,18 @@ export function TextViewer({
   const [startLine, setStartLine] = useState<number>(initialLine);
   const [wrap, setWrap] = useState<boolean>(savedView?.wrap ?? false);
   const [fontSize, setFontSize] = useState<number>(savedView?.fontSize ?? DEFAULT_FONT_SIZE);
+  const fontSizeRef = useRef<number>(fontSize);
+  fontSizeRef.current = fontSize;
   const adjustFontSize = useCallback((step: -1 | 1) => {
-    setFontSize((size) => Math.max(11, Math.min(26, size + step)));
+    const next = Math.max(11, Math.min(26, fontSizeRef.current + step));
+    fontSizeRef.current = next;
+    setFontSize(next);
+    return next;
   }, []);
   const resetFontSize = useCallback(() => {
+    fontSizeRef.current = DEFAULT_FONT_SIZE;
     setFontSize(DEFAULT_FONT_SIZE);
+    return DEFAULT_FONT_SIZE;
   }, []);
   const [viewMode, setViewMode] = useState<TextViewMode>(savedView?.viewMode ?? 'source');
   const [selectedWord, setSelectedWord] = useState<string>('');
@@ -899,22 +908,63 @@ export function TextViewer({
     };
   }, [tab.doc_id, persistCurrentState]);
 
-  // Register unified system-level Viewport Fit actions according to active text view semantics
+  // Register unified system-level Viewport Fit, Zoom, Find & Print actions
+  const shellCtrlRef = useRef({
+    setMdWidthMode: richViews.setMdWidthMode,
+    mdWidthMode: richViews.mdWidthMode,
+    wrap,
+    adjustFontSize,
+    resetFontSize,
+    toggleFind: () => {},
+  });
+  shellCtrlRef.current = {
+    setMdWidthMode: richViews.setMdWidthMode,
+    mdWidthMode: richViews.mdWidthMode,
+    wrap,
+    adjustFontSize,
+    resetFontSize,
+    toggleFind: () => {
+      if (searchFilter.searchOpen) {
+        searchFilter.closeSearchBarAndReset();
+      } else {
+        searchFilter.setSearchOpen(true);
+        window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+      }
+    },
+  };
+
+  const isMarkdownDoc = Boolean(info?.is_markdown);
   useEffect(() => {
-    if (viewMode === 'csv_table') return;
-    if (viewMode === 'markdown') {
-      return registerViewportFitController(tab.doc_id, {
-        fitWidth: () => richViews.setMdWidthMode('full'),
-        actualSize: () => richViews.setMdWidthMode('standard'),
-        getActiveMode: () => (richViews.mdWidthMode === 'full' ? 'fit_width' : 'actual_size'),
-      });
-    }
+    const fitProps =
+      viewMode === 'csv_table'
+        ? {}
+        : viewMode === 'markdown'
+          ? {
+              fitWidth: () => shellCtrlRef.current.setMdWidthMode('full'),
+              actualSize: () => shellCtrlRef.current.setMdWidthMode('standard'),
+              getActiveMode: () =>
+                (shellCtrlRef.current.mdWidthMode === 'full' ? 'fit_width' : 'actual_size') as
+                  | 'fit_width'
+                  | 'actual_size',
+            }
+          : {
+              fitWidth: () => setWrap(true),
+              actualSize: () => setWrap(false),
+              getActiveMode: () =>
+                (shellCtrlRef.current.wrap ? 'fit_width' : 'actual_size') as
+                  | 'fit_width'
+                  | 'actual_size',
+            };
     return registerViewportFitController(tab.doc_id, {
-      fitWidth: () => setWrap(true),
-      actualSize: () => setWrap(false),
-      getActiveMode: () => (wrap ? 'fit_width' : 'actual_size'),
+      ...fitProps,
+      zoomIn: () => shellCtrlRef.current.adjustFontSize(1),
+      zoomOut: () => shellCtrlRef.current.adjustFontSize(-1),
+      resetZoom: () => shellCtrlRef.current.resetFontSize(),
+      getZoomLabel: () => `${Math.round((fontSizeRef.current / DEFAULT_FONT_SIZE) * 100)}%`,
+      toggleFind: () => shellCtrlRef.current.toggleFind(),
+      ...(isMarkdownDoc && viewMode === 'markdown' ? { print: () => printMarkdownArticle() } : {}),
     });
-  }, [tab.doc_id, viewMode, richViews.mdWidthMode, richViews.setMdWidthMode, wrap]);
+  }, [tab.doc_id, viewMode, richViews.mdWidthMode, wrap, isMarkdownDoc]);
 
   // Listen to background sparse index completion and streaming search hits
   useEffect(() => {
@@ -1254,17 +1304,20 @@ export function TextViewer({
       ) {
         if (isZoomInShortcut(e)) {
           e.preventDefault();
-          adjustFontSize(1);
+          const next = adjustFontSize(1);
+          emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
           return true;
         }
         if (isZoomOutShortcut(e)) {
           e.preventDefault();
-          adjustFontSize(-1);
+          const next = adjustFontSize(-1);
+          emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
           return true;
         }
         if (isZoomResetShortcut(e)) {
           e.preventDefault();
-          resetFontSize();
+          const next = resetFontSize();
+          emitZoomFeedback(`${Math.round((next / DEFAULT_FONT_SIZE) * 100)}%`);
           return true;
         }
       }
@@ -1864,8 +1917,27 @@ export function TextViewer({
         ) : (
           <div
             data-testid="text-source-row"
-            className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+            data-side={tocSide}
+            data-open={viewMode === 'source' && richViews.codeOutlineOpen}
+            className="ov-md-stage relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
           >
+            {showCodeOutlineBtn && viewMode === 'source' && (
+              <button
+                type="button"
+                data-testid="code-outline-toggle-btn"
+                className="ov-md-toc-handle"
+                aria-expanded={richViews.codeOutlineOpen}
+                aria-label={t('text_viewer.code_outline_title')}
+                title={t('text_viewer.code_outline_title')}
+                onClick={() => void richViews.handleToggleCodeOutline()}
+              >
+                {(tocSide === 'left') !== richViews.codeOutlineOpen ? (
+                  <IconChevronRight />
+                ) : (
+                  <IconChevronLeft />
+                )}
+              </button>
+            )}
             <div
               ref={scrollRef}
               tabIndex={-1}
@@ -2140,7 +2212,6 @@ export function TextViewer({
       <TextViewerControls
         info={info}
         wrap={wrap}
-        fontSize={fontSize}
         viewMode={viewMode}
         mdWidthMode={richViews.mdWidthMode}
         isJsonFile={richViews.isJsonFile}
@@ -2148,9 +2219,6 @@ export function TextViewer({
         isConfigFile={Boolean(richViews.configFormat)}
         isXmlFile={richViews.isXmlDoc}
         isProseEligible={isProseEligible}
-        showCodeOutlineBtn={showCodeOutlineBtn}
-        codeOutlineOpen={richViews.codeOutlineOpen}
-        searchOpen={searchFilter.searchOpen}
         bookmarksOpen={bookmarkSuite.bookmarksOpen}
         bookmarkCount={bookmarkSuite.bookmarks.length}
         tailEnabled={tail.tailEnabled}
@@ -2175,12 +2243,8 @@ export function TextViewer({
         encodingModified={encodingModified}
         detectedEncoding={detectedEncoding}
         onToggleWrap={() => setWrap((w) => !w)}
-        onDecreaseFont={() => adjustFontSize(-1)}
-        onIncreaseFont={() => adjustFontSize(1)}
-        onResetFont={resetFontSize}
         onToggleMarkdown={() => void richViews.handleToggleMarkdown()}
         onMdWidthChange={richViews.setMdWidthMode}
-        onPrintMarkdown={() => printMarkdownArticle()}
         onToggleCsvTable={() => {
           if (viewMode === 'csv_table') {
             searchFilter.handleResetCsvFilterOnExit();
@@ -2195,15 +2259,6 @@ export function TextViewer({
         onToggleConfigView={() => void richViews.handleToggleRichMode('config_view')}
         onToggleXmlTree={() => void richViews.handleToggleRichMode('xml_tree')}
         onToggleProseReader={() => void richViews.handleToggleRichMode('prose_reader')}
-        onToggleCodeOutline={() => void richViews.handleToggleCodeOutline()}
-        onToggleSearch={() => {
-          if (searchFilter.searchOpen) {
-            searchFilter.closeSearchBarAndReset();
-          } else {
-            searchFilter.setSearchOpen(true);
-            window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
-          }
-        }}
         onToggleBookmarks={() => bookmarkSuite.setBookmarksOpen((open) => !open)}
         onToggleTail={tail.handleToggleTail}
         onToggleToolsMenu={() => setToolsMenuOpen((open) => !open)}

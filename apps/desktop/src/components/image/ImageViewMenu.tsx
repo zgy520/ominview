@@ -7,7 +7,6 @@ import {
   IconFlipV,
   IconImageTune,
   IconPixelGrid,
-  IconReset,
 } from '../Icons';
 import type { ImageCheckerMode, ImageStageBackdrop } from '../../types/image';
 
@@ -19,14 +18,12 @@ interface ImageViewMenuProps {
   flipV: boolean;
   pixelated: boolean;
   eyedropperActive: boolean;
-  hasResettableState: boolean;
   onChangeStageBg: (bg: ImageStageBackdrop) => void;
   onChangeCheckerMode: (mode: ImageCheckerMode) => void;
   onToggleFlipH: () => void;
   onToggleFlipV: () => void;
   onTogglePixelated: () => void;
   onToggleEyedropper: () => void;
-  onResetView: () => void;
 }
 
 const BACKDROP_OPTIONS: {
@@ -55,14 +52,12 @@ export function ImageViewMenu({
   flipV,
   pixelated,
   eyedropperActive,
-  hasResettableState,
   onChangeStageBg,
   onChangeCheckerMode,
   onToggleFlipH,
   onToggleFlipV,
   onTogglePixelated,
   onToggleEyedropper,
-  onResetView,
 }: ImageViewMenuProps) {
   const { t } = useTranslation('common');
   const [open, setOpen] = useState(false);
@@ -241,24 +236,6 @@ export function ImageViewMenu({
               <kbd className="ov-kbd">E</kbd>
             </button>
           </div>
-
-          <div className="my-2 h-px bg-[var(--ov-border-subtle)]" />
-
-          <button
-            type="button"
-            data-testid="image-reset-view-btn"
-            disabled={!hasResettableState}
-            onClick={() => {
-              onResetView();
-              setOpen(false);
-            }}
-            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-start transition-colors hover:bg-[var(--ov-popover-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <span className="flex items-center gap-2">
-              <IconReset />
-              <span>{t('image_viewer.reset_view')}</span>
-            </span>
-          </button>
         </div>
       )}
     </div>

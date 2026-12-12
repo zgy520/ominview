@@ -18,7 +18,9 @@ import {
   IconCommand,
   IconFolderOpen,
   IconHome,
+  IconMinus,
   IconPlus,
+  IconSearch,
   IconSettings,
   IconSnapshot,
   IconUpload,
@@ -65,6 +67,7 @@ import {
   getViewportFitController,
   invokeViewportFitAction,
   subscribeViewportFitRegistry,
+  subscribeZoomFeedback,
   type ViewportFitAction,
 } from './utils/viewportFitRegistry';
 import { getViewerComponent } from './viewers/registry';
@@ -168,8 +171,13 @@ export function App() {
   const [closeToTray, setCloseToTray] = useState<boolean>(true);
   const [trayReady, setTrayReady] = useState<boolean>(false);
   const [fitRegistryVersion, setFitRegistryVersion] = useState<number>(0);
+  const [viewMenuTick, setViewMenuTick] = useState<number>(0);
   const [shellToast, setShellToast] = useState<string | null>(null);
   const shellToastTimerRef = useRef<number | null>(null);
+  const [zoomToast, setZoomToast] = useState<string | null>(null);
+  const zoomToastTimerRef = useRef<number | null>(null);
+  const viewMenuOpenRef = useRef<boolean>(false);
+  viewMenuOpenRef.current = viewMenuOpen;
   const lastSnapshotTriggerSeqRef = useRef<number>(snapshotTriggerSeq);
   const closeToTrayRef = useRef<boolean>(true);
   closeToTrayRef.current = closeToTray;
@@ -474,9 +482,9 @@ export function App() {
     [i18n, setLocale],
   );
 
-  // Viewers re-register their fit actions often (an image viewer on every resize step). The
-  // shell shows only which actions the active document offers and its current mode, so it
-  // re-renders only when those change.
+  // Viewers re-register their fit/menu actions often (an image viewer on every resize step). The
+  // shell shows only which capabilities the active document offers and its coarse mode, so it
+  // re-renders only when those change (excluding live zoom percentage).
   const activeDocIdRef = useRef(activeDocId);
   activeDocIdRef.current = activeDocId;
   const fitSignatureRef = useRef('');
@@ -488,9 +496,13 @@ export function App() {
       if (cancelled) return;
       const ctrl = getViewportFitController(activeDocIdRef.current);
       const signature = ctrl
-        ? `${Boolean(ctrl.fitWidth)}|${Boolean(ctrl.fitPage)}|${Boolean(ctrl.actualSize)}|${
-            ctrl.getActiveMode?.() ?? 'custom'
-          }`
+        ? `${Boolean(ctrl.fitWidth)}|${Boolean(ctrl.fitPage)}|${Boolean(ctrl.actualSize)}|${Boolean(
+            ctrl.zoomIn,
+          )}|${Boolean(ctrl.zoomOut)}|${Boolean(ctrl.resetZoom)}|${Boolean(
+            ctrl.toggleFind,
+          )}|${Boolean(ctrl.print)}|${Boolean(ctrl.openProperties)}|${
+            ctrl.propertiesLabelKey ?? ''
+          }|${ctrl.getActiveMode?.() ?? 'custom'}`
         : '';
       if (signature === fitSignatureRef.current) return;
       fitSignatureRef.current = signature;
@@ -510,6 +522,27 @@ export function App() {
       unsubscribe();
     };
   }, [activeDocId]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeZoomFeedback((label) => {
+      if (viewMenuOpenRef.current) return;
+      setZoomToast(label);
+      if (zoomToastTimerRef.current !== null) {
+        window.clearTimeout(zoomToastTimerRef.current);
+      }
+      zoomToastTimerRef.current = window.setTimeout(() => {
+        setZoomToast(null);
+        zoomToastTimerRef.current = null;
+      }, 1100);
+    });
+    return () => {
+      unsubscribe();
+      if (zoomToastTimerRef.current !== null) {
+        window.clearTimeout(zoomToastTimerRef.current);
+        zoomToastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleDefaultFitChange = useCallback(
     async (mode: DefaultViewportFitMode) => {
@@ -1121,7 +1154,7 @@ export function App() {
               {fileMenuOpen && (
                 <div
                   data-testid="file-menu-popover"
-                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-56 flex-col rounded-lg p-1 text-xs"
+                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col rounded-lg p-1 text-xs"
                 >
                   <button
                     type="button"
@@ -1178,6 +1211,42 @@ export function App() {
                       >
                         {pathCopied ? t('menu.path_copied') : t('menu.copy_path')}
                       </button>
+                      {(activeFitCtrl?.print || activeFitCtrl?.openProperties) && (
+                        <>
+                          <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+                          {activeFitCtrl.print && (
+                            <button
+                              type="button"
+                              data-testid="file-menu-print-btn"
+                              disabled={activeFitCtrl.isPrinting?.() ?? false}
+                              onClick={() => {
+                                setFileMenuOpen(false);
+                                activeFitCtrl.print?.();
+                              }}
+                              className="ov-menu-item justify-between gap-3 disabled:opacity-45"
+                            >
+                              <span className="min-w-0 truncate">{t('menu.print')}</span>
+                              <kbd className="ov-kbd shrink-0">Ctrl+P</kbd>
+                            </button>
+                          )}
+                          {activeFitCtrl.openProperties && (
+                            <button
+                              type="button"
+                              data-testid="file-menu-properties-btn"
+                              onClick={() => {
+                                setFileMenuOpen(false);
+                                activeFitCtrl.openProperties?.();
+                              }}
+                              className="ov-menu-item justify-between gap-3"
+                            >
+                              <span className="min-w-0 truncate">
+                                {t(activeFitCtrl.propertiesLabelKey ?? 'menu.document_properties')}
+                              </span>
+                              <kbd className="ov-kbd shrink-0">Alt+Enter</kbd>
+                            </button>
+                          )}
+                        </>
+                      )}
                       <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
                       <button
                         type="button"
@@ -1235,62 +1304,153 @@ export function App() {
                 <span>{t('menu.view')}</span>
               </button>
 
-              {viewMenuOpen && (
-                <div
-                  data-testid="view-menu-popover"
-                  className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col gap-3 rounded-xl p-3.5 text-xs"
-                >
-                  {activeFitCtrl && (
-                    <div className="border-b border-[var(--ov-border-subtle)] pb-2.5">
-                      <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
-                        {t('viewport_fit.section_title')}
-                      </div>
-                      <div className="grid grid-cols-3 gap-1">
-                        {activeFitCtrl.fitWidth && (
+              {viewMenuOpen &&
+                (() => {
+                  const hasZoom = Boolean(activeFitCtrl?.zoomIn && activeFitCtrl?.zoomOut);
+                  const hasFit = Boolean(
+                    activeFitCtrl?.fitWidth || activeFitCtrl?.fitPage || activeFitCtrl?.actualSize,
+                  );
+                  const zoomLabel = (() => {
+                    void viewMenuTick;
+                    return activeFitCtrl?.getZoomLabel?.() ?? '100%';
+                  })();
+                  return (
+                    <div
+                      data-testid="view-menu-popover"
+                      className="ov-popover absolute start-0 top-full z-40 mt-1 flex w-64 flex-col gap-3 rounded-xl p-3.5 text-xs"
+                    >
+                      {(hasZoom || hasFit) && (
+                        <div className="border-b border-[var(--ov-border-subtle)] pb-2.5">
+                          {hasZoom && (
+                            <div>
+                              <div className="mb-1.5 flex items-center justify-between gap-2">
+                                <span className="font-medium text-[var(--ov-muted)]">
+                                  {t('menu.zoom')}
+                                </span>
+                                {activeFitCtrl?.resetZoom && (
+                                  <button
+                                    type="button"
+                                    data-testid="view-menu-zoom-reset"
+                                    title={`${t('menu.zoom_reset')} (Ctrl+0)`}
+                                    onClick={() => {
+                                      activeFitCtrl.resetZoom?.();
+                                      setViewMenuTick((v) => v + 1);
+                                    }}
+                                    className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-popover-hover)] hover:text-[var(--ov-popover-fg)]"
+                                  >
+                                    {t('menu.zoom_reset')}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 rounded-lg border border-[var(--ov-border)] bg-[var(--ov-bg)]/50 p-0.5">
+                                <button
+                                  type="button"
+                                  data-testid="view-menu-zoom-out"
+                                  aria-label={t('menu.zoom_out')}
+                                  title={`${t('menu.zoom_out')} (Ctrl+-)`}
+                                  onClick={() => {
+                                    activeFitCtrl?.zoomOut?.();
+                                    setViewMenuTick((v) => v + 1);
+                                  }}
+                                  className="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ov-popover-fg)] transition-colors hover:bg-[var(--ov-popover-hover)]"
+                                >
+                                  <IconMinus size={13} />
+                                </button>
+                                <span
+                                  data-testid="view-menu-zoom-label"
+                                  className="ov-num min-w-0 flex-1 truncate text-center font-mono text-xs font-medium text-[var(--ov-popover-fg)]"
+                                >
+                                  {zoomLabel}
+                                </span>
+                                <button
+                                  type="button"
+                                  data-testid="view-menu-zoom-in"
+                                  aria-label={t('menu.zoom_in')}
+                                  title={`${t('menu.zoom_in')} (Ctrl++)`}
+                                  onClick={() => {
+                                    activeFitCtrl?.zoomIn?.();
+                                    setViewMenuTick((v) => v + 1);
+                                  }}
+                                  className="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ov-popover-fg)] transition-colors hover:bg-[var(--ov-popover-hover)]"
+                                >
+                                  <IconPlus size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {hasFit && (
+                            <div className={hasZoom ? 'mt-2' : undefined}>
+                              {!hasZoom && (
+                                <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
+                                  {t('viewport_fit.section_title')}
+                                </div>
+                              )}
+                              <div className="grid grid-cols-3 gap-1">
+                                {activeFitCtrl?.fitWidth && (
+                                  <button
+                                    type="button"
+                                    data-testid="view-menu-fit-width"
+                                    onClick={() => handleViewportFitAction('fit_width')}
+                                    className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
+                                      activeFitMode === 'fit_width'
+                                        ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                                        : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                                    }`}
+                                  >
+                                    {t('viewport_fit.fit_width')}
+                                  </button>
+                                )}
+                                {activeFitCtrl?.fitPage && (
+                                  <button
+                                    type="button"
+                                    data-testid="view-menu-fit-page"
+                                    onClick={() => handleViewportFitAction('fit_page')}
+                                    className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
+                                      activeFitMode === 'fit_page'
+                                        ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                                        : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                                    }`}
+                                  >
+                                    {t('viewport_fit.fit_page')}
+                                  </button>
+                                )}
+                                {activeFitCtrl?.actualSize && (
+                                  <button
+                                    type="button"
+                                    data-testid="view-menu-actual-size"
+                                    onClick={() => handleViewportFitAction('actual_size')}
+                                    className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
+                                      activeFitMode === 'actual_size'
+                                        ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
+                                        : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
+                                    }`}
+                                  >
+                                    {t('viewport_fit.actual_size')}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {activeTab && (
+                        <div className="border-b border-[var(--ov-border-subtle)] pb-2.5">
                           <button
                             type="button"
-                            data-testid="view-menu-fit-width"
-                            onClick={() => handleViewportFitAction('fit_width')}
-                            className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
-                              activeFitMode === 'fit_width'
-                                ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
-                                : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
-                            }`}
+                            data-testid="view-menu-zen-btn"
+                            onClick={() => {
+                              setViewMenuOpen(false);
+                              setZenMode(!zenMode);
+                            }}
+                            className="ov-menu-item w-full justify-between gap-3"
                           >
-                            {t('viewport_fit.fit_width')}
+                            <span className="min-w-0 truncate">{t('app_shell.zen_mode')}</span>
+                            <kbd className="ov-kbd shrink-0">F11</kbd>
                           </button>
-                        )}
-                        {activeFitCtrl.fitPage && (
-                          <button
-                            type="button"
-                            data-testid="view-menu-fit-page"
-                            onClick={() => handleViewportFitAction('fit_page')}
-                            className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
-                              activeFitMode === 'fit_page'
-                                ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
-                                : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
-                            }`}
-                          >
-                            {t('viewport_fit.fit_page')}
-                          </button>
-                        )}
-                        {activeFitCtrl.actualSize && (
-                          <button
-                            type="button"
-                            data-testid="view-menu-actual-size"
-                            onClick={() => handleViewportFitAction('actual_size')}
-                            className={`rounded-md border px-1.5 py-1 text-center text-[11px] transition-colors ${
-                              activeFitMode === 'actual_size'
-                                ? 'border-[var(--ov-fg)] bg-[var(--ov-accent-soft)] font-medium text-[var(--ov-popover-fg)]'
-                                : 'border-[var(--ov-border)] text-[var(--ov-popover-fg)] hover:bg-[var(--ov-popover-hover)]'
-                            }`}
-                          >
-                            {t('viewport_fit.actual_size')}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                        </div>
+                      )}
 
                   <div>
                     <div className="mb-1.5 font-medium text-[var(--ov-muted)]">
@@ -1341,8 +1501,9 @@ export function App() {
                       ))}
                     </div>
                   </div>
-                </div>
-              )}
+                    </div>
+                  );
+                })()}
             </div>
 
             <div className="ov-divider" />
@@ -1379,6 +1540,23 @@ export function App() {
             >
               <IconSnapshot size={13} />
             </button>
+
+            {activeTab && activeFitCtrl?.toggleFind && (
+              <button
+                type="button"
+                data-testid="shell-find-btn"
+                title={`${t('menu.find')} (Ctrl+F)`}
+                aria-label={t('menu.find')}
+                onClick={() => {
+                  setFileMenuOpen(false);
+                  setViewMenuOpen(false);
+                  activeFitCtrl.toggleFind?.();
+                }}
+                className="ov-btn-ghost"
+              >
+                <IconSearch size={13} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1730,6 +1908,16 @@ export function App() {
           className="pointer-events-none fixed bottom-8 left-1/2 z-[80] -translate-x-1/2 rounded-full border border-white/15 bg-neutral-900/95 px-4 py-1.5 text-xs font-medium text-neutral-100 shadow-xl"
         >
           {shellToast}
+        </div>
+      )}
+
+      {zoomToast && !shellToast && (
+        <div
+          role="status"
+          data-testid="shell-zoom-toast"
+          className="pointer-events-none fixed bottom-8 left-1/2 z-[80] -translate-x-1/2 rounded-full border border-white/15 bg-neutral-900/90 px-3 py-1 font-mono text-xs font-medium text-neutral-100 shadow-lg"
+        >
+          {zoomToast}
         </div>
       )}
 

@@ -13,7 +13,6 @@ import type {
 import { normalizeAppError } from '../utils/appError';
 import { registerViewerKeyHandler } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
-import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import { DocxReaderView } from './office/DocxReaderView';
 import { LegacyUnsupportedCard } from './office/LegacyUnsupportedCard';
 import { parsePersistedOfficeState } from './office/officeHelpers';
@@ -163,22 +162,6 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     };
   }, [tab.doc_id, persistOfficeState]);
 
-  // Register unified Viewport Fit controller for DOCX only
-  useEffect(() => {
-    if (info?.kind !== 'docx') return;
-    return registerViewportFitController(tab.doc_id, {
-      fitWidth: () => setDocxWidthMode('full'),
-      fitPage: () => setDocxWidthMode('wide'),
-      actualSize: () => setDocxWidthMode('standard'),
-      getActiveMode: () =>
-        docxWidthMode === 'full'
-          ? 'fit_width'
-          : docxWidthMode === 'wide'
-            ? 'fit_page'
-            : 'actual_size',
-    });
-  }, [tab.doc_id, info?.kind, docxWidthMode]);
-
   // Debounced Office state save
   useEffect(() => {
     if (!info) return;
@@ -264,7 +247,6 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         initialRow={selectedRow}
         initialCol={selectedCol}
         initialFreezeHeader={freezeHeader}
-        onOpenWithDefaultApp={handleOpenWithDefaultApp}
         onStateChange={(patch) => {
           if (patch.sheetIndex !== undefined) setSheetIndex(patch.sheetIndex);
           if (patch.selectedRow !== undefined) setSelectedRow(patch.selectedRow);
@@ -285,6 +267,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         paragraphIndex={paragraphIndex}
         onSelectParagraph={setParagraphIndex}
         docxWidthMode={docxWidthMode}
+        onSetWidthMode={setDocxWidthMode}
         onCycleWidthMode={() =>
           setDocxWidthMode((m) =>
             m === 'standard' ? 'wide' : m === 'wide' ? 'full' : 'standard',
@@ -292,7 +275,6 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         }
         docxZoom={docxZoom}
         onZoomChange={setDocxZoom}
-        onOpenWithDefaultApp={handleOpenWithDefaultApp}
       />
     );
   }
@@ -306,7 +288,6 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       onSelectSlide={setSlideIndex}
       onPrevSlide={() => setSlideIndex((s) => Math.max(0, s - 1))}
       onNextSlide={() => setSlideIndex((s) => Math.min(info.slide_count - 1, s + 1))}
-      onOpenWithDefaultApp={handleOpenWithDefaultApp}
     />
   );
 }

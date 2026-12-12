@@ -34,6 +34,8 @@ export interface ViewerZoomCapsuleProps {
   fitOptions: ZoomFitOption[];
   presets: ZoomPresetOption[];
   triggerTestId?: string;
+  zoomInTestId?: string;
+  zoomOutTestId?: string;
   menuTestId?: string;
   menuWidthClass?: string;
 }
@@ -59,6 +61,8 @@ export function ViewerZoomCapsule({
   fitOptions,
   presets,
   triggerTestId,
+  zoomInTestId,
+  zoomOutTestId,
   menuTestId,
   menuWidthClass = 'w-48',
 }: ViewerZoomCapsuleProps) {
@@ -67,6 +71,7 @@ export function ViewerZoomCapsule({
       <div className="ov-segmented">
         <button
           type="button"
+          data-testid={zoomOutTestId}
           aria-label={zoomOutLabel}
           title={zoomOutTitle ?? zoomOutLabel}
           onClick={onZoomOut}
@@ -90,6 +95,7 @@ export function ViewerZoomCapsule({
         </button>
         <button
           type="button"
+          data-testid={zoomInTestId}
           aria-label={zoomInLabel}
           title={zoomInTitle ?? zoomInLabel}
           onClick={onZoomIn}

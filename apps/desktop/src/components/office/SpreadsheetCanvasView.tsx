@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import { DISMISS_PRIORITY, registerDismissible, registerViewerKeyHandler } from '../../utils/shortcut';
+import { registerViewportFitController } from '../../utils/viewportFitRegistry';
 import type {
   OfficeDocumentInfo,
   SheetMergeRange,
   SheetRangeResponse,
   SheetSearchHit,
 } from '../../types/engine';
-import { IconClose, IconCopy, IconExternalLink, IconSearch } from '../Icons';
+import { IconClose, IconCopy, IconSearch } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
 import { colIndexToLetters, readCssVar } from './officeHelpers';
 import {
@@ -36,7 +37,6 @@ export interface SpreadsheetCanvasViewProps {
   initialRow: number;
   initialCol: number;
   initialFreezeHeader: boolean;
-  onOpenWithDefaultApp: () => void;
   onStateChange: (patch: {
     sheetIndex?: number;
     selectedRow?: number;
@@ -52,7 +52,6 @@ export function SpreadsheetCanvasView({
   initialRow,
   initialCol,
   initialFreezeHeader,
-  onOpenWithDefaultApp,
   onStateChange,
 }: SpreadsheetCanvasViewProps) {
   const { t, i18n } = useTranslation('common');
@@ -308,6 +307,26 @@ export function SpreadsheetCanvasView({
       return true;
     });
   }, [searchOpen]);
+
+  // Register Find action for the shell common menu bar
+  const shellCtrlRef = useRef({
+    toggleFind: () => {},
+  });
+  shellCtrlRef.current = {
+    toggleFind: () => {
+      setSearchOpen((prev) => {
+        const next = !prev;
+        if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return next;
+      });
+    },
+  };
+
+  useEffect(() => {
+    return registerViewportFitController(docId, {
+      toggleFind: () => shellCtrlRef.current.toggleFind(),
+    });
+  }, [docId]);
 
   // Keyboard navigation + Ctrl+C + Ctrl+F + F3/Shift+F3
   useEffect(() => {
@@ -958,18 +977,6 @@ export function SpreadsheetCanvasView({
       <ViewerMenuControls>
         <button
           type="button"
-          onClick={copySelection}
-          aria-label={copiedNotice ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
-          title={copiedNotice ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
-          className="ov-btn-ghost ov-md-tool"
-        >
-          <IconCopy size={13} />
-          <span className="text-[11px]">
-            {copiedNotice ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
-          </span>
-        </button>
-        <button
-          type="button"
           onClick={() => {
             const next = !freezeActive;
             setFreezeOverride(next);
@@ -981,29 +988,12 @@ export function SpreadsheetCanvasView({
         </button>
         <button
           type="button"
-          data-testid="office-search-toggle-btn"
-          onClick={() => {
-            setSearchOpen((prev) => {
-              const next = !prev;
-              if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
-              return next;
-            });
-          }}
-          aria-label={t('text_viewer.search_toggle')}
-          title={t('text_viewer.search_toggle')}
-          className={`ov-btn-ghost ov-md-tool ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
-        >
-          <IconSearch size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="office-open-default-btn"
-          onClick={onOpenWithDefaultApp}
-          title={t('office_viewer.open_default_app')}
-          aria-label={t('office_viewer.open_default_app')}
+          data-testid="xlsx-copy-cell-btn"
+          aria-label={copiedNotice ? t('office_viewer.copied') : t('office_viewer.copy_cell')}
+          onClick={copySelection}
           className="ov-btn-ghost ov-md-tool"
         >
-          <IconExternalLink size={14} />
+          <IconCopy size={13} />
         </button>
       </ViewerMenuControls>
 

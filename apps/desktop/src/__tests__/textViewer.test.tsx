@@ -7,6 +7,7 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse, EngineEventPayload } from '../types/engine';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 
 const baseTab: DocOpenResponse = {
   doc_id: 1,
@@ -181,37 +182,32 @@ describe('TextViewer component', () => {
       expect(article.style.fontSize).toBe('14px');
     });
 
-    // Markdown More menu combines Decrease/Increase Font into a single inline stepper row with clickable reset
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    const popover = await screen.findByTestId('log-tools-popover');
-    const stepperRow = within(popover).getByTestId('md-font-stepper-row');
-    expect(within(stepperRow).getByText('Font Size')).toBeInTheDocument();
-    expect(within(popover).queryByRole('menuitem', { name: /Decrease Font/i })).not.toBeInTheDocument();
-    expect(within(popover).queryByRole('menuitem', { name: /Increase Font/i })).not.toBeInTheDocument();
+    // System shell registry handles Increase/Decrease Font and 100% (14px) reset cleanly
+    // while Markdown Reader exposes no More menu at all.
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('bookmarks-toggle-btn')).toBeInTheDocument();
 
-    const incBtn = within(stepperRow).getByRole('button', { name: 'Increase Font' });
-    const decBtn = within(stepperRow).getByRole('button', { name: 'Decrease Font' });
-    const resetBtn = within(stepperRow).getByTestId('font-size-reset-btn');
-    expect(resetBtn).toBeDisabled();
-    expect(resetBtn).toHaveTextContent('14');
+    const ctrl = getViewportFitController(baseTab.doc_id);
+    expect(ctrl?.getZoomLabel?.()).toBe('100%');
 
-    // Multiple clicks stay open in the popover and update article fontSize immediately
-    fireEvent.click(incBtn);
-    fireEvent.click(incBtn);
-    expect(screen.getByTestId('log-tools-popover')).toBeInTheDocument();
+    act(() => {
+      ctrl?.zoomIn?.();
+      ctrl?.zoomIn?.();
+    });
     expect(article.style.fontSize).toBe('16px');
-    expect(resetBtn).toBeEnabled();
-    expect(resetBtn).toHaveTextContent('16');
+    expect(ctrl?.getZoomLabel?.()).toBe('114%');
 
-    fireEvent.click(decBtn);
+    act(() => {
+      ctrl?.zoomOut?.();
+    });
     expect(article.style.fontSize).toBe('15px');
-    expect(resetBtn).toHaveTextContent('15');
+    expect(ctrl?.getZoomLabel?.()).toBe('107%');
 
-    // Clicking the numeric readout resets back to 14px
-    fireEvent.click(resetBtn);
+    act(() => {
+      ctrl?.resetZoom?.();
+    });
     expect(article.style.fontSize).toBe('14px');
-    expect(resetBtn).toBeDisabled();
-    expect(resetBtn).toHaveTextContent('14');
+    expect(ctrl?.getZoomLabel?.()).toBe('100%');
 
     fireEvent.keyDown(window, { key: 'Escape' });
 

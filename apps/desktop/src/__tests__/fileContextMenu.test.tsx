@@ -368,7 +368,7 @@ describe('File tab and recent card right-click context menu', () => {
     expect(paletteBtn.querySelector('svg')).toHaveAttribute('data-icon', 'command');
 
     // 2. Ctrl+2 from active PDF tab switches to tab 2 (photo.png) without PDF stealing Ctrl+2
-    await screen.findByTestId('pdf-zoom-trigger');
+    await screen.findByTestId('pdf-view-menu-btn');
     fireEvent.keyDown(window, { key: '2', ctrlKey: true });
     await waitFor(() => {
       expect(useAppStore.getState().activeDocId).toBe(imageTab.doc_id);

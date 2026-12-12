@@ -15,6 +15,7 @@ import type { SnapshotFrame } from '../components/snapshot/model/frame';
 import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { TextViewer } from '../components/TextViewer';
 import { resetRemoteImageConsent } from '../components/text/utils/remoteImages';
+import { getViewportFitController } from '../utils/viewportFitRegistry';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
@@ -182,8 +183,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(await screen.findByTestId('highlight-chip-0')).toHaveTextContent(LONG_ID);
     assertNoLayoutViolations();
 
-    fireEvent.click(screen.getByText('Wrap Off'));
-    expect(await screen.findByText('Wrap On')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Wrap Off'));
+    expect(await screen.findByLabelText('Wrap On')).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 
@@ -316,8 +317,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
     fireEvent.click(screen.getByRole('button', { name: 'Hide table of contents' }));
     expect(screen.queryByTestId('markdown-toc-panel')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    expect(screen.getByRole('menuitem', { name: 'Print / PDF' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('bookmarks-toggle-btn')).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 
@@ -514,12 +515,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(wheel(article, -100)).toBe(false); // Do not fall through to browser zoom at the limit.
     expect(article.style.fontSize).toBe('26px');
     assertNoLayoutViolations();
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    // The More menu hosts the inline font stepper; its increase button is disabled at the limit.
-    expect(
-      within(screen.getByTestId('md-font-stepper-row')).getByRole('button', { name: 'Increase Font' }),
-    ).toBeDisabled();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    // Registry exposes the clamped zoom percentage at the 26px upper bound.
+    expect(getViewportFitController(524)?.getZoomLabel?.()).toBe('186%');
 
     for (let i = 0; i < 16; i++) expect(wheel(article, 3, { deltaMode: 1 })).toBe(false);
     expect(article.style.fontSize).toBe('11px');
@@ -682,7 +679,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(await screen.findByTestId('docx-content-article')).toHaveTextContent(LONG_VALUE);
     fireEvent.click(await screen.findByTestId('docx-toc-toggle-btn'));
     expect(await screen.findByTestId('docx-outline-sidebar')).toHaveTextContent(LONG_KEY);
-    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
     expect(await screen.findByTestId('office-search-bar')).toBeInTheDocument();
     assertNoLayoutViolations();
     docx.unmount();
@@ -781,7 +778,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     fireEvent.click(screen.getByTestId('epub-sidebar-tab-bookmarks'));
     expect(await screen.findByTestId('epub-bookmarks-panel')).toBeInTheDocument();
     assertNoLayoutViolations();
-    fireEvent.click(screen.getByTestId('epub-properties-btn'));
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     expect(await screen.findByTestId('epub-properties-modal')).toBeInTheDocument();
     assertNoLayoutViolations();
     epub.unmount();
@@ -862,6 +859,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(await frameScreen.findByText(/عنوان طويل/)).toBeInTheDocument();
     expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
     assertNoLayoutViolations();
+    fireEvent.click(screen.getByTestId('epub-typography-btn'));
     fireEvent.click(screen.getByText('Single Page'));
     expect(await frameScreen.findByTestId('epub-paginated-track')).toBeInTheDocument();
     expect(frameScreen.getByTestId('epub-chapter-article')).toHaveAttribute('data-ov-dir', 'rtl');
@@ -914,7 +912,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const image = await renderWithI18n(<ImageViewer tab={imageTab} onNavigateUri={() => {}} />);
     expect(await screen.findByText(/1600 × 1200 · JPEG/)).toBeInTheDocument();
     // The info inspector, filmstrip, and context menu stay within layout bounds under over-long data.
-    fireEvent.click(screen.getByLabelText('Info'));
+    fireEvent.keyDown(window, { key: 'Enter', altKey: true });
     expect(await screen.findByTestId('image-exif-sidebar')).toHaveTextContent(LONG_ID);
     fireEvent.click(screen.getByTestId('image-filmstrip-toggle'));
     expect(await screen.findByTestId('image-filmstrip')).toBeInTheDocument();
@@ -1438,15 +1436,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
           </footer>
           <ShellSlotsProvider menuSlot={menuSlot} statusSlot={statusSlot}>
             <PdfViewerControls
-              sidebar="none"
-              onToggleSidebar={() => {}}
               interactionMode="select"
               onSetInteractionMode={() => {}}
-              zoom={1.25}
-              fitMode="custom"
-              onApplyZoom={() => {}}
-              onFitWidth={() => {}}
-              onFitPage={() => {}}
               layout="continuous"
               isSpreadLayout={false}
               onSetLayout={() => {}}
@@ -1456,8 +1447,6 @@ describe('layout guard: viewers keep over-long real-world content inside the win
               onSetPaperTone={() => {}}
               trimMargins
               onToggleTrimMargins={() => {}}
-              searchOpen
-              onToggleSearch={() => {}}
               canGoBack
               canGoForward
               onGoBack={() => {}}
@@ -1470,11 +1459,6 @@ describe('layout guard: viewers keep over-long real-world content inside the win
               readingGuideBandPx={96}
               onCycleReadingGuideBand={() => {}}
               onOpenPresentation={() => {}}
-              zenMode={false}
-              onToggleZenMode={() => {}}
-              printing={false}
-              onPrintPdf={() => {}}
-              onOpenProperties={() => {}}
               currentPage={3}
               pageCount={120}
               currentPageLabel="iv"
@@ -1496,8 +1480,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('pdf-chapter-breadcrumb')).toHaveTextContent('token0');
     assertNoLayoutViolations();
 
-    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
-    expect(await screen.findByTestId('pdf-zoom-menu')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+    expect(await screen.findByTestId('pdf-view-menu')).toBeInTheDocument();
     assertNoLayoutViolations();
 
     fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));

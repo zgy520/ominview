@@ -31,7 +31,8 @@
     "window_minimize": "最小化",
     "window_maximize": "最大化／還原",
     "window_close": "關閉",
-    "zen_exit": "離開禪模式 (F11 / Esc)"
+    "zen_exit": "離開禪模式 (F11 / Esc)",
+    "zen_mode": "禪模式"
   },
   "toolbar": {
     "open_file": "開啟檔案",
@@ -81,7 +82,14 @@
     "copy_path": "複製檔案路徑",
     "path_copied": "已複製路徑",
     "common_group": "通用選單",
-    "doc_group": "目前檔案操作"
+    "doc_group": "目前檔案操作",
+    "find": "尋找",
+    "print": "列印",
+    "document_properties": "文件屬性",
+    "zoom": "縮放",
+    "zoom_in": "放大",
+    "zoom_out": "縮小",
+    "zoom_reset": "重設"
   },
   "ad": {
     "sponsored_badge": "贊助推廣",
@@ -446,7 +454,8 @@
     "histogram_bar_aria": "{label}：共 {total, number} 筆（{errors, number} ERROR，{warns, number} WARN）",
     "csv_col_stats_window_suffix": "（目前視窗 {rows, number} 列）",
     "export_failed": "匯出失敗，請檢查目標路徑或重試。",
-    "filter_indexing_partial": "（索引中）"
+    "filter_indexing_partial": "（索引中）",
+    "zoom_presets": "縮放預設"
   },
   "image_viewer": {
     "prev": "上一張",
@@ -463,7 +472,7 @@
     "rotate_cw": "右旋 90°",
     "flip_h": "水平翻轉",
     "flip_v": "垂直翻轉",
-    "view_menu": "檢視",
+    "view_menu": "顯示調整",
     "backdrop_heading": "畫布背景色",
     "backdrop_auto": "跟隨主題",
     "backdrop_neutral": "暗房中性灰",
@@ -512,7 +521,9 @@
     "reset_view": "重設檢視",
     "print_image": "列印",
     "load_error": "無法顯示此影像，檔案可能已損毀或格式不受目前系統支援。",
-    "loading": "影像載入中..."
+    "loading": "影像載入中...",
+    "more_tools": "更多圖片工具",
+    "zoom_presets": "縮放預設"
   },
   "epub_viewer": {
     "toc_toggle": "目錄",
@@ -656,7 +667,11 @@
     "footnote_heading": "{title} · {label}",
     "footnote_display": "註腳",
     "footnote_popup": "彈出",
-    "footnote_inline": "內文"
+    "footnote_inline": "內文",
+    "more_tools": "更多閱讀工具",
+    "fxl_zoom_presets": "縮放預設",
+    "fxl_actual_size": "100%",
+    "section_layout": "頁面布局"
   },
   "plugin": {
     "pdf_title": "修復內建 PDF 算繪引擎",
@@ -854,7 +869,12 @@
     "selection_stats": "{count} 個儲存格 · 加總 {sum} · 平均 {avg}",
     "slide_list": "投影片清單",
     "speaker_notes": "演講者備忘稿",
-    "present_mode": "簡報模式"
+    "present_mode": "簡報模式",
+    "more_tools": "更多文件工具",
+    "zoom_in": "放大",
+    "zoom_out": "縮小",
+    "zoom_presets": "縮放預設",
+    "zoom_percent": "{zoom}%"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

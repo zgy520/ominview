@@ -31,7 +31,8 @@
     "window_minimize": "Réduire",
     "window_maximize": "Agrandir / Restaurer",
     "window_close": "Fermer",
-    "zen_exit": "Quitter Zen (F11 / Échap)"
+    "zen_exit": "Quitter Zen (F11 / Échap)",
+    "zen_mode": "Mode Zen"
   },
   "toolbar": {
     "open_file": "Ouvrir un fichier",
@@ -81,7 +82,14 @@
     "copy_path": "Copier le chemin",
     "path_copied": "Chemin copié",
     "common_group": "Menu commun",
-    "doc_group": "Actions du document"
+    "doc_group": "Actions du document",
+    "find": "Rechercher",
+    "print": "Imprimer",
+    "document_properties": "Propriétés du document",
+    "zoom": "Zoom",
+    "zoom_in": "Zoom avant",
+    "zoom_out": "Zoom arrière",
+    "zoom_reset": "Réinitialiser"
   },
   "ad": {
     "sponsored_badge": "Sponsorisé",
@@ -446,7 +454,8 @@
     "histogram_bar_aria": "{label} : {total, number} lignes ({errors, number} ERROR, {warns, number} WARN)",
     "csv_col_stats_window_suffix": " (fenêtre {rows, number} lignes)",
     "export_failed": "Échec de l’exportation. Vérifiez le chemin cible et réessayez.",
-    "filter_indexing_partial": " (indexation)"
+    "filter_indexing_partial": " (indexation)",
+    "zoom_presets": "Préréglages de zoom"
   },
   "image_viewer": {
     "prev": "Précédent",
@@ -463,7 +472,7 @@
     "rotate_cw": "Rotation droite 90°",
     "flip_h": "Miroir H",
     "flip_v": "Miroir V",
-    "view_menu": "Affichage",
+    "view_menu": "Réglages d'affichage",
     "backdrop_heading": "Fond de toile",
     "backdrop_auto": "Selon le thème",
     "backdrop_neutral": "Gris neutre",
@@ -512,7 +521,9 @@
     "reset_view": "Réinitialiser la vue",
     "print_image": "Imprimer",
     "load_error": "Impossible d'afficher cette image. Le fichier est peut-être corrompu ou non pris en charge.",
-    "loading": "Chargement de l'image..."
+    "loading": "Chargement de l'image...",
+    "more_tools": "Plus d'outils d'image",
+    "zoom_presets": "Préréglages de zoom"
   },
   "epub_viewer": {
     "toc_toggle": "Sommaire",
@@ -647,16 +658,20 @@
     "page_progress_compact": "{current} / {total} · {percent}",
     "live_location": "{progress}, {title}",
     "live_location_page": "{location}, {page}",
-    "citation_format": "«\u00a0{text}\u00a0» — {title} ({chapter}) [{cfi}]",
+    "citation_format": "« {text} » — {title} ({chapter}) [{cfi}]",
     "prop_version_value": "EPUB {version}",
     "search_count_truncated": "{value}+",
     "setting_value": "{label} · {value}",
-    "value_px": "{value}\u00a0px",
+    "value_px": "{value} px",
     "split_chapter_fallback": "{index}. {id}",
     "footnote_heading": "{title} · {label}",
     "footnote_display": "Notes",
     "footnote_popup": "Fenêtre",
-    "footnote_inline": "Dans le texte"
+    "footnote_inline": "Dans le texte",
+    "more_tools": "Plus d'outils de lecture",
+    "fxl_zoom_presets": "Préréglages de zoom",
+    "fxl_actual_size": "100%",
+    "section_layout": "Mise en page"
   },
   "plugin": {
     "pdf_title": "Restaurer le moteur PDF intégré",
@@ -854,7 +869,12 @@
     "selection_stats": "{count} cellules · Somme {sum} · Moy. {avg}",
     "slide_list": "Liste des diapositives",
     "speaker_notes": "Notes du présentateur",
-    "present_mode": "Mode présentation"
+    "present_mode": "Mode présentation",
+    "more_tools": "Plus d'outils de document",
+    "zoom_in": "Zoom avant",
+    "zoom_out": "Zoom arrière",
+    "zoom_presets": "Préréglages de zoom",
+    "zoom_percent": "{zoom}%"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",

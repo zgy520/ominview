@@ -31,7 +31,8 @@
     "window_minimize": "Minimize",
     "window_maximize": "Maximize / Restore",
     "window_close": "Close",
-    "zen_exit": "Exit Zen (F11 / Esc)"
+    "zen_exit": "Exit Zen (F11 / Esc)",
+    "zen_mode": "Zen Mode"
   },
   "toolbar": {
     "open_file": "Open File",
@@ -81,7 +82,14 @@
     "copy_path": "Copy File Path",
     "path_copied": "Path Copied",
     "common_group": "Common Menu",
-    "doc_group": "Document Actions"
+    "doc_group": "Document Actions",
+    "find": "Find",
+    "print": "Print",
+    "document_properties": "Document Properties",
+    "zoom": "Zoom",
+    "zoom_in": "Zoom In",
+    "zoom_out": "Zoom Out",
+    "zoom_reset": "Reset"
   },
   "ad": {
     "sponsored_badge": "Sponsored",
@@ -446,7 +454,8 @@
     "histogram_bar_aria": "{label}: {total, number} lines ({errors, number} ERROR, {warns, number} WARN)",
     "csv_col_stats_window_suffix": " (viewport {rows, number} rows)",
     "export_failed": "Export failed. Check the target path and try again.",
-    "filter_indexing_partial": " (indexing)"
+    "filter_indexing_partial": " (indexing)",
+    "zoom_presets": "Zoom Presets"
   },
   "image_viewer": {
     "prev": "Prev",
@@ -463,7 +472,7 @@
     "rotate_cw": "Rotate Right",
     "flip_h": "Flip H",
     "flip_v": "Flip V",
-    "view_menu": "View",
+    "view_menu": "Display Adjustments",
     "backdrop_heading": "Canvas Backdrop",
     "backdrop_auto": "Match Theme",
     "backdrop_neutral": "Neutral Gray",
@@ -512,7 +521,9 @@
     "reset_view": "Reset View",
     "print_image": "Print",
     "load_error": "Unable to display this image. The file may be corrupted or unsupported.",
-    "loading": "Loading image..."
+    "loading": "Loading image...",
+    "more_tools": "More image tools",
+    "zoom_presets": "Zoom Presets"
   },
   "epub_viewer": {
     "toc_toggle": "Contents",
@@ -656,7 +667,11 @@
     "footnote_heading": "{title} · {label}",
     "footnote_display": "Footnotes",
     "footnote_popup": "Pop-up",
-    "footnote_inline": "In text"
+    "footnote_inline": "In text",
+    "more_tools": "More reading tools",
+    "fxl_zoom_presets": "Zoom Presets",
+    "fxl_actual_size": "100%",
+    "section_layout": "Page Layout"
   },
   "plugin": {
     "pdf_title": "Restore Bundled PDF Engine",
@@ -854,7 +869,12 @@
     "selection_stats": "{count} cells · Sum {sum} · Avg {avg}",
     "slide_list": "Slide List",
     "speaker_notes": "Speaker Notes",
-    "present_mode": "Presentation Mode"
+    "present_mode": "Presentation Mode",
+    "more_tools": "More document tools",
+    "zoom_in": "Zoom In",
+    "zoom_out": "Zoom Out",
+    "zoom_presets": "Zoom Presets",
+    "zoom_percent": "{zoom}%"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",

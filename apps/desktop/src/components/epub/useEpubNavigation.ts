@@ -13,6 +13,7 @@ import {
   isZoomResetShortcut,
   registerViewerKeyHandler,
 } from '../../utils/shortcut';
+import { emitZoomFeedback } from '../../utils/viewportFitRegistry';
 import { isElementNode, ownerDocumentOf } from './epubDom';
 import { captureVerticalLineAnchor, captureVisibleBlockIndex, DEFAULT_EPUB_FONT_SIZE } from './epubPagination';
 import type { EpubLoadChapter } from './useEpubChapterLoader';
@@ -67,11 +68,12 @@ export function useEpubNavigation({
     verticalStepMode,
     setVerticalStepMode,
     fontSize,
-    setFontSize,
+    stepFontSize,
+    applyFontSize,
     lineHeight,
     writingModeSourceRef,
     fxlSpreadEnabled,
-    setFxlZoom,
+    applyFxlZoom,
     stepFxlZoom,
   } = view;
   const {
@@ -411,18 +413,22 @@ export function useEpubNavigation({
       if (isZoomInShortcut(e)) {
         e.preventDefault();
         if (isFixedLayout) {
-          stepFxlZoom(1);
+          const next = stepFxlZoom(1);
+          emitZoomFeedback(`${Math.round(next * 100)}%`);
         } else {
-          setFontSize((prev) => Math.min(30, Math.max(12, prev + 1)));
+          const next = stepFontSize(1);
+          emitZoomFeedback(`${Math.round((next / DEFAULT_EPUB_FONT_SIZE) * 100)}%`);
         }
         return true;
       }
       if (isZoomOutShortcut(e)) {
         e.preventDefault();
         if (isFixedLayout) {
-          stepFxlZoom(-1);
+          const next = stepFxlZoom(-1);
+          emitZoomFeedback(`${Math.round(next * 100)}%`);
         } else {
-          setFontSize((prev) => Math.min(30, Math.max(12, prev - 1)));
+          const next = stepFontSize(-1);
+          emitZoomFeedback(`${Math.round((next / DEFAULT_EPUB_FONT_SIZE) * 100)}%`);
         }
         return true;
       }
@@ -430,9 +436,11 @@ export function useEpubNavigation({
         e.preventDefault();
         if (isFixedLayout) {
           const pref = useAppStore.getState().defaultFitMode;
-          setFxlZoom(pref === 'actual_size' ? 1.0 : 'fit');
+          const next = applyFxlZoom(pref === 'actual_size' ? 1.0 : 'fit');
+          emitZoomFeedback(next === 'fit' ? '100%' : `${Math.round(next * 100)}%`);
         } else {
-          setFontSize(DEFAULT_EPUB_FONT_SIZE);
+          const next = applyFontSize(DEFAULT_EPUB_FONT_SIZE);
+          emitZoomFeedback(`${Math.round((next / DEFAULT_EPUB_FONT_SIZE) * 100)}%`);
         }
         return true;
       }
@@ -562,7 +570,7 @@ export function useEpubNavigation({
         if (isFixedLayout) {
           stepFxlZoom(delta);
         } else {
-          setFontSize((prev) => Math.min(30, Math.max(12, prev + delta)));
+          stepFontSize(delta);
         }
       }
       return;

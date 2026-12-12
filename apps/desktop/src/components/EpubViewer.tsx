@@ -4,11 +4,13 @@ import { engineClient, rewriteEpubResourceUrls } from '../services/engineClient'
 import { useAppStore } from '../store/appStore';
 import { formatResourceUriLocation } from '../utils/resourceUri';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
+import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
 import { printReaderArticle } from '../utils/readerPrint';
 import { IconChevronLeft, IconChevronRight } from './Icons';
 import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { ViewerStatusItems } from './ShellSlots';
+import { ViewerStepper } from './ViewerStepper';
 import { EpubChapterStage } from './epub/EpubChapterStage';
 import { EpubFootnotePopover } from './epub/EpubFootnotePopover';
 import { EpubImageLightbox } from './epub/EpubImageLightbox';
@@ -19,7 +21,11 @@ import { EpubSplitPane } from './epub/EpubSplitPane';
 import { EpubTocSidebar } from './epub/EpubTocSidebar';
 import { EpubViewerMenu } from './epub/EpubViewerMenu';
 import { formatInteger, formatPercent } from './epub/epubFormat';
-import { computeBookProgressPercent, formatEpubCfi } from './epub/epubPagination';
+import {
+  DEFAULT_EPUB_FONT_SIZE,
+  computeBookProgressPercent,
+  formatEpubCfi,
+} from './epub/epubPagination';
 import { wrapEpubChapterHtml } from './epub/epubRoot';
 import { useEpubBookmarks } from './epub/useEpubBookmarks';
 import { useEpubChapterDecorations } from './epub/useEpubChapterDecorations';
@@ -269,6 +275,99 @@ export function EpubViewer({
       return true;
     });
   }, [searchOpen, closeSearch]);
+
+  const shellCtrlRef = useRef({
+    toggleFind: () => {},
+    print: handlePrintEpub,
+    openProperties: () => setPropertiesOpen(true),
+    isFixedLayout,
+    hasBook: Boolean(book),
+    hasChapter: Boolean(chapter),
+  });
+  shellCtrlRef.current = {
+    toggleFind: () => {
+      setSearchOpen((o) => {
+        const next = !o;
+        if (next) {
+          window.setTimeout(() => {
+            search.searchInputRef.current?.focus();
+          }, 0);
+        }
+        return next;
+      });
+    },
+    print: handlePrintEpub,
+    openProperties: () => setPropertiesOpen(true),
+    isFixedLayout,
+    hasBook: Boolean(book),
+    hasChapter: Boolean(chapter),
+  };
+
+  const isFxlFit = isFixedLayout && view.fxlZoom === 'fit';
+  const isFxlActual =
+    isFixedLayout && typeof view.fxlZoom === 'number' && Math.abs(view.fxlZoom - 1) < 0.01;
+  const hasBook = Boolean(book);
+  const hasChapter = Boolean(chapter);
+
+  useEffect(() => {
+    return registerViewportFitController(tab.doc_id, {
+      ...(isFixedLayout
+        ? {
+            fitPage: () => {
+              view.applyFxlZoom('fit');
+            },
+            actualSize: () => {
+              view.applyFxlZoom(1);
+            },
+            getActiveMode: () =>
+              view.fxlZoomRef.current === 'fit'
+                ? 'fit_page'
+                : Math.abs(view.fxlZoomRef.current - 1) < 0.01
+                  ? 'actual_size'
+                  : 'custom',
+            zoomIn: () => {
+              view.stepFxlZoom(1);
+            },
+            zoomOut: () => {
+              view.stepFxlZoom(-1);
+            },
+            resetZoom: () => {
+              view.applyFxlZoom('fit');
+            },
+            getZoomLabel: () => {
+              const cur = view.fxlZoomRef.current;
+              return cur === 'fit'
+                ? t('epub_viewer.fxl_zoom_fit_short')
+                : formatPercent(i18n.language, cur * 100);
+            },
+          }
+        : {
+            zoomIn: () => {
+              view.stepFontSize(1);
+            },
+            zoomOut: () => {
+              view.stepFontSize(-1);
+            },
+            resetZoom: () => {
+              view.applyFontSize(DEFAULT_EPUB_FONT_SIZE);
+            },
+            getZoomLabel: () =>
+              formatPercent(
+                i18n.language,
+                Math.round((view.fontSizeRef.current / DEFAULT_EPUB_FONT_SIZE) * 100),
+              ),
+          }),
+      toggleFind: () => shellCtrlRef.current.toggleFind(),
+      ...(hasChapter ? { print: () => shellCtrlRef.current.print() } : {}),
+      ...(hasBook
+        ? {
+            openProperties: () => shellCtrlRef.current.openProperties(),
+            propertiesLabelKey: 'epub_viewer.properties_title',
+          }
+        : {}),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.doc_id, isFixedLayout, hasBook, hasChapter, isFxlFit, isFxlActual, i18n.language, t]);
 
   const hasSidebar = Boolean(
     book && (book.toc.length > 0 || bookmarks.length > 0 || searchHits.length > 0),
@@ -672,22 +771,59 @@ export function EpubViewer({
         book={book}
         chapter={chapter}
         spineIndex={spineIndex}
-        isPaginated={isPaginated}
         isFixedLayout={isFixedLayout}
-        pageIndicatorLabel={pageIndicatorLabel}
+        isPaginated={isPaginated}
         loadChapter={loadChapter}
-        searchOpen={searchOpen}
-        setSearchOpen={setSearchOpen}
-        searchInputRef={search.searchInputRef}
-        onOpenProperties={() => setPropertiesOpen(true)}
-        onPrint={handlePrintEpub}
       />
 
-      {/* Document-Specific Bottom Status Items */}
+      {/* Document-Specific Bottom Status Items (Shared Stepper + Progress) */}
       <ViewerStatusItems>
         {book && (
           <>
-            <span className="ov-num font-mono text-[11px]">{chapterProgressLabel}</span>
+            {isPaginated || view.writingMode === 'vertical' ? (
+              <>
+                <ViewerStepper
+                  prevLabel={t('epub_viewer.prev_page')}
+                  nextLabel={t('epub_viewer.next_page')}
+                  label={pageIndicatorLabel}
+                  canPrev={Boolean(
+                    (isPaginated && pageIndex > 0) ||
+                      (chapter && chapter.prev_index !== null) ||
+                      view.writingMode === 'vertical',
+                  )}
+                  canNext={Boolean(
+                    (isPaginated && pageIndex < totalPages - 1) ||
+                      (chapter && chapter.next_index !== null) ||
+                      view.writingMode === 'vertical',
+                  )}
+                  onPrev={() => nav.stepPageOrChapter(-1)}
+                  onNext={() => nav.stepPageOrChapter(1)}
+                  prevTestId="epub-prev-page-btn"
+                  nextTestId="epub-next-page-btn"
+                />
+                <span className="ov-num font-mono text-[11px]">{chapterProgressLabel}</span>
+              </>
+            ) : (
+              <ViewerStepper
+                prevLabel={t('epub_viewer.prev_chapter')}
+                nextLabel={t('epub_viewer.next_chapter')}
+                label={chapterProgressLabel}
+                canPrev={Boolean(chapter && chapter.prev_index !== null)}
+                canNext={Boolean(chapter && chapter.next_index !== null)}
+                onPrev={() =>
+                  chapter?.prev_index !== null &&
+                  chapter &&
+                  void loadChapter(chapter.prev_index, 0, null, 'start')
+                }
+                onNext={() =>
+                  chapter?.next_index !== null &&
+                  chapter &&
+                  void loadChapter(chapter.next_index, 0, null, 'start')
+                }
+                prevTestId="epub-prev-chapter-btn"
+                nextTestId="epub-next-chapter-btn"
+              />
+            )}
             <span
               data-testid="epub-progress-percent"
               className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
