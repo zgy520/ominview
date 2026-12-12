@@ -1343,6 +1343,47 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     expect(screen.getByTestId('open-tab-535')).toHaveTextContent(LONG_FILE);
     assertNoLayoutViolations();
 
+    // Dragging a long-filename tab past threshold shows drop indicator without layout violations
+    const tabBar = screen.getByTestId('tab-bar');
+    const tab530 = screen.getByTestId('open-tab-530');
+    const tab531 = screen.getByTestId('open-tab-531');
+    const tab532 = screen.getByTestId('open-tab-532');
+    const makeRect = (left: number, right: number): DOMRect => ({
+      left,
+      right,
+      top: 0,
+      bottom: 36,
+      width: right - left,
+      height: 36,
+      x: left,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(tabBar, 'getBoundingClientRect').mockReturnValue(makeRect(0, 800));
+    [530, 531, 532, 533, 534, 535].forEach((id, idx) => {
+      vi.spyOn(screen.getByTestId(`open-tab-${id}`), 'getBoundingClientRect').mockReturnValue(
+        makeRect(idx * 160, (idx + 1) * 160),
+      );
+    });
+    expect(tab531).toBeInTheDocument();
+    expect(tab532).toBeInTheDocument();
+    fireEvent(
+      tab530,
+      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: 16 }),
+    );
+    fireEvent(
+      window,
+      new MouseEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: 400, clientY: 16 }),
+    );
+    expect(screen.getByTestId('tab-drop-indicator')).toBeInTheDocument();
+    expect(tab530).toHaveAttribute('data-dragging', 'true');
+    assertNoLayoutViolations();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent(
+      window,
+      new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 400, clientY: 16 }),
+    );
+
     // All-tabs switcher lists every long title + directory
     fireEvent.click(screen.getByTestId('tab-list-menu-btn'));
     expect(await screen.findByTestId('tab-overflow-popover')).toHaveTextContent(LONG_FILE);

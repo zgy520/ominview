@@ -43,6 +43,7 @@ export interface AppState {
   replaceTab: (oldDocId: number, newDoc: DocOpenResponse) => void;
   selectTab: (docId: number | null) => void;
   closeTab: (docId: number) => void;
+  reorderTab: (fromDocId: number, toIndex: number) => void;
   setViewerState: (docId: number, viewState: Record<string, unknown>) => void;
   setDocStartPerf: (docId: number, startPerfMs: number) => void;
   consumeDocStartPerf: (docId: number) => number | undefined;
@@ -153,6 +154,18 @@ export const useAppStore = create<AppState>((set) => ({
         viewerStates: restViewerStates,
         docStartPerf: restDocStartPerf,
       };
+    }),
+
+  reorderTab: (fromDocId, toIndex) =>
+    set((state) => {
+      const fromIndex = state.tabs.findIndex((t) => t.doc_id === fromDocId);
+      if (fromIndex < 0 || state.tabs.length <= 1) return state;
+      const clampedTo = Math.max(0, Math.min(state.tabs.length - 1, Math.trunc(toIndex)));
+      if (fromIndex === clampedTo) return state;
+      const nextTabs = [...state.tabs];
+      const [moved] = nextTabs.splice(fromIndex, 1);
+      nextTabs.splice(clampedTo, 0, moved);
+      return { tabs: nextTabs };
     }),
 
   setViewerState: (docId, viewState) =>

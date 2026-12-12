@@ -135,6 +135,7 @@ export function App() {
     replaceTab,
     selectTab,
     closeTab,
+    reorderTab,
     updateCanonicalHash,
   } = useAppStore.getState();
 
@@ -1436,6 +1437,7 @@ export function App() {
             tabMenuWrapRef={tabMenuWrapRef}
             onSelectTab={selectTab}
             onCloseTab={(docId) => void handleCloseTab(docId)}
+            onReorderTab={reorderTab}
             onCloseOtherTabs={() => void handleCloseOtherTabs()}
             onCloseAllTabs={() => void handleCloseAllTabs()}
             onToggleTabMenu={() => {

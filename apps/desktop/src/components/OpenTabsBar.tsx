@@ -5,12 +5,21 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileTypeBadgeIcon, IconClose } from './Icons';
 import type { DocOpenResponse } from '../types/engine';
 import { formatResourceUriLocation } from '../utils/resourceUri';
+import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
+import {
+  computeEdgeScrollDelta,
+  computeTabDropTarget,
+  TAB_DRAG_THRESHOLD_PX,
+  type TabDropTarget,
+  type TabRect,
+} from '../utils/tabReorder';
 
 interface OpenTabsBarProps {
   tabs: DocOpenResponse[];
@@ -19,6 +28,7 @@ interface OpenTabsBarProps {
   tabMenuWrapRef: RefObject<HTMLDivElement | null>;
   onSelectTab: (docId: number) => void;
   onCloseTab: (docId: number) => void;
+  onReorderTab?: (fromDocId: number, toIndex: number) => void;
   onCloseOtherTabs: () => void;
   onCloseAllTabs: () => void;
   onToggleTabMenu: () => void;
@@ -33,6 +43,21 @@ interface OverflowMetrics {
   thumbStartPct: number;
 }
 
+interface TabDragSession {
+  docId: number;
+  fromIndex: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  active: boolean;
+  dropTarget: TabDropTarget | null;
+}
+
+interface TabDragUiState {
+  draggingDocId: number;
+  dropTarget: TabDropTarget | null;
+}
+
 export function OpenTabsBar({
   tabs,
   activeDocId,
@@ -40,6 +65,7 @@ export function OpenTabsBar({
   tabMenuWrapRef,
   onSelectTab,
   onCloseTab,
+  onReorderTab,
   onCloseOtherTabs,
   onCloseAllTabs,
   onToggleTabMenu,
@@ -51,6 +77,16 @@ export function OpenTabsBar({
   const tabElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const revealPendingRef = useRef<boolean>(false);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const onReorderTabRef = useRef(onReorderTab);
+  onReorderTabRef.current = onReorderTab;
+  const dragSessionRef = useRef<TabDragSession | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const dragListenersCleanupRef = useRef<(() => void) | null>(null);
+  const [dragUi, setDragUi] = useState<TabDragUiState | null>(null);
   const [filterText, setFilterText] = useState('');
   const [overflow, setOverflow] = useState<OverflowMetrics>({
     canLeft: false,
@@ -197,6 +233,227 @@ export function OpenTabsBar({
 
   const hasOverflow = overflow.canLeft || overflow.canRight;
 
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const armSuppressClick = useCallback(() => {
+    suppressClickRef.current = true;
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+    }
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 0);
+  }, []);
+
+  const clearSuppressClick = useCallback(() => {
+    suppressClickRef.current = false;
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+  }, []);
+
+  const syncDragUi = useCallback((docId: number, dropTarget: TabDropTarget | null) => {
+    setDragUi((prev) => {
+      if (
+        prev &&
+        prev.draggingDocId === docId &&
+        prev.dropTarget?.insertSlot === dropTarget?.insertSlot &&
+        prev.dropTarget?.targetIndex === dropTarget?.targetIndex &&
+        Math.round(prev.dropTarget?.indicatorOffsetPx ?? -1) ===
+          Math.round(dropTarget?.indicatorOffsetPx ?? -1)
+      ) {
+        return prev;
+      }
+      return { draggingDocId: docId, dropTarget };
+    });
+  }, []);
+
+  const computeDropTargetAt = useCallback((fromIndex: number, clientX: number): TabDropTarget | null => {
+    const strip = stripRef.current;
+    if (!strip) return null;
+    const rects: TabRect[] = [];
+    for (const tab of tabsRef.current) {
+      const el = tabElsRef.current.get(tab.doc_id);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      rects.push({ docId: tab.doc_id, left: r.left, right: r.right });
+    }
+    const stripRect = strip.getBoundingClientRect();
+    const isRtl =
+      typeof window.getComputedStyle === 'function' &&
+      window.getComputedStyle(strip).direction === 'rtl';
+    return computeTabDropTarget({
+      rects,
+      fromIndex,
+      clientX,
+      stripLeft: stripRect.left,
+      stripRight: stripRect.right,
+      isRtl,
+    });
+  }, []);
+
+  const cleanupDrag = useCallback(() => {
+    dragListenersCleanupRef.current?.();
+    dragListenersCleanupRef.current = null;
+    stopAutoScroll();
+    dragSessionRef.current = null;
+    setDragUi(null);
+  }, [stopAutoScroll]);
+
+  const cancelDrag = useCallback(() => {
+    if (dragSessionRef.current?.active) {
+      armSuppressClick();
+    }
+    cleanupDrag();
+  }, [armSuppressClick, cleanupDrag]);
+
+  const finishDrag = useCallback(() => {
+    const session = dragSessionRef.current;
+    cleanupDrag();
+    if (session?.active) {
+      armSuppressClick();
+      if (session.dropTarget) {
+        onReorderTabRef.current?.(session.docId, session.dropTarget.targetIndex);
+      }
+    }
+  }, [armSuppressClick, cleanupDrag]);
+
+  const startAutoScrollLoop = useCallback(() => {
+    if (autoScrollRafRef.current !== null) return;
+    const step = () => {
+      autoScrollRafRef.current = null;
+      const session = dragSessionRef.current;
+      const strip = stripRef.current;
+      if (!session || !session.active || !strip || strip.scrollWidth <= strip.clientWidth + 1) {
+        return;
+      }
+      const stripRect = strip.getBoundingClientRect();
+      const delta = computeEdgeScrollDelta(session.lastX, stripRect.left, stripRect.right);
+      if (delta === 0) return;
+      const prevScrollLeft = strip.scrollLeft;
+      strip.scrollLeft += delta;
+      if (strip.scrollLeft !== prevScrollLeft) {
+        recomputeOverflow();
+      }
+      const nextDrop = computeDropTargetAt(session.fromIndex, session.lastX);
+      session.dropTarget = nextDrop;
+      syncDragUi(session.docId, nextDrop);
+      autoScrollRafRef.current = window.requestAnimationFrame(step);
+    };
+    autoScrollRafRef.current = window.requestAnimationFrame(step);
+  }, [computeDropTargetAt, recomputeOverflow, syncDragUi]);
+
+  useEffect(() => {
+    if (!dragUi) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      cancelDrag();
+      return true;
+    });
+  }, [dragUi, cancelDrag]);
+
+  useEffect(() => {
+    return () => {
+      dragListenersCleanupRef.current?.();
+      dragListenersCleanupRef.current = null;
+      stopAutoScroll();
+      clearSuppressClick();
+      dragSessionRef.current = null;
+    };
+  }, [stopAutoScroll, clearSuppressClick]);
+
+  const handleTabPointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>, docId: number, index: number) => {
+      if (!onReorderTabRef.current || tabsRef.current.length <= 1) return;
+      if (e.button !== 0 || e.isPrimary === false) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest?.('[data-tab-no-drag="true"]')) return;
+
+      clearSuppressClick();
+      cleanupDrag();
+
+      dragSessionRef.current = {
+        docId,
+        fromIndex: index,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        active: false,
+        dropTarget: null,
+      };
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        const session = dragSessionRef.current;
+        if (!session) return;
+        session.lastX = moveEvent.clientX;
+        if (!session.active) {
+          const dist = Math.hypot(
+            moveEvent.clientX - session.startX,
+            moveEvent.clientY - session.startY,
+          );
+          if (dist < TAB_DRAG_THRESHOLD_PX) return;
+          session.active = true;
+          window.getSelection?.()?.removeAllRanges?.();
+        }
+        const nextDrop = computeDropTargetAt(session.fromIndex, moveEvent.clientX);
+        session.dropTarget = nextDrop;
+        syncDragUi(session.docId, nextDrop);
+
+        const strip = stripRef.current;
+        if (strip && strip.scrollWidth > strip.clientWidth + 1) {
+          const stripRect = strip.getBoundingClientRect();
+          if (computeEdgeScrollDelta(moveEvent.clientX, stripRect.left, stripRect.right) !== 0) {
+            startAutoScrollLoop();
+          } else {
+            stopAutoScroll();
+          }
+        } else {
+          stopAutoScroll();
+        }
+      };
+
+      const onPointerUp = () => {
+        finishDrag();
+      };
+
+      const onPointerCancel = () => {
+        cancelDrag();
+      };
+
+      const onWindowBlur = () => {
+        cancelDrag();
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('blur', onWindowBlur);
+
+      dragListenersCleanupRef.current = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('blur', onWindowBlur);
+      };
+    },
+    [
+      cancelDrag,
+      cleanupDrag,
+      clearSuppressClick,
+      computeDropTargetAt,
+      finishDrag,
+      startAutoScrollLoop,
+      stopAutoScroll,
+      syncDragUi,
+    ],
+  );
+
   return (
     <div
       data-testid="open-tabs-container"
@@ -227,11 +484,21 @@ export function OpenTabsBar({
           ref={stripRef}
           data-testid="tab-bar"
           onScroll={recomputeOverflow}
-          className="ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto"
+          onClickCapture={(e) => {
+            if (suppressClickRef.current) {
+              e.preventDefault();
+              e.stopPropagation();
+              clearSuppressClick();
+            }
+          }}
+          className={`ov-tab-strip flex h-full min-w-0 flex-1 items-end overflow-x-auto ${
+            dragUi ? 'ov-tab-strip-dragging' : ''
+          }`}
           aria-label={t('app.name')}
         >
-          {tabMetaList.map(({ tab, loc }) => {
+          {tabMetaList.map(({ tab, loc }, index) => {
             const isActive = tab.doc_id === activeDocId;
+            const isDragging = dragUi?.draggingDocId === tab.doc_id;
             const tooltip = loc.directory
               ? `${tab.metadata.title}\n${loc.directory}`
               : tab.metadata.title;
@@ -244,6 +511,8 @@ export function OpenTabsBar({
                 }}
                 data-testid={`open-tab-${tab.doc_id}`}
                 data-active={isActive ? 'true' : 'false'}
+                data-dragging={isDragging ? 'true' : undefined}
+                onPointerDown={(e) => handleTabPointerDown(e, tab.doc_id, index)}
                 onClick={(e) => {
                   if (e.target === e.currentTarget) {
                     onSelectTab(tab.doc_id);
@@ -256,7 +525,9 @@ export function OpenTabsBar({
                     onCloseTab(tab.doc_id);
                   }
                 }}
-                className={`group ov-tab ${isActive ? 'ov-tab-active' : ''}`}
+                className={`group ov-tab ${isActive ? 'ov-tab-active' : ''} ${
+                  isDragging ? 'ov-tab-dragging' : ''
+                }`}
               >
                 <button
                   type="button"
@@ -280,6 +551,7 @@ export function OpenTabsBar({
                 </button>
                 <button
                   type="button"
+                  data-tab-no-drag="true"
                   aria-label={t('toolbar.close_tab')}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -295,6 +567,16 @@ export function OpenTabsBar({
             );
           })}
         </nav>
+
+        {dragUi?.dropTarget && (
+          <div
+            aria-hidden="true"
+            data-testid="tab-drop-indicator"
+            data-insert-slot={dragUi.dropTarget.insertSlot}
+            className="ov-tab-drop-indicator pointer-events-none"
+            style={{ insetInlineStart: `${dragUi.dropTarget.indicatorOffsetPx}px` }}
+          />
+        )}
 
         {overflow.canRight && (
           <div

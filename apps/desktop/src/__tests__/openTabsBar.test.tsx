@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { OpenTabsBar } from '../components/OpenTabsBar';
 import { initI18nWithManifest } from '../i18n';
 import type { DocOpenResponse } from '../types/engine';
+import { computeEdgeScrollDelta, computeTabDropTarget } from '../utils/tabReorder';
 
 function makeTab(id: number, title: string, dir = 'D:/docs'): DocOpenResponse {
   const ext = title.includes('.') ? title.slice(title.lastIndexOf('.') + 1) : 'txt';
@@ -243,5 +244,254 @@ describe('OpenTabsBar overflow scrolling, wheel support, and searchable All-Tabs
     fireEvent.scroll(strip);
     await new Promise((r) => setTimeout(r, 30));
     expect(strip.scrollLeft).toBe(700);
+  });
+});
+
+function mockRect(left: number, right: number): DOMRect {
+  return {
+    left,
+    right,
+    top: 0,
+    bottom: 36,
+    width: right - left,
+    height: 36,
+    x: left,
+    y: 0,
+    toJSON: () => ({}),
+  };
+}
+
+function dispatchPointer(
+  target: Element | Node | Document | Window,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  clientX: number,
+  clientY: number,
+  button = 0,
+) {
+  fireEvent(
+    target,
+    new MouseEvent(type, { bubbles: true, cancelable: true, button, clientX, clientY }),
+  );
+}
+
+describe('tabReorder geometry helpers and OpenTabsBar drag-to-reorder', () => {
+  it('computes LTR and RTL drop slots, no-op zones, and edge scroll deltas', () => {
+    const ltrRects = [
+      { docId: 1, left: 0, right: 100 },
+      { docId: 2, left: 100, right: 200 },
+      { docId: 3, left: 200, right: 300 },
+    ];
+
+    // Dragging tab 0 onto right half of tab 1 -> insertSlot 2, targetIndex 1
+    expect(
+      computeTabDropTarget({
+        rects: ltrRects,
+        fromIndex: 0,
+        clientX: 175,
+        stripLeft: 0,
+        stripRight: 400,
+      }),
+    ).toEqual({ insertSlot: 2, targetIndex: 1, indicatorOffsetPx: 199 });
+
+    // Dragging tab 0 onto left half of tab 1 -> adjacent no-op (insertSlot === 1)
+    expect(
+      computeTabDropTarget({
+        rects: ltrRects,
+        fromIndex: 0,
+        clientX: 120,
+        stripLeft: 0,
+        stripRight: 400,
+      }),
+    ).toBeNull();
+
+    // Dragging tab 2 onto far left -> insertSlot 0, targetIndex 0, clamped at 0
+    expect(
+      computeTabDropTarget({
+        rects: ltrRects,
+        fromIndex: 2,
+        clientX: -10,
+        stripLeft: 0,
+        stripRight: 400,
+      }),
+    ).toEqual({ insertSlot: 0, targetIndex: 0, indicatorOffsetPx: 0 });
+
+    // RTL ordering: tab 0 is rightmost (300..400), tab 1 is 200..300, tab 2 is 100..200
+    const rtlRects = [
+      { docId: 1, left: 300, right: 400 },
+      { docId: 2, left: 200, right: 300 },
+      { docId: 3, left: 100, right: 200 },
+    ];
+    // Dragging tab 0 (rightmost) past midpoint of tab 1 toward left half (clientX=225) -> insertSlot 2, targetIndex 1
+    expect(
+      computeTabDropTarget({
+        rects: rtlRects,
+        fromIndex: 0,
+        clientX: 225,
+        stripLeft: 0,
+        stripRight: 400,
+        isRtl: true,
+      }),
+    ).toEqual({ insertSlot: 2, targetIndex: 1, indicatorOffsetPx: 199 });
+
+    // Edge scroll zones
+    expect(computeEdgeScrollDelta(180, 0, 400)).toBe(0);
+    expect(computeEdgeScrollDelta(0, 0, 400)).toBe(-12);
+    expect(computeEdgeScrollDelta(400, 0, 400)).toBe(12);
+    expect(computeEdgeScrollDelta(10, 0, 50)).toBe(0);
+  });
+
+  it('reorders tabs after/before target, respects 5px threshold, preserves selection on drag, and cancels on Escape', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const tabs = [
+      makeTab(1, 'A.txt'),
+      makeTab(2, 'B.txt'),
+      makeTab(3, 'C.txt'),
+    ];
+    const onSelectTab = vi.fn();
+    const onReorderTab = vi.fn();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={tabs}
+          activeDocId={2}
+          tabMenuOpen={false}
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={onSelectTab}
+          onCloseTab={vi.fn()}
+          onReorderTab={onReorderTab}
+          onCloseOtherTabs={vi.fn()}
+          onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()}
+          onCloseTabMenu={vi.fn()}
+          onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    const strip = screen.getByTestId('tab-bar');
+    const tabA = screen.getByTestId('open-tab-1');
+    const tabB = screen.getByTestId('open-tab-2');
+    const tabC = screen.getByTestId('open-tab-3');
+
+    vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(mockRect(0, 400));
+    vi.spyOn(tabA, 'getBoundingClientRect').mockReturnValue(mockRect(0, 100));
+    vi.spyOn(tabB, 'getBoundingClientRect').mockReturnValue(mockRect(100, 200));
+    vi.spyOn(tabC, 'getBoundingClientRect').mockReturnValue(mockRect(200, 300));
+
+    // 1. Drag inactive tab A onto right half of tab B -> inserts after B (targetIndex 1)
+    dispatchPointer(tabA, 'pointerdown', 40, 16);
+    dispatchPointer(window, 'pointermove', 175, 16);
+    expect(tabA).toHaveAttribute('data-dragging', 'true');
+    const indicator1 = screen.getByTestId('tab-drop-indicator');
+    expect(indicator1).toHaveAttribute('data-insert-slot', '2');
+    dispatchPointer(window, 'pointerup', 175, 16);
+    // Synthetic click immediately following drag is swallowed so activeDocId is not changed
+    fireEvent.click(tabA);
+    expect(onReorderTab).toHaveBeenCalledWith(1, 1);
+    expect(onSelectTab).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('tab-drop-indicator')).not.toBeInTheDocument();
+
+    // After the micro-tick expires, clicking tab A normally selects it
+    await new Promise((r) => setTimeout(r, 10));
+    fireEvent.click(tabA);
+    expect(onSelectTab).toHaveBeenCalledWith(1);
+
+    onReorderTab.mockClear();
+    onSelectTab.mockClear();
+
+    // 2. Drag tab C onto left half of tab B -> inserts before B (targetIndex 1)
+    dispatchPointer(tabC, 'pointerdown', 240, 16);
+    dispatchPointer(window, 'pointermove', 125, 16);
+    expect(screen.getByTestId('tab-drop-indicator')).toHaveAttribute('data-insert-slot', '1');
+    dispatchPointer(window, 'pointerup', 125, 16);
+    expect(onReorderTab).toHaveBeenCalledWith(3, 1);
+
+    onReorderTab.mockClear();
+
+    // 3. Drag tab C to far left -> targetIndex 0; drag tab A to far right -> targetIndex 2
+    dispatchPointer(tabC, 'pointerdown', 240, 16);
+    dispatchPointer(window, 'pointermove', 10, 16);
+    expect(screen.getByTestId('tab-drop-indicator')).toHaveAttribute('data-insert-slot', '0');
+    dispatchPointer(window, 'pointerup', 10, 16);
+    expect(onReorderTab).toHaveBeenCalledWith(3, 0);
+
+    onReorderTab.mockClear();
+    dispatchPointer(tabA, 'pointerdown', 40, 16);
+    dispatchPointer(window, 'pointermove', 290, 16);
+    expect(screen.getByTestId('tab-drop-indicator')).toHaveAttribute('data-insert-slot', '3');
+    dispatchPointer(window, 'pointerup', 290, 16);
+    expect(onReorderTab).toHaveBeenCalledWith(1, 2);
+
+    onReorderTab.mockClear();
+
+    // 4. Movement < 5px does not enter drag state; click selects normally
+    dispatchPointer(tabA, 'pointerdown', 40, 16);
+    dispatchPointer(window, 'pointermove', 43, 17);
+    expect(tabA).not.toHaveAttribute('data-dragging');
+    expect(screen.queryByTestId('tab-drop-indicator')).not.toBeInTheDocument();
+    dispatchPointer(window, 'pointerup', 43, 17);
+    fireEvent.click(tabA);
+    expect(onReorderTab).not.toHaveBeenCalled();
+    expect(onSelectTab).toHaveBeenCalledWith(1);
+
+    onReorderTab.mockClear();
+
+    // 5. Pointer down on close button does not initiate drag
+    const closeBtn = tabA.querySelectorAll('button')[1];
+    dispatchPointer(closeBtn, 'pointerdown', 90, 16);
+    dispatchPointer(window, 'pointermove', 250, 16);
+    expect(tabA).not.toHaveAttribute('data-dragging');
+    dispatchPointer(window, 'pointerup', 250, 16);
+    expect(onReorderTab).not.toHaveBeenCalled();
+
+    // 6. Dropping on adjacent no-op half hides indicator and does not reorder
+    dispatchPointer(tabA, 'pointerdown', 40, 16);
+    dispatchPointer(window, 'pointermove', 120, 16);
+    expect(tabA).toHaveAttribute('data-dragging', 'true');
+    expect(screen.queryByTestId('tab-drop-indicator')).not.toBeInTheDocument();
+    dispatchPointer(window, 'pointerup', 120, 16);
+    expect(onReorderTab).not.toHaveBeenCalled();
+
+    // 7. Escape cancels an active drag
+    dispatchPointer(tabA, 'pointerdown', 40, 16);
+    dispatchPointer(window, 'pointermove', 260, 16);
+    expect(screen.getByTestId('tab-drop-indicator')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(tabA).not.toHaveAttribute('data-dragging');
+    expect(screen.queryByTestId('tab-drop-indicator')).not.toBeInTheDocument();
+    dispatchPointer(window, 'pointerup', 260, 16);
+    expect(onReorderTab).not.toHaveBeenCalled();
+  });
+
+  it('does not initiate drag when only a single tab is open', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onReorderTab = vi.fn();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <OpenTabsBar
+          tabs={[makeTab(1, 'Solo.txt')]}
+          activeDocId={1}
+          tabMenuOpen={false}
+          tabMenuWrapRef={createRef<HTMLDivElement>()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onReorderTab={onReorderTab}
+          onCloseOtherTabs={vi.fn()}
+          onCloseAllTabs={vi.fn()}
+          onToggleTabMenu={vi.fn()}
+          onCloseTabMenu={vi.fn()}
+          onOpenContextMenu={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    const tab = screen.getByTestId('open-tab-1');
+    dispatchPointer(tab, 'pointerdown', 20, 16);
+    dispatchPointer(window, 'pointermove', 120, 16);
+    expect(tab).not.toHaveAttribute('data-dragging');
+    dispatchPointer(window, 'pointerup', 120, 16);
+    expect(onReorderTab).not.toHaveBeenCalled();
   });
 });

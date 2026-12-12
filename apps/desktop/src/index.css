@@ -354,6 +354,30 @@ body,
   display: none;
 }
 
+.ov-tab-strip-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.ov-tab-strip-dragging .ov-tab,
+.ov-tab-strip-dragging button {
+  cursor: grabbing;
+}
+
+.ov-tab-dragging {
+  opacity: 0.45;
+}
+
+.ov-tab-drop-indicator {
+  position: absolute;
+  inset-block: 4px 1px;
+  z-index: 25;
+  width: 2px;
+  border-radius: 9999px;
+  background-color: var(--ov-log-info);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ov-log-info) 35%, transparent);
+}
+
 .ov-tab-fade-start {
   background: linear-gradient(to right, var(--ov-surface) 18%, transparent);
 }

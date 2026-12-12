@@ -387,4 +387,182 @@ describe('Full workspace session & per-file view state restoration', () => {
       expect.objectContaining({ open_uris: [tabB.uri], active_uri: tabB.uri }),
     );
   });
+
+  it('reordering tabs preserves active viewer without remounting, updates Ctrl+1..9 order, and persists workspace_session', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+
+    const tabA: DocOpenResponse = {
+      doc_id: 901,
+      file_id: 'f-order-a',
+      uri: 'file:///D:/docs/order-a.log',
+      viewer_kind: 'text',
+      capabilities: {
+        read: true,
+        search: true,
+        outline: false,
+        text_extract: true,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'order-a.log', mime_or_ext: 'log', size_bytes: 512 },
+      fast_fingerprint: 'fp-order-a',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 2,
+    };
+
+    const tabB: DocOpenResponse = {
+      doc_id: 902,
+      file_id: 'f-order-b',
+      uri: 'file:///D:/docs/order-b.png',
+      viewer_kind: 'image',
+      capabilities: {
+        read: true,
+        search: false,
+        outline: false,
+        text_extract: false,
+        edit: false,
+        export: false,
+      },
+      metadata: { title: 'order-b.png', mime_or_ext: 'png', size_bytes: 1024 },
+      fast_fingerprint: 'fp-order-b',
+      canonical_key: null,
+      last_anchor: null,
+      zoom_scale: 1,
+      view_state: null,
+      open_ms: 3,
+    };
+
+    vi.spyOn(engineClient, 'docListRecent').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'prefsGet').mockImplementation(async (key) => {
+      if (key === 'workspace_session') {
+        return {
+          open_uris: [tabA.uri, tabB.uri],
+          active_uri: tabA.uri,
+        } as never;
+      }
+      return null;
+    });
+    const prefsSetSpy = vi.spyOn(engineClient, 'prefsSet').mockResolvedValue();
+    vi.spyOn(engineClient, 'docOpen').mockImplementation(async (uri) => {
+      if (uri === tabA.uri) return tabA;
+      return tabB;
+    });
+    const textInfoSpy = vi.spyOn(engineClient, 'textGetInfo').mockResolvedValue({
+      encoding: 'UTF-8',
+      detected_encoding: 'UTF-8',
+      supported_encodings: ['UTF-8'],
+      total_lines: 2,
+      indexing_complete: true,
+      is_markdown: false,
+      is_csv: false,
+      file_size: 100,
+    });
+    vi.spyOn(engineClient, 'textReadViewport').mockResolvedValue({
+      start_line: 0,
+      total_lines: 2,
+      indexing_complete: true,
+      lines: [
+        { line_number: 0, byte_offset: 0, text: 'hello', truncated: false, total_line_bytes: 5 },
+      ],
+    });
+    vi.spyOn(engineClient, 'imageGetInfo').mockResolvedValue({
+      width: 64,
+      height: 64,
+      format: 'png',
+      color_space: 'RGBA8',
+      color_profile: null,
+      bit_depth: 8,
+      has_alpha: true,
+      file_size: 1024,
+      is_animated: false,
+      is_svg: false,
+      is_tiled: false,
+      tile_size: 0,
+      tile_cols: 0,
+      tile_rows: 0,
+      preview_width: 64,
+      preview_height: 64,
+      exif: {
+        orientation: 1,
+        camera_make: null,
+        camera_model: null,
+        lens_model: null,
+        date_time: null,
+        exposure_time: null,
+        f_number: null,
+        iso: null,
+        focal_length: null,
+        gps_coords: null,
+      },
+    });
+    vi.spyOn(engineClient, 'imageListSiblings').mockResolvedValue([]);
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <App />
+      </I18nextProvider>,
+    );
+
+    const strip = await screen.findByTestId('tab-bar');
+    const tabAEl = await screen.findByTestId('open-tab-901');
+    const tabBEl = await screen.findByTestId('open-tab-902');
+    expect(await screen.findByTestId('log-line-0')).toBeInTheDocument();
+    const initialInfoCalls = textInfoSpy.mock.calls.length;
+
+    const makeRect = (left: number, right: number): DOMRect => ({
+      left,
+      right,
+      top: 0,
+      bottom: 36,
+      width: right - left,
+      height: 36,
+      x: left,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(makeRect(0, 400));
+    vi.spyOn(tabAEl, 'getBoundingClientRect').mockReturnValue(makeRect(0, 120));
+    vi.spyOn(tabBEl, 'getBoundingClientRect').mockReturnValue(makeRect(120, 240));
+
+    // Drag inactive tab B before active tab A
+    fireEvent(
+      tabBEl,
+      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 180, clientY: 16 }),
+    );
+    fireEvent(
+      window,
+      new MouseEvent('pointermove', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 16 }),
+    );
+    expect(screen.getByTestId('tab-drop-indicator')).toHaveAttribute('data-insert-slot', '0');
+    fireEvent(
+      window,
+      new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 16 }),
+    );
+
+    // Order updated, activeDocId preserved, active viewer not remounted
+    expect(useAppStore.getState().tabs.map((tb) => tb.doc_id)).toEqual([902, 901]);
+    expect(useAppStore.getState().activeDocId).toBe(901);
+    expect(textInfoSpy.mock.calls.length).toBe(initialInfoCalls);
+
+    // Persisted workspace_session reflects new tab order
+    await waitFor(() => {
+      expect(prefsSetSpy).toHaveBeenCalledWith(
+        'workspace_session',
+        expect.objectContaining({
+          open_uris: [tabB.uri, tabA.uri],
+          active_uri: tabA.uri,
+        }),
+      );
+    });
+
+    // Ctrl+1 selects the new first tab (902)
+    fireEvent.keyDown(window, { key: '1', ctrlKey: true });
+    expect(useAppStore.getState().activeDocId).toBe(902);
+  });
 });
