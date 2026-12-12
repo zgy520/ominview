@@ -3,7 +3,11 @@ name = "omniview-viewer-office"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+ipc-contract = ["dep:ts-rs", "omniview-core/ipc-contract"]
+
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 omniview-core.workspace = true
 calamine.workspace = true
 zip.workspace = true

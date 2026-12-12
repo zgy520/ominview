@@ -11,16 +11,18 @@
 - 搜索参数、`FilterCombineMode` 与 `TextIndexCompleted` 仍属于文本查看器；过滤、时间分析、Minimap、JSON、摘录的请求及响应属于 `omniview-ext-text-insights`，复用已批准的默认关闭 `ipc-contract` feature，不将扩展类型移入 core。
 - PDF DTO：`PdfPageMetric`、`PdfOutlineItem`、`PdfDocumentMetadata`、`PdfAttachmentItem`、`PdfDocumentInfo`、`PdfLinkTarget`、`PdfPageLink`、`PdfPageAnnotation`、`PdfDocumentAnnotationItem`、`PdfContentBox`、`PdfTextSpan`、`PdfSearchMatchRect`、`PdfSearchMatch`、`PdfSearchResponse`、`PdfSearchProgress`（含 `TOPIC`）、`UnlockArgs`、`PrefetchPagesArgs`、`PageIndexArgs`、`PdfSearchArgs`、`PdfSearchDetailedArgs` 和 `GET_INFO_ACTION`／`LIST_ALL_ANNOTATIONS_ACTION` 属于 `omniview-viewer-pdf`，通过可选 `ipc-contract` feature 导出。生成器同样通过生产处理函数签名约束 `PdfActionMap` 的请求与响应类型。
 - 图片与 Provider DTO：`ImageExifMetadata`、`ImageDocumentInfo`、`ImageSiblingItem`、`ImagePrefetchArgs` 与 `GET_INFO_ACTION`／`LIST_SIBLINGS_ACTION` 属于 `omniview-viewer-image`（`exif_meta.rs`、`session.rs`、`provider.rs`），通过可选 `ipc-contract` feature 导出。生成器通过 `ImageViewerSession::get_info`、`ImageViewerSession::list_siblings` 与 `ImageViewerProvider::prefetch_args` 的签名约束 `ImageActionMap` 与 `ImageProviderActionMap`。
+- Office DTO：`OfficeKind`、`SheetMeta`、`SheetRangeResponse`、`DocxOutlineItem`、`PptxSlideSummary`、`PptxSlideContent`、`OfficeDocumentInfo`、`SheetRangeArgs`、`GetSlideArgs` 与 `GET_INFO_ACTION` 属于 `omniview-viewer-office`（`lib.rs`、`session.rs`），通过可选 `ipc-contract` feature 导出。生成器通过 `OfficeViewerSession::info`、`OfficeViewerSession::read_sheet_range_args` 与 `OfficeViewerSession::get_slide_args` 约束 `OfficeActionMap`。
 - 生成与测试服务：`crates/omniview-wiring/examples/ipc_contract.rs`。仅在 `ipc-contract` feature 开启时编译，提供 `--write`、只读的 `--check` 及测试用 `--serve` JSON-lines 传输；`Host::bundled_resource_dir_uri()` 指向本地已校验 `apps/desktop/src-tauri/resources` 中的 `pdfium.dll`。
-- 生成产物：`apps/desktop/src/generated/core.ts`、`text.ts`、`insights.ts`、`pdf.ts`、`image.ts`、`fixtures.ts`；前五者用于客户端，fixtures 由 Rust 真实 serde 序列化并作为 TypeScript `satisfies` 样例检查。
+- 生成产物：`apps/desktop/src/generated/core.ts`、`text.ts`、`insights.ts`、`pdf.ts`、`image.ts`、`office.ts`、`fixtures.ts`；前六者用于客户端，fixtures 由 Rust 真实 serde 序列化并作为 TypeScript `satisfies` 样例检查。
 - 桌面保存与 PDF 壳命令 DTO 与实际适配器：文本保存摘录位于 `apps/desktop/src-tauri/src/commands/text_excerpt.rs`（`commands/text.rs` 负责调度及原生对话框）；PDF 附件保存／打开与打印位于 `apps/desktop/src-tauri/src/commands/pdf.rs` 与 `src/print.rs`（`PdfAttachmentArgs`、`PdfPrintDocumentArgs`、`PdfPrintResult`、`save_attachment_with`、`open_attachment_in_dir`、`print_document_with`）。开发期入口 `examples/ipc_desktop_contract.rs` 调用同壳的 `src/ipc_contract.rs`，导出 `src/generated/desktop/text.ts` 与 `src/generated/desktop/pdf.ts`，wiring 无桌面反向依赖。
-- 客户端：`docClient` 的打开及 8 个通用命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`，`providerInvoke` 使用 `CORE_COMMANDS.providerInvoke` 保留插件动态 JSON 通道；文本客户端、PDF 客户端（10 个 `doc_invoke` 方法及 `decodePdfSearchProgress`、3 个桌面壳命令）及图片客户端（`imageClient` 2 个 `doc_invoke` 方法与 `imagePrefetch`）经 `contractClient.invokeDocumentAction`／`invokeProviderAction`／`invokeDesktopCommand` 从 action／command 推断载荷与返回类型，`types/image.ts` 直接重导出 `generated/image.ts` 的 wire 类型，对组件暴露的既有方法名、参数及非 Tauri fallback 保持不变。
+- 客户端：`docClient` 的打开及 8 个通用命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`，`providerInvoke` 使用 `CORE_COMMANDS.providerInvoke` 保留插件动态 JSON 通道；文本客户端、PDF 客户端（10 个 `doc_invoke` 方法及 `decodePdfSearchProgress`、3 个桌面壳命令）、图片客户端（`imageClient` 2 个 `doc_invoke` 方法与 `imagePrefetch`）及 Office 客户端（`officeClient` 3 个 `doc_invoke` 方法）经 `contractClient.invokeDocumentAction`／`invokeProviderAction`／`invokeDesktopCommand` 从 action／command 推断载荷与返回类型，`types/image.ts` 与 `types/office.ts` 各自重导出对应生成 wire 类型，对组件暴露的既有方法名、参数及非 Tauri fallback 保持不变。
 - 回归：`ipcContract.test.ts` 使用真实客户端和真实无头引擎，只替换 Tauri 的运输入口。测试用 Node 子进程通信放在 support 的 `.mjs` 中，其小型 `.d.mts` 声明仅描述进程桥，不复制 IPC DTO。
 - `ipcInsightsContract.test.ts` 覆盖搜索与洞察。测试服务将实际 `EventSink` 事件暂存，通过测试专用 `contract.take_events` 排空，再经 Tauri 的事件运输 mock 送入真实 `systemClient.onEngineEvent`；用实际任务注册表判断搜索任务释放，不假设搜索具有完成事件。
 - `ipcDesktopContract.test.ts` 调用真实 `textSaveExcerptFile`／`pdfSaveAttachment`／`pdfOpenAttachment`／`pdfPrintDocument` → `invokeDesktopCommand` → 桌面测试桥，执行真实引擎摘录／`read_doc_asset`（附件头与打印 BGRA 光栅）与生产适配器。仅运输、原生选择器与 Win32 打印对话框替换为固定沙箱探针；输出位置与打印模式只能从固定沙箱选择，验证写入内容、临时目录随 `doc_close` 清理及加密打印权限拦截。
 - `ipcDocumentContract.test.ts` 每个用例独享真实 SQLite 沙箱；测试专用 `contract.restart_engine` 释放并重建引擎，复用同一数据库校验持久化。任务探针持有真实注册的 `CancelToken`，用于确定性验证客户端取消活跃任务、重复取消、预取消及请求 ID 隔离；全部探针仅存在于开发生成器。
 - `ipcPdfContract.test.ts` 调用真实 `pdfClient` → `invokeDocumentAction` → 真实无头引擎与已校验 `pdfium.dll`，覆盖富媒体 PDF、RC4-40 加密解锁、旋转与裁边页、内外链、页批注与全文档批注及预取消、预取空数组短路与 serde 默认值、`pdf.search_detailed` 批次进度事件（`decodePdfSearchProgress`）、大小写／整词／扫描件无文本、预取消隔离、`pdf.search` 异步 `SearchHitBatch`、畸形参数错误以及非 Tauri fallback。
 - `ipcImageContract.test.ts` 调用真实 `imageClient` → `invokeDocumentAction`／`invokeProviderAction` → 真实无头引擎与图片查看器，覆盖透明 PNG、含 EXIF 与方位角旋转的 JPEG、动画 GIF、SVG、`image.list_siblings` 过滤非图片文件与 nullable 大小/时间、`provider_invoke` 下 `image.prefetch` 空数组短路、缺省 `requestId`/`payload`、预取后打开、未知 Provider／动作／畸形参数错误以及非 Tauri fallback。
+- `ipcOfficeContract.test.ts` 调用真实 `officeClient` → `invokeDocumentAction` → 真实无头引擎与 Office 查看器，覆盖多工作表 XLSX（中文文本、公式缓存值、布尔值、日期序列号、浮点、稀疏空单元格、错误单元、切片边界与越界工作表）、DOCX（大纲、清洗后 HTML、外链与 `data-ov-media` 嵌入图片占位、无 `<script>` 标签）、PPTX（比例、目录、单页内容及越界错误）、旧版 `.doc` `legacy_unsupported` 边界、损坏文档 `CORRUPTED_DOCUMENT` 及畸形参数错误。
 
 ### 迁移进度
 
@@ -57,8 +59,9 @@
 | `pdf_save_attachment` / `pdf_open_attachment` / `pdf_print_document`（桌面壳） | 扁平 camelCase 请求；保存取消返回 `false`；打开附件服务端必返 URI 字符串（客户端 `null` 仅来自非 Tauri fallback）并随 `doc_close` 清理临时目录；打印校验加密权限并返回 `PdfPrintResult` |
 | `image.get_info` / `image.list_siblings`（M4） | 客户端发送 `null`；`has_alpha`、`color_profile`、`bit_depth`、`lens_model`、`gps_coords`、`size_bytes`、`modified_at` 均由 Rust 总是序列化（含 nullable `null`）；列出同目录图片并排除非图片文件 |
 | `provider_invoke` / `image.prefetch`（M4） | `ProviderInvokeArgs` 兼容 `payload`/`requestId` 省略或 `null`；`image.prefetch` 接收 `{ uris }` 并返回 `null`；客户端空数组及非 Tauri 短路；未知 Provider 与未知动作返回 `UNSUPPORTED_FORMAT` |
+| `office.get_info` / `office.sheet_range` / `office.get_slide`（M5） | `office.get_info` 发送 `null` 并必返全部字段（含 nullable `docx_html`）；`office.sheet_range` 与 `office.get_slide` 使用 snake_case 必传整型参数；嵌入图片走 `omniview-asset://`，当前 HTML 字符串按确认的方案 A 保留在 JSON 响应中 |
 
-通用文档与 Provider 10 个命令（包含 `doc_open` 与 `provider_invoke`）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）、图片 `doc_invoke` 的 2 个动作与 `image.prefetch`（M4）及文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）现已迁移。待后续处理的是 Office/EPUB 动作及其他壳命令。Markdown HTML 及图片预览／缩略图／瓦片保持二进制资产通道。普通前端界面状态不交给生成器。
+通用文档与 Provider 10 个命令（包含 `doc_open` 与 `provider_invoke`）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）、图片 `doc_invoke` 的 2 个动作与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 3 个动作（M5）及文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）现已迁移。待后续处理的是 EPUB 动作及其他壳命令。Markdown HTML、图片预览／缩略图／瓦片以及 Office 嵌入媒体保持二进制资产通道。普通前端界面状态不交给生成器。
 
 ## 更新方式
 
@@ -73,7 +76,7 @@ pnpm --dir apps/desktop test
 
 先修改 Rust DTO，再显式生成并审阅 `.ts` 差异；生成产物与代码一起提交。`ipc:check` 不修文件，发现缺失、变更或遗留 `.ts` 产物会返回非零。比较时仅规范化 CRLF/LF，避免 Windows 换行造成假差异。`pnpm test` 先执行此检查，CI 和发布工作流沿用该命令；直接执行 `vitest` 只运行测试，不代替生成检查。
 
-`ipc:generate` / `ipc:check` 依次运行无头与桌面两个生成器。无头生成器拥有 `generated/` 顶层的 6 份产物，桌面生成器独立校验 `generated/desktop/` 中的 2 份产物（`text.ts`、`pdf.ts`）；任一失败都会阻断后续测试。桌面生成器需本机可构建桌面壳，但运行生成器不启动 GUI。
+`ipc:generate` / `ipc:check` 依次运行无头与桌面两个生成器。无头生成器拥有 `generated/` 顶层的 7 份产物，桌面生成器独立校验 `generated/desktop/` 中的 2 份产物（`text.ts`、`pdf.ts`）；任一失败都会阻断后续测试。桌面生成器需本机可构建桌面壳，但运行生成器不启动 GUI。
 
 生成器自身的 lint 和无写入／漂移检测测试：
 
@@ -105,7 +108,14 @@ cargo test -p omniview-desktop --features ipc-contract
   - 通用文档覆盖最近文件空列表／数量限制／URI、完整状态与迟到保存的引擎重启恢复、缺省／null 保留、任意 wire JSON 和跨格式锚点、书签更新去重／预览失效／删除布尔值及清空数量／重启后不复活、关闭幂等与未知文档错误、真实活跃任务取消、非法请求和浏览器 fallback。nullable 元数据样例由 Rust serde 生成。
 - PDF M1/M2 校验：`PdfDocumentInfo.password_required`、`metadata`、`attachments`、`PdfOutlineItem.target_y`、`PdfPageMetric.label`、`PdfPageAnnotation.author/modified_date`、`PdfTextSpan.angle_deg`、`PdfSearchResponse.scanned_no_text` 与 `PdfSearchProgress.done` 均由 Rust 总是序列化（含 `null` 或默认值），已补齐旧前端测试夹具缺失字段；仅 `PdfPageLink.label` 因 `skip_serializing_if = "Option::is_none"` 保持真正可选。`PrefetchPagesArgs.rotation_deg` 与 `PdfSearchArgs`/`PdfSearchDetailedArgs` 布尔选项支持省略默认但不接受显式 `null`。`usePdfSearch.ts` 已移除手写 `PdfSearchProgressPayload`，由 `decodePdfSearchProgress` 与生成的 `PdfSearchProgress` 统一驱动。
 - 图片与 Provider M4 校验：`ImageDocumentInfo`（含 `color_profile`、`bit_depth`、`has_alpha`）、`ImageExifMetadata`（含 `lens_model`、`gps_coords`）与 `ImageSiblingItem`（含 `size_bytes`、`modified_at`）所有字段均由 Rust 总是序列化，已补齐旧前端测试夹具缺失字段；`ProviderInvokeArgs` 为顶层 `provider_invoke` 信封，内置图片 `image.prefetch` 经 `invokeProviderAction` 关联到 `(viewerKind, action)`，同时保留 `docClient.providerInvoke` 开放签名供未来插件使用。
+- Office M5 校验：`OfficeDocumentInfo`、`SheetMeta`、`SheetRangeResponse`、`DocxOutlineItem`、`PptxSlideSummary`、`PptxSlideContent` 均由 Rust 总是序列化（含 nullable `docx_html`）。按确认的方案 A，当前 `OfficeDocumentInfo.docx_html` 与 `PptxSlideContent.html` 暂保留在 JSON 响应中，若后续需要为大文档将 HTML 改走 `omniview-asset://` 或补充 `read_range`/`read_zip_text` 上限保护，将作为独立优化切片另行设计；`OfficeTabViewState` 保留在 `types/office.ts` 作为纯 UI 状态。
 - 该测试桥不启动 WebView，不验证 Tauri 的命令注册与宏参数提取；桌面打开／滚动的人工验收仍需执行。
+
+### Office 基础只读（M5）的人工验收
+
+1. 打开多工作表 XLSX/XLS/ODS，滚动行列与切换工作表，验证数值、公式结果、日期、空单元格与公式栏展示正常。
+2. 打开含目录、表格与嵌入图片的 DOCX，验证目录跳转、外链安全策略及嵌入图片经资产通道正常加载。
+3. 打开多页 PPTX 与旧版 `.doc`/`.ppt` 文件，验证幻灯片切换、比例与嵌入媒体渲染，以及旧版格式提示。
 
 ### 图片与 Provider 通道（M4）的人工验收
 

@@ -4,6 +4,7 @@ import type { DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFi
 import type { TextViewportResponse, TextDocumentInfo, TextTailPollResponse } from './text';
 import type { PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan } from './pdf';
 import type { ImageDocumentInfo, ImageSiblingItem } from './image';
+import type { OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse } from './office';
 
 export const samples = {
   "anchors": [
@@ -251,6 +252,98 @@ export const samples = {
       "uri": "file:///contract/images/stream.svg"
     }
   ],
+  "officeInfos": [
+    {
+      "aspect_ratio": 1.7777777777777777,
+      "docx_html": null,
+      "docx_outline": [],
+      "format_ext": "xlsx",
+      "has_complex_elements": false,
+      "kind": "spreadsheet",
+      "sheets": [
+        {
+          "col_count": 2,
+          "index": 0,
+          "name": "Summary",
+          "row_count": 3
+        }
+      ],
+      "slide_count": 0,
+      "slides": [],
+      "title": "workbook.xlsx"
+    },
+    {
+      "aspect_ratio": 1.7777777777777777,
+      "docx_html": "<h1 id=\"ov-p-0\">概览</h1><p id=\"ov-p-1\">正文</p>",
+      "docx_outline": [
+        {
+          "level": 1,
+          "paragraph_index": 0,
+          "title": "概览"
+        }
+      ],
+      "format_ext": "docx",
+      "has_complex_elements": true,
+      "kind": "docx",
+      "sheets": [],
+      "slide_count": 0,
+      "slides": [],
+      "title": "report.docx"
+    },
+    {
+      "aspect_ratio": 1.7777777777777777,
+      "docx_html": null,
+      "docx_outline": [],
+      "format_ext": "pptx",
+      "has_complex_elements": false,
+      "kind": "pptx",
+      "sheets": [],
+      "slide_count": 1,
+      "slides": [
+        {
+          "slide_index": 0,
+          "title": "Cover"
+        }
+      ],
+      "title": "deck.pptx"
+    },
+    {
+      "aspect_ratio": 1.7777777777777777,
+      "docx_html": null,
+      "docx_outline": [],
+      "format_ext": "doc",
+      "has_complex_elements": true,
+      "kind": "legacy_unsupported",
+      "sheets": [],
+      "slide_count": 0,
+      "slides": [],
+      "title": "old.doc"
+    }
+  ],
+  "officeSheetRange": {
+    "col_start": 0,
+    "row_start": 0,
+    "rows": [
+      [
+        "Item",
+        "Value"
+      ],
+      [
+        "总额",
+        ""
+      ]
+    ],
+    "sheet_index": 0,
+    "sheet_name": "Summary",
+    "total_cols": 2,
+    "total_rows": 3
+  },
+  "officeSlide": {
+    "aspect_ratio": 1.7777777777777777,
+    "html": "<h2>Cover</h2><p>Slide body</p>",
+    "slide_index": 0,
+    "title": "Cover"
+  },
   "oversizedU64Json": "9007199254740993",
   "pdfAnnotations": [
     {
@@ -517,6 +610,9 @@ export const samples = {
   pdfSearchProgressEvent: EngineEvent;
   imageInfo: ImageDocumentInfo;
   imageSiblings: ImageSiblingItem[];
+  officeInfos: OfficeDocumentInfo[];
+  officeSheetRange: SheetRangeResponse;
+  officeSlide: PptxSlideContent;
   events: EngineEvent[];
   recentFiles: RecentFileSummary[];
   bookmarks: DocBookmarkItem[];

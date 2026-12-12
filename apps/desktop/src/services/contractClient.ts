@@ -1,4 +1,5 @@
 import type { ImageActionMap, ImageProviderActionMap } from '../generated/image';
+import type { OfficeActionMap } from '../generated/office';
 import type { PdfActionMap } from '../generated/pdf';
 import type { TextActionMap } from '../generated/text';
 import { invoke } from '@tauri-apps/api/core';
@@ -8,7 +9,7 @@ import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
 
 type DesktopCommandMap = DesktopTextCommandMap & DesktopPdfCommandMap;
-type DocumentActionMap = TextActionMap & TextInsightsActionMap & PdfActionMap & ImageActionMap;
+type DocumentActionMap = TextActionMap & TextInsightsActionMap & PdfActionMap & ImageActionMap & OfficeActionMap;
 type ProviderActionMap = {
   image: ImageProviderActionMap;
 };

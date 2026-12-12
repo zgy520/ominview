@@ -9,7 +9,7 @@ pub mod session;
 pub mod spreadsheet;
 
 pub use provider::OfficeViewerProvider;
-pub use session::OfficeViewerSession;
+pub use session::{GetSlideArgs, OfficeViewerSession, SheetRangeArgs, GET_INFO_ACTION};
 
 pub(crate) struct BoxedReadSeek(pub(crate) Box<dyn ReadSeek + Send>);
 
@@ -26,6 +26,7 @@ impl Seek for BoxedReadSeek {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum OfficeKind {
     Spreadsheet,
@@ -35,6 +36,7 @@ pub enum OfficeKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct SheetMeta {
     pub index: usize,
     pub name: String,
@@ -43,6 +45,7 @@ pub struct SheetMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct SheetRangeResponse {
     pub sheet_index: usize,
     pub sheet_name: String,
@@ -54,6 +57,7 @@ pub struct SheetRangeResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct DocxOutlineItem {
     pub title: String,
     pub level: u16,
@@ -61,12 +65,14 @@ pub struct DocxOutlineItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PptxSlideSummary {
     pub slide_index: u32,
     pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PptxSlideContent {
     pub slide_index: u32,
     pub title: String,
@@ -75,6 +81,7 @@ pub struct PptxSlideContent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct OfficeDocumentInfo {
     pub kind: OfficeKind,
     pub title: String,

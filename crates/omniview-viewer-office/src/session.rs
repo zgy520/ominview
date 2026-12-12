@@ -179,6 +179,23 @@ impl OfficeViewerSession {
         }
     }
 
+    pub fn read_sheet_range_args(
+        &self,
+        args: SheetRangeArgs,
+    ) -> Result<SheetRangeResponse, AppError> {
+        self.read_sheet_range(
+            args.sheet_index,
+            args.row_start,
+            args.row_count,
+            args.col_start,
+            args.col_count,
+        )
+    }
+
+    pub fn get_slide_args(&self, args: GetSlideArgs) -> Result<PptxSlideContent, AppError> {
+        self.get_slide(args.slide_index)
+    }
+
     pub fn read_media(&self, media_id: &str) -> Result<(Vec<u8>, &'static str), AppError> {
         let found = match &self.backend {
             OfficeBackend::Docx(d) => d.media.get(media_id),
@@ -208,18 +225,30 @@ impl AssetProvider for OfficeViewerSession {
     }
 }
 
-#[derive(Deserialize)]
-struct SheetRangeArgs {
-    sheet_index: usize,
-    row_start: usize,
-    row_count: usize,
-    col_start: usize,
-    col_count: usize,
+pub const GET_INFO_ACTION: &str = "office.get_info";
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetRangeArgs {
+    pub sheet_index: usize,
+    pub row_start: usize,
+    pub row_count: usize,
+    pub col_start: usize,
+    pub col_count: usize,
 }
 
-#[derive(Deserialize)]
-struct GetSlideArgs {
-    slide_index: u32,
+impl SheetRangeArgs {
+    pub const ACTION: &'static str = "office.sheet_range";
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct GetSlideArgs {
+    pub slide_index: u32,
+}
+
+impl GetSlideArgs {
+    pub const ACTION: &'static str = "office.get_slide";
 }
 
 impl DocumentSession for OfficeViewerSession {
@@ -278,23 +307,16 @@ impl DocumentSession for OfficeViewerSession {
             val.map_err(|e| AppError::internal(format!("serialize office response: {e}")))
         };
         match action {
-            "office.get_info" => to_json(serde_json::to_value(self.info())),
-            "office.sheet_range" => {
+            GET_INFO_ACTION => to_json(serde_json::to_value(self.info())),
+            SheetRangeArgs::ACTION => {
                 let args: SheetRangeArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid office.sheet_range: {e}")))?;
-                let res = self.read_sheet_range(
-                    args.sheet_index,
-                    args.row_start,
-                    args.row_count,
-                    args.col_start,
-                    args.col_count,
-                )?;
-                to_json(serde_json::to_value(res))
+                to_json(serde_json::to_value(self.read_sheet_range_args(args)?))
             }
-            "office.get_slide" => {
+            GetSlideArgs::ACTION => {
                 let args: GetSlideArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid office.get_slide: {e}")))?;
-                to_json(serde_json::to_value(self.get_slide(args.slide_index)?))
+                to_json(serde_json::to_value(self.get_slide_args(args)?))
             }
             _ => Err(AppError::unsupported_action("office", action)),
         }

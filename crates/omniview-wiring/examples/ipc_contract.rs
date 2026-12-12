@@ -21,6 +21,11 @@ use omniview_viewer_image::{
     ImageViewerSession, GET_INFO_ACTION as IMAGE_GET_INFO_ACTION,
     LIST_SIBLINGS_ACTION as IMAGE_LIST_SIBLINGS_ACTION,
 };
+use omniview_viewer_office::{
+    DocxOutlineItem, GetSlideArgs, OfficeDocumentInfo, OfficeKind, OfficeViewerSession,
+    PptxSlideContent, PptxSlideSummary, SheetMeta, SheetRangeArgs, SheetRangeResponse,
+    GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
+};
 use omniview_viewer_pdf::{
     PageIndexArgs, PdfAttachmentItem, PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo,
     PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem, PdfPageAnnotation, PdfPageLink,
@@ -111,6 +116,14 @@ fn image_provider_action<P: TS, R: TS>(
     cfg: &Config,
     name: &str,
     _handler: fn(&ImageViewerProvider, P) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn office_action<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&OfficeViewerSession, P) -> Result<R, AppError>,
 ) -> String {
     action_entry::<P, R>(cfg, name)
 }
@@ -421,6 +434,86 @@ fn samples() -> Value {
             modified_at: None,
         },
     ];
+    let office_infos = vec![
+        OfficeDocumentInfo {
+            kind: OfficeKind::Spreadsheet,
+            title: "workbook.xlsx".into(),
+            format_ext: "xlsx".into(),
+            has_complex_elements: false,
+            sheets: vec![SheetMeta {
+                index: 0,
+                name: "Summary".into(),
+                row_count: 3,
+                col_count: 2,
+            }],
+            docx_html: None,
+            docx_outline: Vec::new(),
+            slide_count: 0,
+            slides: Vec::new(),
+            aspect_ratio: 16.0 / 9.0,
+        },
+        OfficeDocumentInfo {
+            kind: OfficeKind::Docx,
+            title: "report.docx".into(),
+            format_ext: "docx".into(),
+            has_complex_elements: true,
+            sheets: Vec::new(),
+            docx_html: Some("<h1 id=\"ov-p-0\">概览</h1><p id=\"ov-p-1\">正文</p>".into()),
+            docx_outline: vec![DocxOutlineItem {
+                title: "概览".into(),
+                level: 1,
+                paragraph_index: 0,
+            }],
+            slide_count: 0,
+            slides: Vec::new(),
+            aspect_ratio: 16.0 / 9.0,
+        },
+        OfficeDocumentInfo {
+            kind: OfficeKind::Pptx,
+            title: "deck.pptx".into(),
+            format_ext: "pptx".into(),
+            has_complex_elements: false,
+            sheets: Vec::new(),
+            docx_html: None,
+            docx_outline: Vec::new(),
+            slide_count: 1,
+            slides: vec![PptxSlideSummary {
+                slide_index: 0,
+                title: "Cover".into(),
+            }],
+            aspect_ratio: 16.0 / 9.0,
+        },
+        OfficeDocumentInfo {
+            kind: OfficeKind::LegacyUnsupported,
+            title: "old.doc".into(),
+            format_ext: "doc".into(),
+            has_complex_elements: true,
+            sheets: Vec::new(),
+            docx_html: None,
+            docx_outline: Vec::new(),
+            slide_count: 0,
+            slides: Vec::new(),
+            aspect_ratio: 16.0 / 9.0,
+        },
+    ];
+    let office_sheet_range = SheetRangeResponse {
+        sheet_index: 0,
+        sheet_name: "Summary".into(),
+        total_rows: 3,
+        total_cols: 2,
+        row_start: 0,
+        col_start: 0,
+        rows: vec![
+            vec!["Item".into(), "Value".into()],
+            vec!["总额".into(), "".into()],
+        ],
+    };
+    let office_slide = PptxSlideContent {
+        slide_index: 0,
+        title: "Cover".into(),
+        html: "<h2>Cover</h2><p>Slide body</p>".into(),
+        aspect_ratio: 16.0 / 9.0,
+    };
     json!({
         "documents": [empty, serde_json::to_value(doc).unwrap()],
         "anchors": anchors,
@@ -443,6 +536,9 @@ fn samples() -> Value {
         ),
         "imageInfo": image_info,
         "imageSiblings": image_siblings,
+        "officeInfos": office_infos,
+        "officeSheetRange": office_sheet_range,
+        "officeSlide": office_slide,
         "recentFiles": [
             RecentFileSummary { file_id: "known".into(), display_name: "中文.txt".into(), local_uri: "file:///contract/known.txt".into(), mime_or_ext: "txt".into(), file_size: Some(0), last_opened_at: 1_700_000_000 },
             RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
@@ -478,6 +574,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         TextViewerSession::poll_tail;
     let _: fn(&PdfViewerSession) -> Result<PdfDocumentInfo, AppError> =
         PdfViewerSession::get_info_resolved;
+    let _: fn(&OfficeViewerSession) -> OfficeDocumentInfo = OfficeViewerSession::info;
     let _: fn(&PdfViewerSession, &CancelToken) -> Result<Vec<PdfDocumentAnnotationItem>, AppError> =
         PdfViewerSession::list_all_annotations;
     let _: fn(&OmniViewEngine, ProviderInvokeArgs) -> Result<Value, AppError> =
@@ -809,13 +906,42 @@ fn outputs() -> BTreeMap<&'static str, String> {
     let image = format!(
         "{HEADER}{image_types}export type ImageActionMap = {{\n{image_actions}}};\nexport type ImageProviderActionMap = {{\n{image_provider_actions}}};\n"
     );
-    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let office_types = [
+        declaration::<OfficeKind>(&cfg),
+        declaration::<SheetMeta>(&cfg),
+        declaration::<SheetRangeResponse>(&cfg),
+        declaration::<DocxOutlineItem>(&cfg),
+        declaration::<PptxSlideSummary>(&cfg),
+        declaration::<PptxSlideContent>(&cfg),
+        declaration::<OfficeDocumentInfo>(&cfg),
+        declaration::<SheetRangeArgs>(&cfg),
+        declaration::<GetSlideArgs>(&cfg),
+    ]
+    .concat();
+    let office_actions = [
+        action_entry::<(), OfficeDocumentInfo>(&cfg, OFFICE_GET_INFO_ACTION),
+        office_action(
+            &cfg,
+            SheetRangeArgs::ACTION,
+            OfficeViewerSession::read_sheet_range_args,
+        ),
+        office_action(
+            &cfg,
+            GetSlideArgs::ACTION,
+            OfficeViewerSession::get_slide_args,
+        ),
+    ]
+    .concat();
+    let office =
+        format!("{HEADER}{office_types}export type OfficeActionMap = {{\n{office_actions}}};\n");
+    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
         ("insights.ts", insight_file),
         ("pdf.ts", pdf),
         ("image.ts", image),
+        ("office.ts", office),
         ("fixtures.ts", fixtures),
     ])
 }
@@ -1034,6 +1160,293 @@ fn dispatch(
     }
 }
 
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+        let offset = out.len() as u32;
+
+        // Local file header
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // compression 0 = stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+
+    // End of central directory record
+    let count = entries.len() as u16;
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn build_contract_xlsx() -> Vec<u8> {
+    let ct = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#;
+    let root_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+    let workbook = br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Summary" sheetId="1" r:id="rId1"/>
+    <sheet name="Metrics" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#;
+    let wb_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+    let styles = br#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="0"/>
+  <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
+  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+  <borders count="1"><border/></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="2">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>"#;
+    // Row 1: A1="Item", B1="Value", C1="Flag", D1="Date"
+    // Row 2: A2="财务概览", B2 formula 10+20 -> cached 30, C2 bool true, D2 serial 45658 (2025-01-01)
+    // Row 3: A3=3.5, B3 omitted (sparse empty), C3 omitted, D3 error #DIV/0!
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Item</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Value</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>Flag</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>Date</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>财务概览</t></is></c>
+      <c r="B2"><f>10+20</f><v>30</v></c>
+      <c r="C2" t="b"><v>1</v></c>
+      <c r="D2" s="1"><v>45658</v></c>
+    </row>
+    <row r="3">
+      <c r="A3"><v>3.5</v></c>
+      <c r="D3" t="e"><v>#DIV/0!</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#
+        .as_bytes();
+    let sheet2 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>KPI</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Score</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Throughput</t></is></c>
+      <c r="B2"><v>180</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+    build_stored_zip(&[
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", root_rels),
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", sheet1),
+        ("xl/worksheets/sheet2.xml", sheet2),
+    ])
+}
+
+fn build_contract_docx() -> Vec<u8> {
+    let ct = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#;
+    let root_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let doc_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/dot.png"/>
+  <Relationship Id="rIdExt1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/docs" TargetMode="External"/>
+</Relationships>"#;
+    let doc_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Overview</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+      <w:r><w:t>Details</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Safe text </w:t></w:r>
+      <w:hyperlink r:id="rIdExt1"><w:r><w:t>Docs</w:t></w:r></w:hyperlink>
+    </w:p>
+    <w:p>
+      <w:r><w:drawing><a:blip r:embed="rIdImg1"/></w:drawing></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>Cell 1</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#;
+    build_stored_zip(&[
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", root_rels),
+        ("word/_rels/document.xml.rels", doc_rels),
+        ("word/document.xml", doc_xml),
+        ("word/media/dot.png", IMAGE_PNG_BYTES),
+    ])
+}
+
+fn build_contract_pptx() -> Vec<u8> {
+    let ct = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+</Types>"#;
+    let root_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>"#;
+    let pres_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId1"/>
+    <p:sldId id="257" r:id="rId2"/>
+  </p:sldIdLst>
+  <p:sldSz cx="9144000" cy="5143500"/>
+</p:presentation>"#;
+    let pres_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+</Relationships>"#;
+    let slide1_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdSlideImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/slide.png"/>
+</Relationships>"#;
+    let slide1 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+        <p:txBody><a:p><a:r><a:t>Architecture Deck</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:nvPr/></p:nvSpPr>
+        <p:txBody><a:p><a:r><a:t>Slide one summary</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:pic>
+        <p:blipFill><a:blip r:embed="rIdSlideImg1"/></p:blipFill>
+      </p:pic>
+    </p:spTree>
+  </p:cSld>
+</p:sld>"#;
+    let slide2 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:sp>
+        <p:nvSpPr><p:nvPr/></p:nvSpPr>
+        <p:txBody><a:p><a:r><a:t>Second slide body</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:oleObj/>
+    </p:spTree>
+  </p:cSld>
+</p:sld>"#;
+    build_stored_zip(&[
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", root_rels),
+        ("ppt/presentation.xml", pres_xml),
+        ("ppt/_rels/presentation.xml.rels", pres_rels),
+        ("ppt/slides/_rels/slide1.xml.rels", slide1_rels),
+        ("ppt/slides/slide1.xml", slide1),
+        ("ppt/slides/slide2.xml", slide2),
+        ("ppt/media/slide.png", IMAGE_PNG_BYTES),
+    ])
+}
+
 fn assemble_pdf(objects: &[Vec<u8>], extra_trailer: &str) -> Vec<u8> {
     let mut out = Vec::from(&b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"[..]);
     let mut offsets = vec![0usize; objects.len() + 1];
@@ -1219,6 +1632,29 @@ fn serve() -> Result<(), Box<dyn Error>> {
         ("imageSvg", "vector.svg", IMAGE_SVG_BYTES),
     ] {
         let path = img_dir.join(filename);
+        fs::write(&path, bytes)?;
+        fixtures.insert(
+            fixture_name.into(),
+            json!(omniview_vfs::uri_from_local_path(&path)?),
+        );
+    }
+    let office_dir = sandbox.0.join("offices");
+    fs::create_dir(&office_dir)?;
+    let ole2_legacy: Vec<u8> = vec![
+        0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    for (fixture_name, filename, bytes) in [
+        ("officeXlsx", "workbook_sample.xlsx", build_contract_xlsx()),
+        ("officeDocx", "document_sample.docx", build_contract_docx()),
+        ("officePptx", "slides_sample.pptx", build_contract_pptx()),
+        ("officeLegacyDoc", "legacy_sample.doc", ole2_legacy),
+        (
+            "officeCorruptedXlsx",
+            "corrupted.xlsx",
+            b"not-a-zip".to_vec(),
+        ),
+    ] {
+        let path = office_dir.join(filename);
         fs::write(&path, bytes)?;
         fixtures.insert(
             fixture_name.into(),
@@ -1451,5 +1887,48 @@ mod tests {
             serde_json::from_value(json!({"uris": ["file:///a.png"]})).unwrap();
         assert_eq!(prefetch.uris, vec!["file:///a.png"]);
         assert!(serde_json::from_value::<ImagePrefetchArgs>(json!({"uris": null})).is_err());
+    }
+
+    #[test]
+    fn office_contracts_match_serde() {
+        let range_args: SheetRangeArgs = serde_json::from_value(json!({
+            "sheet_index": 1,
+            "row_start": 0,
+            "row_count": 25,
+            "col_start": 0,
+            "col_count": 10
+        }))
+        .unwrap();
+        assert_eq!(range_args.sheet_index, 1);
+        assert!(serde_json::from_value::<SheetRangeArgs>(json!({"sheet_index": 0})).is_err());
+        assert!(serde_json::from_value::<SheetRangeArgs>(json!({
+            "sheet_index": 0,
+            "row_start": 0,
+            "row_count": null,
+            "col_start": 0,
+            "col_count": 10
+        }))
+        .is_err());
+
+        let slide_args: GetSlideArgs = serde_json::from_value(json!({"slide_index": 2})).unwrap();
+        assert_eq!(slide_args.slide_index, 2);
+        assert!(serde_json::from_value::<GetSlideArgs>(json!({})).is_err());
+        assert!(serde_json::from_value::<GetSlideArgs>(json!({"slide_index": null})).is_err());
+
+        let info = OfficeDocumentInfo {
+            kind: OfficeKind::LegacyUnsupported,
+            title: "old.doc".into(),
+            format_ext: "doc".into(),
+            has_complex_elements: true,
+            sheets: Vec::new(),
+            docx_html: None,
+            docx_outline: Vec::new(),
+            slide_count: 0,
+            slides: Vec::new(),
+            aspect_ratio: 16.0 / 9.0,
+        };
+        let info_json = serde_json::to_value(&info).unwrap();
+        assert_eq!(info_json["kind"], "legacy_unsupported");
+        assert_eq!(info_json["docx_html"], Value::Null);
     }
 }

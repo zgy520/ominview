@@ -4,6 +4,7 @@ import type { DesktopPdfCommandMap, PdfAttachmentArgs, PdfPrintDocumentArgs, Pdf
 import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
 import type { AnchorCoordinate, DocBookmarkItem, DocOpenResponse, RecentFileSummary } from '../../generated/core';
 import type { ImageDocumentInfo, ImageExifMetadata, ImageSiblingItem } from '../../generated/image';
+import type { OfficeDocumentInfo, PptxSlideContent, SheetMeta, SheetRangeResponse } from '../../generated/office';
 import type {
   PdfContentBox,
   PdfDocumentAnnotationItem,
@@ -270,4 +271,41 @@ export function checkImageAndProviderContractTypes(
   void imageInfo; void siblings; void prefetched;
   void missingAlpha; void missingProfile; void missingBitDepth;
   void missingLens; void missingGps; void missingSize; void missingModified;
+}
+
+export function checkOfficeContractTypes(
+  info: OfficeDocumentInfo,
+  sheet: SheetMeta,
+  range: SheetRangeResponse,
+  slide: PptxSlideContent,
+): void {
+  const docInfo: Promise<OfficeDocumentInfo> = invokeDocumentAction(1, 'office.get_info', null);
+  const sheetRange: Promise<SheetRangeResponse> = invokeDocumentAction(1, 'office.sheet_range', {
+    sheet_index: 0,
+    row_start: 0,
+    row_count: 50,
+    col_start: 0,
+    col_count: 20,
+  });
+  const slideContent: Promise<PptxSlideContent> = invokeDocumentAction(1, 'office.get_slide', {
+    slide_index: 0,
+  });
+  // @ts-expect-error no-argument office action requires null payload
+  invokeDocumentAction(1, 'office.get_info', {});
+  // @ts-expect-error office.sheet_range uses Rust snake_case fields
+  invokeDocumentAction(1, 'office.sheet_range', { sheetIndex: 0, rowStart: 0, rowCount: 10, colStart: 0, colCount: 5 });
+  // @ts-expect-error office.get_slide uses Rust snake_case field
+  invokeDocumentAction(1, 'office.get_slide', { slideIndex: 0 });
+  // @ts-expect-error docx_html is nullable but always serialized in OfficeDocumentInfo
+  const missingDocxHtml: OfficeDocumentInfo = { ...info, docx_html: undefined };
+  // @ts-expect-error sheets is always serialized in OfficeDocumentInfo
+  const missingSheets: OfficeDocumentInfo = { ...info, sheets: undefined };
+  // @ts-expect-error row_count is always serialized in SheetMeta
+  const missingRowCount: SheetMeta = { ...sheet, row_count: undefined };
+  // @ts-expect-error rows is always serialized in SheetRangeResponse
+  const missingRows: SheetRangeResponse = { ...range, rows: undefined };
+  // @ts-expect-error html is always serialized in PptxSlideContent
+  const missingSlideHtml: PptxSlideContent = { ...slide, html: undefined };
+  void docInfo; void sheetRange; void slideContent;
+  void missingDocxHtml; void missingSheets; void missingRowCount; void missingRows; void missingSlideHtml;
 }

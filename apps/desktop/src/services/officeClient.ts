@@ -3,11 +3,11 @@ import type {
   PptxSlideContent,
   SheetRangeResponse,
 } from '../types/office';
-import { docClient } from './docClient';
+import { invokeDocumentAction } from './contractClient';
 
 export const officeClient = {
   async officeGetInfo(docId: number): Promise<OfficeDocumentInfo> {
-    return docClient.docInvoke<OfficeDocumentInfo>(docId, 'office.get_info');
+    return invokeDocumentAction(docId, 'office.get_info', null);
   },
 
   async officeSheetRange(
@@ -18,7 +18,7 @@ export const officeClient = {
     colStart: number,
     colCount: number,
   ): Promise<SheetRangeResponse> {
-    return docClient.docInvoke<SheetRangeResponse>(docId, 'office.sheet_range', {
+    return invokeDocumentAction(docId, 'office.sheet_range', {
       sheet_index: sheetIndex,
       row_start: rowStart,
       row_count: rowCount,
@@ -28,7 +28,7 @@ export const officeClient = {
   },
 
   async officeGetSlide(docId: number, slideIndex: number): Promise<PptxSlideContent> {
-    return docClient.docInvoke<PptxSlideContent>(docId, 'office.get_slide', {
+    return invokeDocumentAction(docId, 'office.get_slide', {
       slide_index: slideIndex,
     });
   },
