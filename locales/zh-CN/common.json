@@ -823,7 +823,14 @@
     "print_doc": "打印 PDF",
     "print_restricted": "此 PDF 的安全权限已禁止打印",
     "print_failed": "打印 PDF 失败",
-    "toast_printed": "已发送 {count} 页到打印机"
+    "toast_printed": "已发送 {count} 页到打印机",
+    "toc_open": "展开目录面板",
+    "toc_close": "收起目录面板",
+    "bookmarks_clear_confirm": "确认清空？",
+    "nav_back_short": "返回",
+    "nav_forward_short": "前进",
+    "reset_rotation_tooltip": "点击重置旋转角度为 0°",
+    "section_tool": "指针工具"
   },
   "office_viewer": {
     "loading": "正在打开 Office 文档...",

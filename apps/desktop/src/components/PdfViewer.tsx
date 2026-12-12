@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { IconChevronLeft, IconChevronRight } from './Icons';
 import { PdfGoToPagePopover } from './pdf/PdfGoToPagePopover';
 import { PdfLinkPeekCard } from './pdf/PdfLinkPeekCard';
 import { PdfPageSurface, type PdfSurfaceHighlightRect } from './pdf/PdfPageSurface';
@@ -179,7 +180,7 @@ function parsePersistedPdfState(
     raw.sidebar === 'attachments' ||
     raw.sidebar === 'search'
       ? raw.sidebar
-      : 'outline';
+      : 'none';
   const rotation = normalizeRotation(typeof raw.rotation === 'number' ? raw.rotation : 0);
   const fitMode: PdfFitMode =
     raw.fitMode === 'fit_width' || raw.fitMode === 'fit_page' || raw.fitMode === 'custom'
@@ -219,8 +220,11 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   const theme = useAppStore((s) => s.theme);
   const zenMode = useAppStore((s) => s.zenMode);
   const setZenMode = useAppStore((s) => s.setZenMode);
+  const tocSide = useAppStore((s) => s.tocSide);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const tocPanelRef = useRef<HTMLElement | null>(null);
+  const tocToggleRef = useRef<HTMLButtonElement | null>(null);
   const readingGuideOverlayRef = useRef<HTMLDivElement | null>(null);
   const readingGuideYRef = useRef<number>(220);
   const scrollRafRef = useRef<number | null>(null);
@@ -277,7 +281,8 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
   );
   const [rotation, setRotation] = useState<PdfRotation>(normalizeRotation(savedView?.rotation));
   const [layout, setLayout] = useState<PdfLayoutMode>(savedView?.layout ?? 'continuous');
-  const [sidebar, setSidebar] = useState<PdfSidebarMode>(savedView?.sidebar ?? 'outline');
+  const [sidebar, setSidebar] = useState<PdfSidebarMode>(savedView?.sidebar ?? 'none');
+  const [sidebarWidth, setSidebarWidth] = useState<number>(256);
   const lastOpenSidebarRef = useRef<Exclude<PdfSidebarMode, 'none'>>(
     savedView?.sidebar && savedView.sidebar !== 'none' ? savedView.sidebar : 'outline',
   );
@@ -368,6 +373,32 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     }
     setSidebar(next);
   }, []);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebar((cur) => {
+      if (cur !== 'none') return 'none';
+      const hasOutline = (info?.outline.length ?? 0) > 0;
+      if (!hasOutline && lastOpenSidebarRef.current === 'outline') {
+        lastOpenSidebarRef.current = 'thumbs';
+        return 'thumbs';
+      }
+      return lastOpenSidebarRef.current;
+    });
+  }, [info?.outline.length]);
+
+  const closeSidebarPanel = useCallback(() => {
+    setSidebar('none');
+    tocToggleRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const closeSidebarWhenOverlay = useCallback(() => {
+    if (
+      tocPanelRef.current &&
+      window.getComputedStyle(tocPanelRef.current).position === 'absolute'
+    ) {
+      closeSidebarPanel();
+    }
+  }, [closeSidebarPanel]);
 
   const loadInfo = useCallback(async () => {
     setLoadError(null);
@@ -1042,6 +1073,17 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         return;
       }
 
+      if (e.key === 'F3' && !mod && !e.altKey) {
+        if (!latestRef.current.ready) return;
+        e.preventDefault();
+        if (!latestRef.current.searchOpen) {
+          search.openSearchAndFocus();
+        } else {
+          search.stepSearchHit(e.shiftKey ? -1 : 1);
+        }
+        return;
+      }
+
       if (mod && !e.shiftKey && !e.altKey && lower === 'p') {
         if (!latestRef.current.ready) return;
         e.preventDefault();
@@ -1081,6 +1123,24 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       }
 
       if (!latestRef.current.ready || isEditableTarget(e.target)) return;
+
+      if (mod && !e.shiftKey && !e.altKey && lower === 'b') {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && (e.key === '1' || e.code === 'Digit1' || e.code === 'Numpad1')) {
+        e.preventDefault();
+        fitHandlersRef.current.fitWidth();
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && (e.key === '2' || e.code === 'Digit2' || e.code === 'Numpad2')) {
+        e.preventDefault();
+        fitHandlersRef.current.fitPage();
+        return;
+      }
 
       if (mod && lower === 'g') {
         e.preventDefault();
@@ -1254,6 +1314,8 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     search.searchOpen,
     search.openSearchAndFocus,
     search.closeSearchAndReset,
+    search.stepSearchHit,
+    toggleSidebar,
     gotoOpen,
     propertiesOpen,
     presentationOpen,
@@ -1598,38 +1660,61 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         }, 0)
       : 0;
 
+  const sidebarOpen = sidebar !== 'none' && !zenMode;
+  const hasOutline = info.outline.length > 0;
+  const sidebarPanelId = `pdf-sidebar-${tab.doc_id}`;
+
   return (
     <div onCopy={handleStageCopy} className="relative flex min-h-0 flex-1 flex-col">
-      {/* Rich Search Bar (Streaming Progress + Stop + Mute Highlights + Sidebar Results Link) */}
-      {search.searchOpen && (
-        <PdfSearchBar
-          searchInputRef={search.searchInputRef}
-          searchQuery={search.searchQuery}
-          searchCaseSensitive={search.searchCaseSensitive}
-          searchWholeWord={search.searchWholeWord}
-          searching={search.searching}
-          searchProgress={search.searchProgress}
-          searchMatchesCount={search.searchMatches.length}
-          searchScannedNoText={search.searchScannedNoText}
-          activeMatchIdx={search.activeMatchIdx}
-          highlightsMuted={search.highlightsMuted}
-          sidebar={sidebar}
-          onQueryChange={search.handleQueryChange}
-          onEnter={search.handleSearchEnter}
-          onToggleCaseSensitive={search.toggleCaseSensitive}
-          onToggleWholeWord={search.toggleWholeWord}
-          onStopSearch={search.stopSearch}
-          onStepHit={search.stepSearchHit}
-          onToggleMuteHighlights={search.toggleMuteHighlights}
-          onOpenSearchSidebar={() => setSidebarTracked('search')}
-          onClose={search.closeSearchAndReset}
-        />
-      )}
+      {/* Main On-Demand Edge-Arrow Sidebar + Floating-Overlay Reading Viewport */}
+      <div
+        className="ov-md-stage ov-pdf-stage relative flex min-h-0 flex-1 overflow-hidden"
+        data-side={tocSide}
+        data-open={sidebarOpen}
+        style={{ '--toc-width': `min(${sidebarWidth}px, 75%)` } as React.CSSProperties}
+        onKeyDown={(e) => {
+          if (
+            e.key === 'Escape' &&
+            tocPanelRef.current &&
+            !search.searchOpen &&
+            !zenMode &&
+            !presentationOpen &&
+            !gotoOpen &&
+            !propertiesOpen &&
+            !selectionMenu &&
+            !nav.linkPeek &&
+            (window.getComputedStyle(tocPanelRef.current).position === 'absolute' ||
+              tocPanelRef.current.contains(e.target as Node))
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeSidebarPanel();
+          }
+        }}
+      >
+        {!zenMode && hasOutline && (
+          <button
+            ref={tocToggleRef}
+            type="button"
+            data-testid="pdf-toc-toggle-btn"
+            className="ov-md-toc-handle"
+            aria-expanded={sidebarOpen}
+            aria-controls={sidebarOpen ? sidebarPanelId : undefined}
+            aria-label={t(sidebarOpen ? 'pdf_viewer.toc_close' : 'pdf_viewer.toc_open')}
+            title={t(sidebarOpen ? 'pdf_viewer.toc_close' : 'pdf_viewer.toc_open')}
+            onClick={toggleSidebar}
+          >
+            {(tocSide === 'left') !== sidebarOpen ? <IconChevronRight /> : <IconChevronLeft />}
+          </button>
+        )}
 
-      {/* Main 4-Tab Sidebar + Full-Viewport Canvas */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {sidebar !== 'none' && !zenMode && (
+        {sidebarOpen && (
           <PdfSidebarPanel
+            panelId={sidebarPanelId}
+            panelRef={tocPanelRef}
+            tocSide={tocSide}
+            sidebarWidth={sidebarWidth}
+            onSidebarWidthChange={setSidebarWidth}
             docId={tab.doc_id}
             mode={sidebar}
             onModeChange={setSidebarTracked}
@@ -1647,7 +1732,10 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
             searchTruncated={search.searchTruncated}
             searchScannedNoText={search.searchScannedNoText}
             activeMatchIdx={search.activeMatchIdx}
-            onJumpPage={(pIdx, normY) => nav.navigateWithHistory(pIdx, normY, true)}
+            onJumpPage={(pIdx, normY) => {
+              nav.navigateWithHistory(pIdx, normY, true);
+              closeSidebarWhenOverlay();
+            }}
             splitActive={splitOpen}
             onJumpSplitPage={(pIdx) => setSplitPage(pIdx)}
             onAddCurrentBookmark={() => void docActions.addBookmarkForPage(currentPage)}
@@ -1664,6 +1752,61 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         )}
 
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          {/* Floating Search Pill Overlay (Ctrl+F, never shifts canvas) */}
+          {search.searchOpen && (
+            <PdfSearchBar
+              searchInputRef={search.searchInputRef}
+              searchQuery={search.searchQuery}
+              searchCaseSensitive={search.searchCaseSensitive}
+              searchWholeWord={search.searchWholeWord}
+              searching={search.searching}
+              searchProgress={search.searchProgress}
+              searchMatchesCount={search.searchMatches.length}
+              searchScannedNoText={search.searchScannedNoText}
+              activeMatchIdx={search.activeMatchIdx}
+              highlightsMuted={search.highlightsMuted}
+              sidebar={sidebar}
+              onQueryChange={search.handleQueryChange}
+              onEnter={search.handleSearchEnter}
+              onToggleCaseSensitive={search.toggleCaseSensitive}
+              onToggleWholeWord={search.toggleWholeWord}
+              onStopSearch={search.stopSearch}
+              onStepHit={search.stepSearchHit}
+              onToggleMuteHighlights={search.toggleMuteHighlights}
+              onOpenSearchSidebar={() => setSidebarTracked('search')}
+              onClose={search.closeSearchAndReset}
+            />
+          )}
+          {/* Contextual Navigation Back/Forward Floating Pill (visible when history exists) */}
+          {(nav.canGoBack || nav.canGoForward) && !zenMode && !presentationOpen && (
+            <div
+              data-testid="pdf-nav-pill"
+              className="absolute bottom-4 start-4 z-30 flex items-center gap-0.5 rounded-full border border-[var(--ov-border)] bg-[var(--ov-bg-elevated,var(--ov-bg))]/95 p-0.5 shadow-lg backdrop-blur-md"
+            >
+              <button
+                type="button"
+                data-testid="pdf-nav-pill-back"
+                title={t('pdf_viewer.nav_back')}
+                aria-label={t('pdf_viewer.nav_back_short')}
+                disabled={!nav.canGoBack}
+                onClick={nav.goBack}
+                className="ov-btn-ghost h-6 w-6 justify-center rounded-full p-0 disabled:opacity-35"
+              >
+                <IconChevronLeft size={13} />
+              </button>
+              <button
+                type="button"
+                data-testid="pdf-nav-pill-forward"
+                title={t('pdf_viewer.nav_forward')}
+                aria-label={t('pdf_viewer.nav_forward_short')}
+                disabled={!nav.canGoForward}
+                onClick={nav.goForward}
+                className="ov-btn-ghost h-6 w-6 justify-center rounded-full p-0 disabled:opacity-35"
+              >
+                <IconChevronRight size={13} />
+              </button>
+            </div>
+          )}
           {readingGuideOpen && (
             <PdfReadingGuideOverlay
               overlayRef={readingGuideOverlayRef}
@@ -1967,9 +2110,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       {/* Menu Bar Controls + Bottom Status Items */}
       <PdfViewerControls
         sidebar={sidebar}
-        onToggleSidebar={() =>
-          setSidebar((s) => (s === 'none' ? lastOpenSidebarRef.current : 'none'))
-        }
+        onToggleSidebar={toggleSidebar}
         interactionMode={interactionMode}
         onSetInteractionMode={setInteractionMode}
         zoom={zoom}
@@ -2020,6 +2161,8 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         canStepNext={canStepNext}
         onStepPage={nav.stepPage}
         onToggleGoto={() => setGotoOpen((open) => !open)}
+        onOpenOutline={() => setSidebarTracked('outline')}
+        onResetRotation={() => setRotation(0)}
         activeChapterTitle={activeChapterTitle}
         rotation={rotation}
       />

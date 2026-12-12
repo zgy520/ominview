@@ -63,6 +63,11 @@ export function formatPageDisplayLabel(
 }
 
 interface PdfSidebarPanelProps {
+  panelId?: string;
+  panelRef?: React.Ref<HTMLElement>;
+  tocSide?: 'left' | 'right';
+  sidebarWidth?: number;
+  onSidebarWidthChange?: (width: number) => void;
   docId: number;
   mode: Exclude<PdfSidebarMode, 'none'>;
   onModeChange: (mode: Exclude<PdfSidebarMode, 'none'>) => void;
@@ -158,6 +163,11 @@ function SidebarTabIcon({ id }: { id: Exclude<PdfSidebarMode, 'none'> }) {
 }
 
 export function PdfSidebarPanel({
+  panelId,
+  panelRef,
+  tocSide = 'left',
+  sidebarWidth: controlledWidth,
+  onSidebarWidthChange,
   docId,
   mode,
   onModeChange,
@@ -192,8 +202,15 @@ export function PdfSidebarPanel({
   const [annotFilter, setAnnotFilter] = useState('');
   const [collapsedNodes, setCollapsedNodes] = useState<Record<number, boolean>>({});
   const [thumbCols, setThumbCols] = useState<1 | 2>(1);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
+  const [internalWidth, setInternalWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
+  const [confirmClearBookmarks, setConfirmClearBookmarks] = useState(false);
+  const sidebarWidth = controlledWidth ?? internalWidth;
+  const setSidebarWidth = (next: number) => {
+    setInternalWidth(next);
+    onSidebarWidthChange?.(next);
+  };
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const clearConfirmTimerRef = useRef<number | null>(null);
   const thumbScrollRef = useRef<HTMLDivElement | null>(null);
   const thumbScrollRafRef = useRef<number | null>(null);
 
@@ -201,6 +218,9 @@ export function PdfSidebarPanel({
     return () => {
       resizeCleanupRef.current?.();
       resizeCleanupRef.current = null;
+      if (clearConfirmTimerRef.current !== null) {
+        window.clearTimeout(clearConfirmTimerRef.current);
+      }
       if (thumbScrollRafRef.current !== null) {
         window.cancelAnimationFrame(thumbScrollRafRef.current);
       }
@@ -213,11 +233,18 @@ export function PdfSidebarPanel({
     setOutlineFilter('');
     setAnnotFilter('');
     setCollapsedNodes({});
+    setConfirmClearBookmarks(false);
     setThumbScrollTop(0);
     if (thumbScrollRef.current) {
       thumbScrollRef.current.scrollTop = 0;
     }
   }, [docId]);
+
+  useEffect(() => {
+    if (bookmarks.length === 0) {
+      setConfirmClearBookmarks(false);
+    }
+  }, [bookmarks.length]);
 
   const outlineTree = useMemo(() => buildOutlineTree(outline), [outline]);
   const activeOutlineIdx = useMemo(
@@ -467,7 +494,7 @@ export function PdfSidebarPanel({
     resizeCleanupRef.current?.();
     const startX = e.clientX;
     const startW = sidebarWidth;
-    const dirSign = document.documentElement.dir === 'rtl' ? -1 : 1;
+    const dirSign = tocSide === 'right' ? -1 : 1;
     const onMove = (ev: PointerEvent) => {
       if (!Number.isFinite(ev.clientX)) return;
       const next = Math.round(
@@ -493,12 +520,16 @@ export function PdfSidebarPanel({
   }
 
   const activeTabMeta = tabs.find((tb) => tb.id === mode) ?? tabs[0];
+  const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+  const resizerEdgeClass = (tocSide === 'left') !== isRtl ? 'end-0' : 'start-0';
 
   return (
     <aside
+      id={panelId}
+      ref={panelRef}
       data-testid="pdf-sidebar"
-      style={{ width: `${sidebarWidth}px` }}
-      className="relative flex shrink-0 flex-col overflow-hidden border-e border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] text-xs"
+      style={{ width: `${sidebarWidth}px`, maxWidth: '75%' }}
+      className="ov-md-toc-panel relative flex shrink-0 flex-col overflow-hidden bg-[var(--ov-bg)] text-xs"
     >
       {/* Compact Icon Tab Strip (zero truncation across all 7 locales & 192..440px widths) */}
       <div
@@ -721,10 +752,31 @@ export function PdfSidebarPanel({
               <button
                 type="button"
                 data-testid="pdf-bookmark-clear-btn"
-                onClick={onClearBookmarks}
-                className="ov-btn-ghost px-2 py-1 text-[11px]"
+                onClick={() => {
+                  if (!confirmClearBookmarks) {
+                    setConfirmClearBookmarks(true);
+                    if (clearConfirmTimerRef.current !== null) {
+                      window.clearTimeout(clearConfirmTimerRef.current);
+                    }
+                    clearConfirmTimerRef.current = window.setTimeout(() => {
+                      setConfirmClearBookmarks(false);
+                    }, 3000);
+                    return;
+                  }
+                  if (clearConfirmTimerRef.current !== null) {
+                    window.clearTimeout(clearConfirmTimerRef.current);
+                    clearConfirmTimerRef.current = null;
+                  }
+                  setConfirmClearBookmarks(false);
+                  onClearBookmarks();
+                }}
+                className={`ov-btn-ghost px-2 py-1 text-[11px] ${
+                  confirmClearBookmarks ? 'font-medium text-rose-500' : ''
+                }`}
               >
-                {t('pdf_viewer.bookmarks_clear')}
+                {confirmClearBookmarks
+                  ? t('pdf_viewer.bookmarks_clear_confirm')
+                  : t('pdf_viewer.bookmarks_clear')}
               </button>
             )}
           </div>
@@ -981,7 +1033,7 @@ export function PdfSidebarPanel({
         </div>
       )}
 
-      {/* Drag-to-resize inline-end handle (double-click resets to 256px) */}
+      {/* Drag-to-resize inner edge handle (double-click resets to 256px) */}
       <div
         role="separator"
         aria-orientation="vertical"
@@ -990,7 +1042,7 @@ export function PdfSidebarPanel({
         data-testid="pdf-sidebar-resizer"
         onPointerDown={handleResizePointerDown}
         onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
-        className="absolute inset-y-0 end-0 z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--ov-accent)]/40"
+        className={`absolute inset-y-0 ${resizerEdgeClass} z-10 w-1.5 cursor-col-resize transition-colors hover:bg-[var(--ov-accent)]/40`}
       />
     </aside>
   );

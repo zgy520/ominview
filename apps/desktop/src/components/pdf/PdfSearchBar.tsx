@@ -50,7 +50,7 @@ export function PdfSearchBar({
   const { t } = useTranslation('common');
 
   return (
-    <div className="ov-searchbar">
+    <div data-testid="pdf-search-bar" className="ov-searchbar ov-pdf-search-pill">
       <input
         ref={searchInputRef}
         data-testid="pdf-search-input"
@@ -64,7 +64,7 @@ export function PdfSearchBar({
             onEnter(e.shiftKey);
           }
         }}
-        className="ov-input"
+        className="ov-input min-w-0 flex-1"
       />
       <button
         type="button"
@@ -90,7 +90,7 @@ export function PdfSearchBar({
       </button>
       <span
         data-testid="pdf-search-status"
-        className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
+        className="ov-num min-w-0 font-mono text-[11px] text-[var(--ov-muted)]"
       >
         {searching
           ? searchProgress
@@ -117,10 +117,22 @@ export function PdfSearchBar({
           {t('pdf_viewer.search_stop')}
         </button>
       )}
-      <button type="button" onClick={() => onStepHit(-1)} className="ov-btn-ghost">
+      <button
+        type="button"
+        data-testid="pdf-search-prev"
+        disabled={searchMatchesCount === 0}
+        onClick={() => onStepHit(-1)}
+        className="ov-btn-ghost disabled:opacity-40"
+      >
         {t('pdf_viewer.search_prev')}
       </button>
-      <button type="button" onClick={() => onStepHit(1)} className="ov-btn-ghost">
+      <button
+        type="button"
+        data-testid="pdf-search-next"
+        disabled={searchMatchesCount === 0}
+        onClick={() => onStepHit(1)}
+        className="ov-btn-ghost disabled:opacity-40"
+      >
         {t('pdf_viewer.search_next')}
       </button>
       {searchMatchesCount > 0 && (

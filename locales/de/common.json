@@ -823,7 +823,14 @@
     "print_doc": "PDF drucken",
     "print_restricted": "Drucken ist durch PDF-Berechtigungen gesperrt",
     "print_failed": "PDF-Druck fehlgeschlagen",
-    "toast_printed": "{count} Seite(n) an den Drucker gesendet"
+    "toast_printed": "{count} Seite(n) an den Drucker gesendet",
+    "toc_open": "Inhaltsleiste öffnen",
+    "toc_close": "Inhaltsleiste schließen",
+    "bookmarks_clear_confirm": "Wirklich leeren?",
+    "nav_back_short": "Zurück",
+    "nav_forward_short": "Vorwärts",
+    "reset_rotation_tooltip": "Klicken, um Drehung auf 0° zurückzusetzen",
+    "section_tool": "Zeigerwerkzeug"
   },
   "office_viewer": {
     "loading": "Office-Dokument wird geöffnet...",

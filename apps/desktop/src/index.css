@@ -224,6 +224,21 @@ body,
   font-size: 0.75rem;
 }
 
+.ov-pdf-search-pill {
+  position: absolute;
+  inset-block-start: 0.75rem;
+  inset-inline-end: 1rem;
+  z-index: 30;
+  max-width: min(calc(100% - 2rem), 38rem);
+  padding-block: 0.375rem;
+  padding-inline: 0.625rem;
+  border: 1px solid var(--ov-border);
+  border-radius: 0.75rem;
+  background-color: var(--ov-bg-elevated, var(--ov-bg));
+  box-shadow: var(--ov-shadow, 0 8px 24px rgba(0, 0, 0, 0.2));
+  backdrop-filter: blur(8px);
+}
+
 .ov-input {
   min-width: 12rem;
   flex: 1 1 0%;
@@ -458,6 +473,10 @@ body,
   transition: transform 100ms linear;
 }
 .ov-md-progress-fill:dir(rtl) { transform-origin: right; }
+.ov-pdf-stage > .ov-md-toc-handle {
+  z-index: 36;
+}
+
 @container (max-width: 40rem) {
   .ov-md-toc-panel {
     position: absolute;
@@ -466,6 +485,10 @@ body,
     inset-inline-start: var(--panel-start, auto);
     inset-inline-end: var(--panel-end, 0);
     box-shadow: var(--ov-shadow);
+  }
+
+  .ov-pdf-stage .ov-md-toc-panel {
+    z-index: 35;
   }
 }
 .ov-md-tool { position: relative; }
@@ -971,6 +994,8 @@ body,
   .ov-searchbar,
   [data-testid="markdown-toc-panel"],
   [data-testid="epub-toc-sidebar"],
+  [data-testid="pdf-sidebar"],
+  [data-testid="pdf-nav-pill"],
   .ov-md-toc-handle,
   [data-testid="md-progress-bar"],
   [data-testid="epub-progress-bar"],

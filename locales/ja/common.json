@@ -823,7 +823,14 @@
     "print_doc": "PDF を印刷",
     "print_restricted": "この PDF は印刷が制限されています",
     "print_failed": "PDF の印刷に失敗しました",
-    "toast_printed": "{count} ページをプリンターに送信しました"
+    "toast_printed": "{count} ページをプリンターに送信しました",
+    "toc_open": "目次パネルを開く",
+    "toc_close": "目次パネルを閉じる",
+    "bookmarks_clear_confirm": "すべて削除？",
+    "nav_back_short": "戻る",
+    "nav_forward_short": "進む",
+    "reset_rotation_tooltip": "クリックして回転を 0° にリセット",
+    "section_tool": "ポインターツール"
   },
   "office_viewer": {
     "loading": "Office ドキュメントを開いています...",

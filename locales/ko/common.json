@@ -823,7 +823,14 @@
     "print_doc": "PDF 인쇄",
     "print_restricted": "이 PDF는 보안 권한으로 인쇄가 제한되어 있습니다",
     "print_failed": "PDF 인쇄에 실패했습니다",
-    "toast_printed": "{count}페이지를 프린터로 전송했습니다"
+    "toast_printed": "{count}페이지를 프린터로 전송했습니다",
+    "toc_open": "목차 패널 열기",
+    "toc_close": "목차 패널 닫기",
+    "bookmarks_clear_confirm": "모두 삭제?",
+    "nav_back_short": "뒤로",
+    "nav_forward_short": "앞으로",
+    "reset_rotation_tooltip": "클릭하여 회전을 0°로 초기화",
+    "section_tool": "포인터 도구"
   },
   "office_viewer": {
     "loading": "Office 문서 여는 중...",

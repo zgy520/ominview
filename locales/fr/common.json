@@ -823,7 +823,14 @@
     "print_doc": "Imprimer le PDF",
     "print_restricted": "L'impression est désactivée par les droits du PDF",
     "print_failed": "Échec de l'impression du PDF",
-    "toast_printed": "{count} page(s) envoyée(s) à l'imprimante"
+    "toast_printed": "{count} page(s) envoyée(s) à l'imprimante",
+    "toc_open": "Ouvrir le panneau latéral",
+    "toc_close": "Fermer le panneau latéral",
+    "bookmarks_clear_confirm": "Tout effacer ?",
+    "nav_back_short": "Précédent",
+    "nav_forward_short": "Suivant",
+    "reset_rotation_tooltip": "Cliquer pour réinitialiser la rotation à 0°",
+    "section_tool": "Outil pointeur"
   },
   "office_viewer": {
     "loading": "Ouverture du document Office...",

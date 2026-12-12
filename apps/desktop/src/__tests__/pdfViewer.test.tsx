@@ -293,7 +293,8 @@ describe('PdfViewer component', () => {
     const hiImg = await screen.findByTestId('pdf-page-hi-3');
     expect(hiImg.getAttribute('src')).toContain('/pdf/31/page/3?scale=1.50');
 
-    // Click outline item for page 1
+    // Open sidebar via edge arrow & click outline item for page 1
+    fireEvent.click(screen.getByTestId('pdf-toc-toggle-btn'));
     fireEvent.click(screen.getByText('Section Page 1'));
     expect(screen.getByText('Page 1 / 5')).toBeInTheDocument();
   });
@@ -471,9 +472,9 @@ describe('PdfViewer component', () => {
     // Default paperTone='theme' under dark theme applies smart dark invert filter
     expect(visual0.style.filter).toContain('invert(');
 
-    // Cycle paper tone to Original via View menu -> removes filter
+    // Switch Paper Tone directly to Original via 3-way segmented control -> removes filter
     fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
-    fireEvent.click(await screen.findByTestId('pdf-paper-tone-btn'));
+    fireEvent.click(await screen.findByTestId('pdf-paper-tone-original'));
     expect(screen.getByTestId('pdf-page-visual-0').style.filter).toBe('none');
 
     // Toggle Auto Margin Trim (View menu stays open) -> shrinks outer page width by 0.8x
@@ -642,7 +643,8 @@ describe('PdfViewer component', () => {
       expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('11 · Page 13 / 150');
     });
 
-    // Collapsible outline & filter
+    // Collapsible outline & filter (open via on-demand edge arrow)
+    fireEvent.click(screen.getByTestId('pdf-toc-toggle-btn'));
     fireEvent.click(screen.getByTestId('pdf-outline-toggle-0'));
     expect(screen.queryByTestId('pdf-outline-item-1')).toBeNull();
     fireEvent.change(screen.getByTestId('pdf-outline-filter'), { target: { value: 'Chapter' } });
@@ -729,7 +731,8 @@ describe('PdfViewer component', () => {
 
     expect(await screen.findByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 1 / 6');
 
-    // 1) Click outline item with target_y -> jumps to page 4 (idx 3) and flashes landing band
+    // 1) Open sidebar via edge arrow & click outline item with target_y -> jumps to page 4 (idx 3) and flashes landing band
+    fireEvent.click(screen.getByTestId('pdf-toc-toggle-btn'));
     fireEvent.click(screen.getByTestId('pdf-outline-item-1'));
     await waitFor(() => {
       expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 4 / 6');
@@ -1046,7 +1049,8 @@ describe('PdfViewer component', () => {
     Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 600 });
     stage.scrollTop = 0;
 
-    fireEvent.click(screen.getByTestId('pdf-sidebar-tab-search'));
+    fireEvent.click(screen.getByTestId('pdf-sidebar-toggle'));
+    fireEvent.click(await screen.findByTestId('pdf-sidebar-tab-search'));
     const sideInput = await screen.findByTestId('pdf-sidebar-search-input');
     fireEvent.change(sideInput, { target: { value: 'Alpha' } });
     fireEvent.keyDown(sideInput, { key: 'Enter' });
@@ -2110,5 +2114,200 @@ describe('PdfViewer component', () => {
     expect(prefetchSpy).toHaveBeenCalled();
     const prefetchedPages = prefetchSpy.mock.calls[0]?.[1] ?? [];
     expect(prefetchedPages).toContain(3); // next spread left page (currentPage=1 -> +2 = index 3)
+  });
+
+  it('Slice P3: defaults sidebar collapsed, supports edge-arrow & right-docked resize, 5-group minimal bar, floating search & nav pills, clickable status badges, shortcuts, and 2-click bookmark clear', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    await i18n.changeLanguage('en');
+    vi.spyOn(engineClient, 'onEngineEvent').mockResolvedValue(() => {});
+    vi.spyOn(engineClient, 'requestCancel').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfPrefetchPages').mockResolvedValue();
+    vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
+    vi.spyOn(engineClient, 'pdfGetPageText').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageLinks').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageAnnotations').mockResolvedValue([]);
+    vi.spyOn(engineClient, 'pdfGetPageContentBox').mockResolvedValue({ x: 0.1, y: 0.1, w: 0.8, h: 0.8 });
+    vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([
+      {
+        id: 'bm-1',
+        title: 'Chapter 1',
+        anchor: { kind: 'pdf_page_rect', page_index: 0, x: 0, y: 0, w: 1, h: 1 },
+        preview: null,
+        stale: false,
+        created_at: 1000,
+      },
+    ]);
+    const clearBmSpy = vi.spyOn(engineClient, 'docClearBookmarks').mockResolvedValue(1);
+    vi.spyOn(engineClient, 'pdfSearchDetailed').mockResolvedValue({
+      total_matches: 2,
+      truncated: false,
+      scanned_no_text: false,
+      matches: [
+        {
+          page_index: 0,
+          rects: [{ x: 0.1, y: 0.2, w: 0.2, h: 0.03 }],
+          snippet_before: 'Intro ',
+          snippet_match: 'Signal',
+          snippet_after: ' A',
+        },
+        {
+          page_index: 3,
+          rects: [{ x: 0.1, y: 0.4, w: 0.2, h: 0.03 }],
+          snippet_before: 'Late ',
+          snippet_match: 'Signal',
+          snippet_after: ' B',
+        },
+      ],
+    });
+
+    // Part A: No outline -> edge arrow hidden, sidebar collapsed by default, Ctrl+B falls back to thumbs
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 5,
+        title: 'no-outline.pdf',
+        pages: makePdfPages(5),
+        outline: [],
+      }),
+    );
+    const { unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <PdfViewer tab={{ ...basePdfTab, doc_id: 49 }} />
+      </I18nextProvider>,
+    );
+    await screen.findByTestId('pdf-page-0');
+    expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
+    expect(screen.queryByTestId('pdf-toc-toggle-btn')).toBeNull();
+    expect(screen.queryByTestId('pdf-tool-select')).toBeNull();
+    expect(screen.queryByTestId('pdf-tool-hand')).toBeNull();
+    expect(screen.queryByTestId('pdf-quick-fit-btn')).toBeNull();
+    expect(screen.queryByTestId('pdf-nav-pill')).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+    expect(await screen.findByTestId('pdf-sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('pdf-sidebar-tab-thumbs')).toHaveAttribute('aria-selected', 'true');
+    unmount();
+
+    // Part B: With outline -> right-docked sidebar, edge arrow, zoom menu, 3-way tone, floating search/nav, clickable badges, shortcuts, 2-click clear
+    useAppStore.getState().setTocSide('right');
+    vi.spyOn(engineClient, 'pdfGetInfo').mockResolvedValue(
+      makePdfInfo({
+        plugin_installed: true,
+        page_count: 5,
+        title: 'with-outline.pdf',
+        pages: makePdfPages(5),
+        outline: [
+          makeOutline('Part I', 1, 0),
+          makeOutline('Part II', 1, 2),
+        ],
+      }),
+    );
+
+    try {
+      render(
+        <I18nextProvider i18n={i18n}>
+          <PdfViewer tab={{ ...basePdfTab, doc_id: 50 }} />
+        </I18nextProvider>,
+      );
+
+      await screen.findByTestId('pdf-page-0');
+      expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
+      const tocToggle = screen.getByTestId('pdf-toc-toggle-btn');
+      fireEvent.click(tocToggle);
+
+      const sidebar = await screen.findByTestId('pdf-sidebar');
+      const resizer = screen.getByTestId('pdf-sidebar-resizer');
+      expect(resizer.className).toContain('start-0');
+      expect(sidebar.style.width).toBe('256px');
+
+      // Right-docked resizer grows when dragged left (decreasing clientX)
+      await act(async () => {
+        resizer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 600 }));
+        window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 520 }));
+        window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      });
+      expect(sidebar.style.width).toBe('336px');
+
+      // 2-click Clear Bookmarks guard
+      fireEvent.click(screen.getByTestId('pdf-sidebar-tab-bookmarks'));
+      const clearBtn = await screen.findByTestId('pdf-bookmark-clear-btn');
+      expect(clearBtn).toHaveTextContent('Clear');
+      fireEvent.click(clearBtn);
+      expect(clearBmSpy).not.toHaveBeenCalled();
+      expect(clearBtn).toHaveTextContent('Confirm Clear?');
+      fireEvent.click(clearBtn);
+      await waitFor(() => {
+        expect(clearBmSpy).toHaveBeenCalledWith(50);
+      });
+
+      // Click chapter breadcrumb in status bar -> switches sidebar to Outline
+      fireEvent.click(screen.getByTestId('pdf-chapter-breadcrumb'));
+      expect(screen.getByTestId('pdf-sidebar-tab-outline')).toHaveAttribute('aria-selected', 'true');
+
+      // Click outline Part II -> pushes nav history & shows contextual floating nav pill
+      fireEvent.click(screen.getByTestId('pdf-outline-item-1'));
+      expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 3 / 5');
+      const navPill = await screen.findByTestId('pdf-nav-pill');
+      fireEvent.click(within(navPill).getByTestId('pdf-nav-pill-back'));
+      expect(screen.getByTestId('pdf-page-jump-trigger')).toHaveTextContent('Page 1 / 5');
+      expect(within(navPill).getByTestId('pdf-nav-pill-forward')).not.toBeDisabled();
+
+      // Rotate + Trim Margins -> status bar badges appear and click-to-toggle/reset works
+      fireEvent.keyDown(window, { key: ']' });
+      const rotBadge = await screen.findByTestId('pdf-rotation-badge');
+      expect(rotBadge).toHaveTextContent('90°');
+      fireEvent.click(rotBadge);
+      expect(screen.queryByTestId('pdf-rotation-badge')).toBeNull();
+
+      fireEvent.click(screen.getByTestId('pdf-view-menu-btn'));
+      fireEvent.click(await screen.findByTestId('pdf-trim-margins-btn'));
+      // Switch paper tone directly via Dark Soft button
+      fireEvent.click(screen.getByTestId('pdf-paper-tone-dark_soft'));
+      expect(screen.getByTestId('pdf-page-visual-0').style.filter).toContain('invert(');
+      const trimBadge = await screen.findByTestId('pdf-trim-badge');
+      fireEvent.click(trimBadge);
+      expect(screen.queryByTestId('pdf-trim-badge')).toBeNull();
+
+      // Zoom menu deduplicates 100% and exposes Ctrl+1 / Ctrl+2 / Ctrl+0
+      fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+      const zoomMenu = await screen.findByTestId('pdf-zoom-menu');
+      expect(within(zoomMenu).queryByTestId('pdf-zoom-preset-100')).toBeNull();
+      expect(within(zoomMenu).getByTestId('pdf-actual-size-btn')).toBeInTheDocument();
+      expect(within(zoomMenu).getByText('Ctrl+1')).toBeInTheDocument();
+      expect(within(zoomMenu).getByText('Ctrl+2')).toBeInTheDocument();
+
+      // Pointer tool (Select / Hand) moved cleanly into More Tools popover
+      fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+      const moreMenu = await screen.findByTestId('pdf-more-tools-menu');
+      fireEvent.click(within(moreMenu).getByTestId('pdf-tool-hand'));
+      expect(screen.getByTestId('pdf-viewport-stage').className).toContain('cursor-grab');
+
+      // Ctrl+1 & Ctrl+2 shortcuts update fitMode zoom
+      const stageEl = screen.getByTestId('pdf-viewport-stage');
+      Object.defineProperty(stageEl, 'clientWidth', { configurable: true, value: 900 });
+      Object.defineProperty(stageEl, 'clientHeight', { configurable: true, value: 500 });
+      fireEvent(window, new Event('resize'));
+      fireEvent.keyDown(window, { key: '1', ctrlKey: true });
+      fireEvent.keyDown(window, { key: '2', ctrlKey: true });
+      expect(screen.getByTestId('pdf-zoom-trigger')).not.toHaveTextContent('100%');
+
+      // Floating search pill disables Prev/Next when 0 matches, and F3 / Shift+F3 steps matches
+      fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      expect(await screen.findByTestId('pdf-search-bar')).toBeInTheDocument();
+      expect(screen.getByTestId('pdf-search-prev')).toBeDisabled();
+      expect(screen.getByTestId('pdf-search-next')).toBeDisabled();
+
+      fireEvent.change(screen.getByTestId('pdf-search-input'), { target: { value: 'Signal' } });
+      fireEvent.keyDown(screen.getByTestId('pdf-search-input'), { key: 'Enter' });
+      await waitFor(() => {
+        expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('1 / 2');
+      });
+      fireEvent.keyDown(window, { key: 'F3' });
+      expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('2 / 2');
+      fireEvent.keyDown(window, { key: 'F3', shiftKey: true });
+      expect(screen.getByTestId('pdf-search-status')).toHaveTextContent('1 / 2');
+    } finally {
+      useAppStore.getState().setTocSide('left');
+    }
   });
 });

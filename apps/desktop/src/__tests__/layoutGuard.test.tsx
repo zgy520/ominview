@@ -915,7 +915,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     });
     const pdfTab: DocOpenResponse = { ...textTab(522, `${LONG_ID}.pdf`, 'pdf'), viewer_kind: 'pdf' };
     await renderWithI18n(<PdfViewer tab={pdfTab} />);
+    const tocToggle = await screen.findByTestId('pdf-toc-toggle-btn');
+    expect(screen.queryByTestId('pdf-sidebar')).toBeNull();
+    fireEvent.click(tocToggle);
     expect(await screen.findByTestId('pdf-outline-item-0')).toHaveTextContent(LONG_KEY);
+    fireEvent.click(screen.getByTestId('pdf-outline-item-1'));
+    expect(await screen.findByTestId('pdf-nav-pill')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    expect(await screen.findByTestId('pdf-search-bar')).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 

@@ -4,8 +4,6 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconCursorText,
-  IconFitPage,
-  IconFitWidth,
   IconHand,
   IconInfo,
   IconPresentation,
@@ -32,12 +30,6 @@ const LAYOUT_BUTTONS: { id: PdfLayoutMode; key: string }[] = [
   { id: 'single', key: 'pdf_viewer.layout_single' },
   { id: 'spread', key: 'pdf_viewer.layout_spread' },
 ];
-
-function nextPaperTone(cur: PdfPaperToneMode): PdfPaperToneMode {
-  if (cur === 'theme') return 'original';
-  if (cur === 'original') return 'dark_soft';
-  return 'theme';
-}
 
 export interface PdfViewerControlsProps {
   sidebar: PdfSidebarMode;
@@ -85,6 +77,8 @@ export interface PdfViewerControlsProps {
   canStepNext: boolean;
   onStepPage: (direction: -1 | 1) => void;
   onToggleGoto: () => void;
+  onOpenOutline: () => void;
+  onResetRotation: () => void;
   activeChapterTitle: string | null;
   rotation: PdfRotation;
 }
@@ -135,6 +129,8 @@ export function PdfViewerControls({
   canStepNext,
   onStepPage,
   onToggleGoto,
+  onOpenOutline,
+  onResetRotation,
   activeChapterTitle,
   rotation,
 }: PdfViewerControlsProps) {
@@ -175,26 +171,19 @@ export function PdfViewerControls({
     };
   }, [openToolbarMenu]);
 
-  const paperToneLabelKey =
-    paperTone === 'theme'
-      ? 'pdf_viewer.tone_theme'
-      : paperTone === 'dark_soft'
-        ? 'pdf_viewer.tone_dark_soft'
-        : 'pdf_viewer.tone_original';
-
   return (
     <>
-      {/* Document-Specific Menu Bar Controls (Always-Compact Single-Row ~350px) */}
+      {/* Document-Specific Menu Bar Controls (Always-Compact 5-Group Top Bar) */}
       <ViewerMenuControls>
         {/* 1. Sidebar Toggle */}
         <button
           type="button"
           data-testid="pdf-sidebar-toggle"
-          title={
+          title={`${
             sidebar === 'none'
               ? t('pdf_viewer.sidebar_show')
               : t('pdf_viewer.sidebar_none')
-          }
+          } (Ctrl+B)`}
           aria-label={
             sidebar === 'none'
               ? t('pdf_viewer.sidebar_show')
@@ -208,33 +197,7 @@ export function PdfViewerControls({
 
         <div className="ov-divider shrink-0" />
 
-        {/* 2. Tool Mode: Select vs Hand Pan */}
-        <div className="ov-segmented shrink-0">
-          <button
-            type="button"
-            data-testid="pdf-tool-select"
-            title={t('pdf_viewer.tool_select')}
-            aria-label={t('pdf_viewer.tool_select')}
-            onClick={() => onSetInteractionMode('select')}
-            className={`ov-seg-item ${interactionMode === 'select' ? 'ov-seg-item-active' : ''}`}
-          >
-            <IconCursorText size={13} />
-          </button>
-          <button
-            type="button"
-            data-testid="pdf-tool-hand"
-            title={t('pdf_viewer.tool_hand')}
-            aria-label={t('pdf_viewer.tool_hand')}
-            onClick={() => onSetInteractionMode('hand')}
-            className={`ov-seg-item ${interactionMode === 'hand' ? 'ov-seg-item-active' : ''}`}
-          >
-            <IconHand size={13} />
-          </button>
-        </div>
-
-        <div className="ov-divider shrink-0" />
-
-        {/* 3. Zoom Stepper + Unified Fit/Preset Popover */}
+        {/* 2. Zoom Stepper + Unified Fit/Preset Popover */}
         <div ref={zoomMenuWrapRef} className="relative shrink-0">
           <div className="ov-segmented">
             <button
@@ -290,8 +253,11 @@ export function PdfViewerControls({
                     : 'text-[var(--ov-muted)]'
                 }`}
               >
-                <span>{t('pdf_viewer.fit_width')}</span>
-                {fitMode === 'fit_width' && <span aria-hidden="true">✓</span>}
+                <span className="flex items-center gap-1.5">
+                  <span>{t('pdf_viewer.fit_width')}</span>
+                  {fitMode === 'fit_width' && <span aria-hidden="true">✓</span>}
+                </span>
+                <kbd className="ov-kbd">Ctrl+1</kbd>
               </button>
               <button
                 type="button"
@@ -306,8 +272,11 @@ export function PdfViewerControls({
                     : 'text-[var(--ov-muted)]'
                 }`}
               >
-                <span>{t('pdf_viewer.fit_page')}</span>
-                {fitMode === 'fit_page' && <span aria-hidden="true">✓</span>}
+                <span className="flex items-center gap-1.5">
+                  <span>{t('pdf_viewer.fit_page')}</span>
+                  {fitMode === 'fit_page' && <span aria-hidden="true">✓</span>}
+                </span>
+                <kbd className="ov-kbd">Ctrl+2</kbd>
               </button>
               <button
                 type="button"
@@ -323,7 +292,7 @@ export function PdfViewerControls({
               </button>
               <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
               <div className="grid grid-cols-3 gap-0.5 p-0.5">
-                {ZOOM_PRESETS.map((preset) => {
+                {ZOOM_PRESETS.filter((preset) => Math.abs(preset - 1.0) >= 0.005).map((preset) => {
                   const pct = Math.round(preset * 100);
                   const active = fitMode === 'custom' && Math.abs(preset - zoom) < 0.005;
                   return (
@@ -350,30 +319,9 @@ export function PdfViewerControls({
           )}
         </div>
 
-        {/* 3b. Direct One-Click Fit Width <-> Fit Page Button */}
-        <button
-          type="button"
-          data-testid="pdf-quick-fit-btn"
-          title={fitMode === 'fit_width' ? t('pdf_viewer.fit_page') : t('pdf_viewer.fit_width')}
-          aria-label={
-            fitMode === 'fit_width' ? t('pdf_viewer.fit_page') : t('pdf_viewer.fit_width')
-          }
-          onClick={() => {
-            setOpenToolbarMenu('none');
-            if (fitMode === 'fit_width') {
-              onFitPage();
-            } else {
-              onFitWidth();
-            }
-          }}
-          className={`ov-btn-ghost shrink-0 ${fitMode !== 'custom' ? 'ov-btn-ghost-active' : ''}`}
-        >
-          {fitMode === 'fit_page' ? <IconFitPage size={13} /> : <IconFitWidth size={13} />}
-        </button>
-
         <div className="ov-divider shrink-0" />
 
-        {/* 4. View & Layout Popover (4 Layouts, Cover Page, Paper Tone, Margin Trim) */}
+        {/* 3. View & Layout Popover (4 Layouts, Cover Page, Direct 3-Way Paper Tone, Margin Trim) */}
         <div ref={viewMenuWrapRef} className="relative shrink-0">
           <button
             type="button"
@@ -440,18 +388,37 @@ export function PdfViewerControls({
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ov-muted)]">
                 {t('pdf_viewer.section_appearance')}
               </div>
-              <button
-                type="button"
-                data-testid="pdf-paper-tone-btn"
-                title={t('pdf_viewer.tone_tooltip')}
-                onClick={() => onSetPaperTone(nextPaperTone)}
-                className="flex items-center justify-between rounded px-2 py-1.5 text-start text-[var(--ov-fg)] hover:bg-[var(--ov-surface-hover)]"
+              <div
+                role="group"
+                aria-label={t('pdf_viewer.tone_tooltip')}
+                className="grid grid-cols-3 gap-0.5 rounded-md border border-[var(--ov-border-subtle)] bg-[var(--ov-surface)] p-0.5"
               >
-                <span>{t(paperToneLabelKey)}</span>
-                <span aria-hidden="true" className="text-[10px] text-[var(--ov-muted)]">
-                  ↻
-                </span>
-              </button>
+                {(['theme', 'original', 'dark_soft'] as const).map((tone) => {
+                  const active = paperTone === tone;
+                  const key =
+                    tone === 'theme'
+                      ? 'pdf_viewer.tone_theme'
+                      : tone === 'original'
+                        ? 'pdf_viewer.tone_original'
+                        : 'pdf_viewer.tone_dark_soft';
+                  return (
+                    <button
+                      key={tone}
+                      type="button"
+                      data-testid={`pdf-paper-tone-${tone}`}
+                      title={t(key)}
+                      onClick={() => onSetPaperTone(() => tone)}
+                      className={`min-w-0 truncate rounded px-1.5 py-1 text-center text-[11px] transition-colors ${
+                        active
+                          ? 'bg-[var(--ov-bg)] font-medium text-[var(--ov-fg)] shadow-xs'
+                          : 'text-[var(--ov-muted)] hover:text-[var(--ov-fg)]'
+                      }`}
+                    >
+                      {t(key)}
+                    </button>
+                  );
+                })}
+              </div>
               <button
                 type="button"
                 data-testid="pdf-trim-margins-btn"
@@ -560,6 +527,50 @@ export function PdfViewerControls({
                   <IconRotateCw size={13} />
                 </button>
               </div>
+
+              <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
+
+              <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--ov-muted)]">
+                {t('pdf_viewer.section_tool')}
+              </div>
+              <button
+                type="button"
+                data-testid="pdf-tool-select"
+                onClick={() => {
+                  onSetInteractionMode('select');
+                  setOpenToolbarMenu('none');
+                }}
+                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
+                  interactionMode === 'select'
+                    ? 'font-medium text-[var(--ov-fg)]'
+                    : 'text-[var(--ov-muted)]'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <IconCursorText size={13} />
+                  <span className="truncate">{t('pdf_viewer.tool_select')}</span>
+                </span>
+                {interactionMode === 'select' && <span aria-hidden="true">✓</span>}
+              </button>
+              <button
+                type="button"
+                data-testid="pdf-tool-hand"
+                onClick={() => {
+                  onSetInteractionMode('hand');
+                  setOpenToolbarMenu('none');
+                }}
+                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
+                  interactionMode === 'hand'
+                    ? 'font-medium text-[var(--ov-fg)]'
+                    : 'text-[var(--ov-muted)]'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <IconHand size={13} />
+                  <span className="truncate">{t('pdf_viewer.tool_hand')}</span>
+                </span>
+                {interactionMode === 'hand' && <span aria-hidden="true">✓</span>}
+              </button>
 
               <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
 
@@ -721,29 +732,37 @@ export function PdfViewerControls({
           </button>
         </div>
         {activeChapterTitle && (
-          <span
+          <button
+            type="button"
             data-testid="pdf-chapter-breadcrumb"
             title={activeChapterTitle}
-            className="max-w-44 truncate text-[11px] text-[var(--ov-muted)]"
+            onClick={onOpenOutline}
+            className="max-w-44 truncate rounded px-1 py-0.5 text-start text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
           >
             {activeChapterTitle}
-          </span>
+          </button>
         )}
         {trimMargins && (
-          <span
+          <button
+            type="button"
             data-testid="pdf-trim-badge"
-            className="font-mono text-[11px] text-[var(--ov-muted)]"
+            title={t('pdf_viewer.trim_margins_tooltip')}
+            onClick={onToggleTrimMargins}
+            className="rounded px-1 py-0.5 font-mono text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
           >
             {t('pdf_viewer.trim_margins')}
-          </span>
+          </button>
         )}
         {rotation !== 0 && (
-          <span
+          <button
+            type="button"
             data-testid="pdf-rotation-badge"
-            className="ov-num font-mono text-[11px] text-[var(--ov-muted)]"
+            title={t('pdf_viewer.reset_rotation_tooltip')}
+            onClick={onResetRotation}
+            className="ov-num rounded px-1 py-0.5 font-mono text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
           >
             {t('pdf_viewer.rotation_deg', { deg: rotation })}
-          </span>
+          </button>
         )}
       </ViewerStatusItems>
     </>

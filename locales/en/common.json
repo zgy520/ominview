@@ -823,7 +823,14 @@
     "print_doc": "Print PDF",
     "print_restricted": "Printing is disabled by this PDF's permissions",
     "print_failed": "Failed to print PDF",
-    "toast_printed": "Sent {count} page(s) to printer"
+    "toast_printed": "Sent {count} page(s) to printer",
+    "toc_open": "Open contents panel",
+    "toc_close": "Close contents panel",
+    "bookmarks_clear_confirm": "Confirm Clear?",
+    "nav_back_short": "Back",
+    "nav_forward_short": "Forward",
+    "reset_rotation_tooltip": "Click to reset rotation to 0°",
+    "section_tool": "Pointer Tool"
   },
   "office_viewer": {
     "loading": "Opening Office document...",

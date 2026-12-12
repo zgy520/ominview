@@ -823,7 +823,14 @@
     "print_doc": "列印 PDF",
     "print_restricted": "此 PDF 的安全權限已禁止列印",
     "print_failed": "列印 PDF 失敗",
-    "toast_printed": "已傳送 {count} 頁至印表機"
+    "toast_printed": "已傳送 {count} 頁至印表機",
+    "toc_open": "展開目錄面板",
+    "toc_close": "收合目錄面板",
+    "bookmarks_clear_confirm": "確認清空？",
+    "nav_back_short": "返回",
+    "nav_forward_short": "前進",
+    "reset_rotation_tooltip": "點擊重設旋轉角度為 0°",
+    "section_tool": "指標工具"
   },
   "office_viewer": {
     "loading": "正在開啟 Office 文件...",
