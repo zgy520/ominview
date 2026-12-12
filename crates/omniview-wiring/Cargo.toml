@@ -13,6 +13,7 @@ ipc-contract = [
     "omniview-viewer-pdf/ipc-contract",
     "omniview-viewer-image/ipc-contract",
     "omniview-viewer-office/ipc-contract",
+    "omniview-viewer-epub/ipc-contract",
 ]
 
 [[example]]

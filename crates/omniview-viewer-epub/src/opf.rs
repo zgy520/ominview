@@ -73,6 +73,7 @@ fn default_spread() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubSpineItem {
     pub index: usize,
     pub id: String,
@@ -87,6 +88,7 @@ pub struct EpubSpineItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubTocItem {
     pub title: String,
     pub level: u16,

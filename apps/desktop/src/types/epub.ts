@@ -46,109 +46,28 @@ export interface EpubTabViewState {
   pageIndex: number;
 }
 
-export interface EpubSpineItem {
-  index: number;
-  id: string;
-  href: string;
-  media_type: string;
-  linear?: boolean;
-  properties?: string;
-  byte_len?: number;
-}
+import type { EpubChapterMeta } from '../generated/epub';
 
-export interface EpubTocItem {
-  title: string;
-  level: number;
-  spine_index: number;
-  fragment: string | null;
-  href: string;
-}
-
-export interface EpubBookInfo {
-  title: string;
-  author: string;
-  language: string;
-  publisher?: string;
-  description?: string;
-  unique_identifier?: string;
-  cover_href?: string | null;
-  page_progression: string;
-  rendition_layout?: string;
-  rendition_spread?: string;
-  total_spine_bytes?: number;
-  spine_count: number;
-  spine: EpubSpineItem[];
-  toc: EpubTocItem[];
-  landmarks?: EpubTocItem[];
-  page_list?: EpubTocItem[];
-  epub_version?: string;
-  pub_date?: string;
-  rights?: string;
-  subjects?: string[];
-  /** Writing mode the publication declares: `horizontal-tb`, `vertical-rl` or `vertical-lr`. */
-  writing_mode_hint?: string | null;
-  /** Inline direction the publication declares: `ltr` or `rtl`. */
-  direction_hint?: string | null;
-}
-
-/** Validated presentation attributes of a chapter's `<html>` or `<body>` (see the core). */
-export interface EpubRootElement {
-  class?: string | null;
-  lang?: string | null;
-  dir?: string | null;
-  style?: string | null;
-}
-
-export interface EpubChapterRoot {
-  html?: EpubRootElement | null;
-  body?: EpubRootElement | null;
-}
-
-export interface EpubChapterContent {
-  spine_index: number;
-  title: string;
-  href: string;
-  html: string;
-  css?: string;
-  is_fixed_layout?: boolean;
-  linear?: boolean;
-  fixed_viewport?: [number, number] | null;
-  root?: EpubChapterRoot | null;
-  prev_index: number | null;
-  next_index: number | null;
-}
+export type {
+  EpubBookInfo,
+  EpubChapterMeta,
+  EpubChapterRoot,
+  EpubResolvedLocation,
+  EpubRootElement,
+  EpubSearchHit,
+  EpubSearchResponse,
+  EpubSpineItem,
+  EpubTocItem,
+} from '../generated/epub';
 
 /**
- * What `epub.read_chapter` returns over IPC (ADR-006): the chapter without its body and CSS,
- * which the client fetches from the `omniview-epub` protocol.
+ * Frontend chapter reading model combining `epub.read_chapter` IPC metadata with body HTML
+ * and publisher CSS fetched over the `omniview-epub://` protocol (ADR-006).
  */
-export type EpubChapterMeta = Omit<EpubChapterContent, 'html' | 'css'>;
-
-export interface EpubResolvedLocation {
-  spine_index: number;
-  block_index: number;
-  char_offset?: number | null;
-  fragment?: string | null;
-}
-
-export interface EpubSearchHit {
-  spine_index: number;
-  chapter_title: string;
-  block_index: number;
-  occurrence_in_block: number;
-  char_offset: number;
-  snippet: string;
-  match_text: string;
-  cfi: string;
-}
-
-export interface EpubSearchResponse {
-  hits: EpubSearchHit[];
-  truncated: boolean;
-  scanned_chapters: number;
-  cancelled: boolean;
-  regex_invalid?: boolean;
-}
+export type EpubChapterContent = EpubChapterMeta & {
+  html: string;
+  css: string;
+};
 
 export interface EpubChapterAnchorItem {
   id: string;

@@ -1,3 +1,4 @@
+import type { EpubActionMap } from '../generated/epub';
 import type { ImageActionMap, ImageProviderActionMap } from '../generated/image';
 import type { OfficeActionMap } from '../generated/office';
 import type { PdfActionMap } from '../generated/pdf';
@@ -9,7 +10,12 @@ import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
 
 type DesktopCommandMap = DesktopTextCommandMap & DesktopPdfCommandMap;
-type DocumentActionMap = TextActionMap & TextInsightsActionMap & PdfActionMap & ImageActionMap & OfficeActionMap;
+type DocumentActionMap = TextActionMap &
+  TextInsightsActionMap &
+  PdfActionMap &
+  ImageActionMap &
+  OfficeActionMap &
+  EpubActionMap;
 type ProviderActionMap = {
   image: ImageProviderActionMap;
 };

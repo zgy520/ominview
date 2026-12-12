@@ -30,20 +30,26 @@ pub struct ProcessedChapter {
 /// restricted to a safe character set, `lang` to BCP 47 characters, `dir` to its keywords, and
 /// `style` went through the CSS sanitizer with root protections.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubRootElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub lang: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
     pub style: Option<String>,
 }
 
 /// The chapter's `<html>` and `<body>` attributes; the shell renders them on its `<ov-html>` /
 /// `<ov-body>` wrappers so publisher rules such as `body.p-text p` keep matching.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubChapterRoot {
     #[serde(default)]
     pub html: EpubRootElement,

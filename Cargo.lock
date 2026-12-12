@@ -2937,6 +2937,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "ts-rs",
  "zip",
 ]
 

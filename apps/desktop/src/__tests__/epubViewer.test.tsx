@@ -11,6 +11,13 @@ import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
+import type {
+  EpubBookInfo,
+  EpubChapterContent,
+  EpubResolvedLocation,
+  EpubSearchResponse,
+  EpubSpineItem,
+} from '../types/epub';
 // Book content is styled inside its frames (ADR-006): static checks read the frame stylesheet.
 import projectCss from '../styles/epubReader.css?raw';
 import {
@@ -42,6 +49,74 @@ const baseEpubTab: DocOpenResponse = {
   open_ms: 3,
 };
 
+type MockEpubSpineInput = Partial<EpubSpineItem> &
+  Pick<EpubSpineItem, 'index' | 'id' | 'href' | 'media_type'>;
+type MockEpubBookInput = Partial<Omit<EpubBookInfo, 'spine'>> &
+  Pick<EpubBookInfo, 'title' | 'author' | 'language' | 'page_progression' | 'spine_count' | 'toc'> & {
+    spine: MockEpubSpineInput[];
+  };
+type MockEpubChapterInput = Partial<EpubChapterContent> &
+  Pick<EpubChapterContent, 'spine_index' | 'title' | 'href' | 'html' | 'prev_index' | 'next_index'>;
+
+function epubBook(book: MockEpubBookInput): EpubBookInfo {
+  const spine: EpubSpineItem[] = book.spine.map((item) => ({
+    linear: true,
+    properties: '',
+    byte_len: 256,
+    ...item,
+  }));
+  return {
+    publisher: '',
+    description: '',
+    unique_identifier: '',
+    cover_href: null,
+    rendition_layout: 'reflowable',
+    rendition_spread: 'auto',
+    total_spine_bytes: spine.reduce((sum, s) => sum + s.byte_len, 0),
+    landmarks: [],
+    page_list: [],
+    epub_version: '3.0',
+    pub_date: '',
+    rights: '',
+    subjects: [],
+    writing_mode_hint: null,
+    direction_hint: null,
+    ...book,
+    spine,
+  };
+}
+
+function epubChapter(chapter: MockEpubChapterInput): EpubChapterContent {
+  return {
+    css: '',
+    is_fixed_layout: false,
+    linear: true,
+    fixed_viewport: null,
+    root: { html: {}, body: {} },
+    ...chapter,
+  };
+}
+
+function epubLoc(
+  loc: Partial<EpubResolvedLocation> & Pick<EpubResolvedLocation, 'spine_index' | 'block_index'>,
+): EpubResolvedLocation {
+  return {
+    char_offset: null,
+    fragment: null,
+    ...loc,
+  };
+}
+
+function epubSearchResult(
+  res: Partial<EpubSearchResponse> &
+    Pick<EpubSearchResponse, 'hits' | 'truncated' | 'scanned_chapters' | 'cancelled'>,
+): EpubSearchResponse {
+  return {
+    regex_invalid: false,
+    ...res,
+  };
+}
+
 describe('EpubViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -51,7 +126,7 @@ describe('EpubViewer component', () => {
   it('renders TOC, rewrites embedded asset URLs without script tags, and navigates chapters on click', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'OmniView Engineering Handbook',
       author: 'QA Studio',
       language: 'en',
@@ -65,27 +140,27 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1: Architecture', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2: Performance', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
+    }));
     const readSpy = vi
       .spyOn(engineClient, 'epubReadChapter')
       .mockImplementation(async (_docId, idx) =>
         idx === 0
-          ? {
+          ? epubChapter({
               spine_index: 0,
               title: 'Chapter 1: Architecture',
               href: 'OEBPS/ch1.xhtml',
               html: '<h1 data-ov-block="0">Chapter 1 Body</h1><img src="omniview-epub://res/OEBPS/images/cover.png" alt="Cover"/>',
               prev_index: null,
               next_index: 1,
-            }
-          : {
+            })
+          : epubChapter({
               spine_index: 1,
               title: 'Chapter 2: Performance',
               href: 'OEBPS/ch2.xhtml',
               html: '<h1 data-ov-block="0">Chapter 2 Body</h1><p data-ov-block="1">Fast zero-copy streaming.</p>',
               prev_index: 0,
               next_index: null,
-            },
+            }),
       );
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -129,7 +204,7 @@ describe('EpubViewer component', () => {
   it('auto-activates vertical-rl mode with Ruby annotations and restores saved CFI chapter', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: '縱書注音測試集',
       author: 'CJK Team',
       language: 'ja',
@@ -143,19 +218,19 @@ describe('EpubViewer component', () => {
         { title: '第一幕', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/v1.xhtml' },
         { title: '第二幕', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/v2.xhtml' },
       ],
-    });
-    const resolveSpy = vi.spyOn(engineClient, 'epubResolveCfi').mockResolvedValue({
+    }));
+    const resolveSpy = vi.spyOn(engineClient, 'epubResolveCfi').mockResolvedValue(epubLoc({
       spine_index: 1,
       block_index: 1,
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 1,
       title: '第二幕',
       href: 'OEBPS/v2.xhtml',
       html: '<h1 data-ov-block="0">第二幕</h1><p data-ov-block="1"><ruby>閱讀<rt>ㄩㄝˋ ㄉㄨˊ</rt></ruby></p>',
       prev_index: 0,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
     render(
@@ -182,7 +257,7 @@ describe('EpubViewer component', () => {
   it('keeps stage.scrollTop at 0 in Two Pages spread, sets exact trackWidth, and never snaps back when tab.last_anchor updates', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Spread Stability Test',
       author: 'QA Studio',
       language: 'en',
@@ -194,15 +269,15 @@ describe('EpubViewer component', () => {
       toc: [
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
       ],
-    });
-    const readSpy = vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    const readSpy = vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Chapter 1',
       href: 'OEBPS/ch1.xhtml',
       html: '<h1 data-ov-block="0">Spread Heading</h1><p data-ov-block="1">Body content</p>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
     const initialTab: DocOpenResponse = {
@@ -271,7 +346,7 @@ describe('EpubViewer component', () => {
   it('injects scoped publisher CSS, toggles Clean mode, and flips vertical-rl pages negatively', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Publisher CSS & Vertical Test',
       author: 'Ada Lovelace',
       language: 'ja',
@@ -288,8 +363,8 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => (epubChapter({
       spine_index: idx,
       title: `Chapter ${idx + 1}`,
       href: `OEBPS/ch${idx + 1}.xhtml`,
@@ -298,7 +373,7 @@ describe('EpubViewer component', () => {
       is_fixed_layout: false,
       prev_index: idx > 0 ? idx - 1 : null,
       next_index: idx < 1 ? idx + 1 : null,
-    }));
+    })));
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
     render(
@@ -336,7 +411,7 @@ describe('EpubViewer component', () => {
   it('lands on the last page of previous chapter when flipping backward from Page 1', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Backward Chapter Flip',
       author: 'QA Studio',
       language: 'en',
@@ -350,8 +425,8 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => (epubChapter({
       spine_index: idx,
       title: `Chapter ${idx + 1}`,
       href: `OEBPS/ch${idx + 1}.xhtml`,
@@ -360,7 +435,7 @@ describe('EpubViewer component', () => {
       is_fixed_layout: false,
       prev_index: idx > 0 ? idx - 1 : null,
       next_index: idx < 1 ? idx + 1 : null,
-    }));
+    })));
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
     render(
@@ -391,7 +466,7 @@ describe('EpubViewer component', () => {
   it('keeps the last-page intent when the outgoing chapter re-paginates while the previous chapter loads', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Backward Flip Race',
       author: 'QA Studio',
       language: 'en',
@@ -405,7 +480,7 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
+    }));
     // Chapter 1 is held back until released so the outgoing chapter can re-layout mid-load;
     // the background prefetch is rejected so the flip always takes the async load path.
     const gate: { promise: Promise<void> | null; release: () => void } = {
@@ -417,7 +492,7 @@ describe('EpubViewer component', () => {
         if (!gate.promise) throw new Error('prefetch disabled');
         await gate.promise;
       }
-      return {
+      return epubChapter({
         spine_index: idx,
         title: `Chapter ${idx + 1}`,
         href: `OEBPS/ch${idx + 1}.xhtml`,
@@ -426,7 +501,7 @@ describe('EpubViewer component', () => {
         is_fixed_layout: false,
         prev_index: idx > 0 ? idx - 1 : null,
         next_index: idx < 1 ? idx + 1 : null,
-      };
+      });
     });
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -474,7 +549,7 @@ describe('EpubViewer component', () => {
       configurable: true,
     });
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Technical Reference',
       author: 'QA',
       language: 'en',
@@ -489,8 +564,8 @@ describe('EpubViewer component', () => {
         { title: '3. Caching', level: 1, spine_index: 0, fragment: 's3', href: 'OEBPS/ch1.xhtml' },
         { title: '4. Notes', level: 1, spine_index: 0, fragment: 'fn1', href: 'OEBPS/ch1.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: '1. Intro',
       href: 'OEBPS/ch1.xhtml',
@@ -505,7 +580,7 @@ describe('EpubViewer component', () => {
       is_fixed_layout: false,
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
     render(
@@ -566,7 +641,7 @@ describe('EpubViewer component', () => {
       configurable: true,
     });
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Search & Study Handbook',
       author: 'QA',
       language: 'en',
@@ -580,10 +655,10 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
+    }));
     vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
       idx === 0
-        ? {
+        ? epubChapter({
             spine_index: 0,
             title: 'Chapter 1',
             href: 'OEBPS/ch1.xhtml',
@@ -592,8 +667,8 @@ describe('EpubViewer component', () => {
             is_fixed_layout: false,
             prev_index: null,
             next_index: 1,
-          }
-        : {
+          })
+        : epubChapter({
             spine_index: 1,
             title: 'Chapter 2',
             href: 'OEBPS/ch2.xhtml',
@@ -602,9 +677,9 @@ describe('EpubViewer component', () => {
             is_fixed_layout: false,
             prev_index: 0,
             next_index: null,
-          },
+          }),
     );
-    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue(epubSearchResult({
       hits: [
         {
           spine_index: 1,
@@ -620,7 +695,7 @@ describe('EpubViewer component', () => {
       truncated: false,
       scanned_chapters: 2,
       cancelled: false,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docUpsertBookmark').mockResolvedValue({
       id: 'bm-1',
@@ -675,7 +750,7 @@ describe('EpubViewer component', () => {
   it('prefetches adjacent chapters, computes byte-weighted progress, and renders Book Properties modal', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Weighted Progress Book',
       author: 'Grace Hopper',
       publisher: 'O’Reilly Press',
@@ -705,27 +780,27 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
+    }));
     const readSpy = vi
       .spyOn(engineClient, 'epubReadChapter')
       .mockImplementation(async (_docId, idx) =>
         idx === 0
-          ? {
+          ? epubChapter({
               spine_index: 0,
               title: 'Chapter 1',
               href: 'OEBPS/ch1.xhtml',
               html: '<p data-ov-block="0">Short intro chapter.</p>',
               prev_index: null,
               next_index: 1,
-            }
-          : {
+            })
+          : epubChapter({
               spine_index: 1,
               title: 'Chapter 2',
               href: 'OEBPS/ch2.xhtml',
               html: '<p data-ov-block="0">Deep technical chapter.</p>',
               prev_index: 0,
               next_index: null,
-            },
+            }),
       );
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -765,7 +840,7 @@ describe('EpubViewer component', () => {
   it('highlights search matches spanning inline tags and preserves block anchor across font reflow', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Cross-Tag & Reflow Anchor',
       author: 'QA Studio',
       language: 'en',
@@ -777,16 +852,16 @@ describe('EpubViewer component', () => {
       toc: [
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Chapter 1',
       href: 'OEBPS/ch1.xhtml',
       html: '<p data-ov-block="0">Intro paragraph.</p><p data-ov-block="1">Learn <code>Rust</code> programming safely.</p>',
       prev_index: null,
       next_index: null,
-    });
-    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue(epubSearchResult({
       hits: [
         {
           spine_index: 0,
@@ -802,7 +877,7 @@ describe('EpubViewer component', () => {
       truncated: false,
       scanned_chapters: 1,
       cancelled: false,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -897,7 +972,7 @@ describe('EpubViewer component', () => {
   it('defaults vertical-rl to classic By Page, supports By Line stepping + PageDown fast jump, and preserves exact vertical line across By Line <-> By Page switches', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: '中文豎排雙步進測試',
       author: 'QA',
       language: 'zh-TW',
@@ -910,15 +985,15 @@ describe('EpubViewer component', () => {
       toc: [
         { title: '第一卷', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/v1.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: '第一卷',
       href: 'OEBPS/v1.xhtml',
       html: '<p data-ov-block="0">卷首。</p><p data-ov-block="1">天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏閏餘成歲律呂調陽。</p>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1043,7 +1118,7 @@ describe('EpubViewer component', () => {
   it('supports collapsible TOC tree, landmarks, print page-list jump, typography controls, scroll footer nav, and Calibre-style footnotes', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Batch 2 Reader Features',
       author: 'O’Reilly QA',
       language: 'en',
@@ -1065,25 +1140,25 @@ describe('EpubViewer component', () => {
       page_list: [
         { title: '42', level: 1, spine_index: 1, fragment: 'p42', href: 'OEBPS/ch2.xhtml' },
       ],
-    });
+    }));
     vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
       idx === 0
-        ? {
+        ? epubChapter({
             spine_index: 0,
             title: 'Part I',
             href: 'OEBPS/ch1.xhtml',
             html: '<p data-ov-block="0">Body text<a href="#fn1"><sup>1</sup></a></p><p data-ov-block="1"><a id="fn1"></a>Calibre style note body</p>',
             prev_index: null,
             next_index: 1,
-          }
-        : {
+          })
+        : epubChapter({
             spine_index: 1,
             title: 'Chapter 2',
             href: 'OEBPS/ch2.xhtml',
             html: '<p id="p42" data-ov-block="0">Printed page 42 text.</p>',
             prev_index: 0,
             next_index: null,
-          },
+          }),
     );
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -1137,7 +1212,7 @@ describe('EpubViewer component', () => {
   it('scales Fixed-Layout (FXL) pages proportionally from viewport metadata and supports Space paging', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'FXL Comic Book',
       author: 'Artist',
       language: 'en',
@@ -1149,8 +1224,8 @@ describe('EpubViewer component', () => {
         { index: 1, id: 'p2', href: 'OEBPS/p2.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Page 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => (epubChapter({
       spine_index: idx,
       title: `Page ${idx + 1}`,
       href: `OEBPS/p${idx + 1}.xhtml`,
@@ -1159,7 +1234,7 @@ describe('EpubViewer component', () => {
       fixed_viewport: [1200, 1600],
       prev_index: idx > 0 ? idx - 1 : null,
       next_index: idx < 1 ? idx + 1 : null,
-    }));
+    })));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1185,7 +1260,7 @@ describe('EpubViewer component', () => {
   it('supports whole-word & chapter-scoped search, extended OPF metadata, TOC locate, and lightbox focus restoration', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Batch 3 Complete Edition',
       author: 'Ada',
       language: 'en',
@@ -1204,16 +1279,16 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Chapter 1',
       href: 'OEBPS/ch1.xhtml',
       html: '<p data-ov-block="0">We go to good algorithms and go fast.</p><img src="omniview-epub://res/OEBPS/img.png" alt="Chart" />',
       prev_index: null,
       next_index: 1,
-    });
-    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+    }));
+    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockResolvedValue(epubSearchResult({
       hits: [
         {
           spine_index: 0,
@@ -1229,7 +1304,7 @@ describe('EpubViewer component', () => {
       truncated: false,
       scanned_chapters: 1,
       cancelled: false,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1282,7 +1357,7 @@ describe('EpubViewer component', () => {
 
     // The core reports the writing mode the root styling declares (see writing_mode.rs);
     // chapter CSS alone no longer flips the layout.
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'CSS Vertical Book',
       author: 'QA',
       language: 'zh-CN',
@@ -1296,8 +1371,8 @@ describe('EpubViewer component', () => {
       toc: [
         { title: '正文', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: '正文',
       href: 'OEBPS/ch1.xhtml',
@@ -1305,7 +1380,7 @@ describe('EpubViewer component', () => {
       css: '.ov-epub-publisher { writing-mode: vertical-rl; }',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1416,7 +1491,7 @@ describe('EpubViewer component', () => {
     }
 
     // Verify Typography popover exposes the Tighten Orphan toggle and updates state
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Orphan Toggle Book',
       author: 'QA',
       language: 'zh-CN',
@@ -1427,15 +1502,15 @@ describe('EpubViewer component', () => {
         { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Ch1',
       href: 'OEBPS/ch1.xhtml',
       html: '<p data-ov-block="0">Sample body paragraph text.</p>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1456,7 +1531,7 @@ describe('EpubViewer component', () => {
   it('preserves live visible block anchor across Scroll <-> Spread and Vertical <-> Horizontal switches', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Mode Switch Anchor Book',
       author: 'QA Studio',
       language: 'en',
@@ -1467,15 +1542,15 @@ describe('EpubViewer component', () => {
         { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Ch1',
       href: 'OEBPS/ch1.xhtml',
       html: '<p data-ov-block="0">Opening paragraph.</p><p data-ov-block="1">Target mid-chapter paragraph.</p>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1581,7 +1656,7 @@ describe('EpubViewer component', () => {
   it('skips image lightbox for inline equation images while keeping it for block equations and diagrams', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Math Eq Book',
       author: 'QA Studio',
       language: 'en',
@@ -1592,15 +1667,15 @@ describe('EpubViewer component', () => {
         { index: 0, id: 'ch1', href: 'OEBPS/c01.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c01.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Ch1',
       href: 'OEBPS/c01.xhtml',
       html: '<p data-ov-block="0">Let <img data-ov-eq-img="inline" src="omniview-epub://res/OEBPS/images/c01-i0004.png" alt="images" style="height: 1.35em;" width="83" height="23" /></p><div data-ov-block="1"><img data-ov-eq-img="block" src="omniview-epub://res/OEBPS/images/c1-disp-0001.png" alt="block equation" width="417" height="90" /></div>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1622,7 +1697,7 @@ describe('EpubViewer component', () => {
   it('renders wide wrapped tables and non-block formulas without violating layout invariants', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Wide Formula & Matrix Table Book',
       author: 'QA Studio',
       language: 'en',
@@ -1633,15 +1708,15 @@ describe('EpubViewer component', () => {
         { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Ch1',
       href: 'OEBPS/ch1.xhtml',
       html: '<p data-ov-block="0"><math><mi>a</mi><mo>+</mo><mi>b</mi></math></p><div class="ov-epub-table-wrap"><table data-ov-block="1"><thead><tr><th>Column_Alpha_Very_Long_Unbreakable_Header_1234567890</th><th>Column_Beta_Very_Long_Header_1234567890</th></tr></thead><tbody><tr><td>10101010101010101010101010101010</td><td>01010101010101010101010101010101</td></tr></tbody></table></div>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1660,7 +1735,7 @@ describe('EpubViewer component', () => {
   it('surfaces localized error banner and retry recovery when initial or next chapter load fails', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Resilient EPUB',
       author: 'QA',
       language: 'en',
@@ -1675,7 +1750,7 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
+    }));
     let ch1Attempts = 0;
     let failCh2 = true;
     vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => {
@@ -1684,26 +1759,26 @@ describe('EpubViewer component', () => {
         if (ch1Attempts === 1) {
           throw { code: 'CORRUPTED_DOCUMENT', params: {} };
         }
-        return {
+        return epubChapter({
           spine_index: 0,
           title: 'Chapter 1',
           href: 'OEBPS/ch1.xhtml',
           html: '<p data-ov-block="0">Recovered chapter one content.</p>',
           prev_index: null,
           next_index: 1,
-        };
+        });
       }
       if (failCh2) {
         throw new Error('Failed to fetch');
       }
-      return {
+      return epubChapter({
         spine_index: 1,
         title: 'Chapter 2',
         href: 'OEBPS/ch2.xhtml',
         html: '<p data-ov-block="0">Recovered chapter two content.</p>',
         prev_index: 0,
         next_index: null,
-      };
+      });
     });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -1763,7 +1838,7 @@ describe('EpubViewer component', () => {
   it('isolates vertical-rl trackWidth from article width and enables ArrowDown/Up stepping in vertical scroll mode', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Vertical Novel',
       author: 'Soseki',
       language: 'ja',
@@ -1774,15 +1849,15 @@ describe('EpubViewer component', () => {
         { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Ch1',
       href: 'OEBPS/ch1.xhtml',
       html: '<p data-ov-block="0">縦書きの本文段落です。</p>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1869,7 +1944,7 @@ describe('EpubViewer component', () => {
   it('opens image lightbox when clicking <img> inside non-navigable <a> wrapper', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Linked Image Book',
       author: 'QA',
       language: 'en',
@@ -1880,15 +1955,15 @@ describe('EpubViewer component', () => {
         { index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Ch1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Ch1',
       href: 'OEBPS/ch1.xhtml',
       html: '<p data-ov-block="0"><a href="images/fig1.png"><img src="omniview-epub://res/OEBPS/images/fig1.png" alt="Figure 1" /></a></p>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -1915,7 +1990,7 @@ describe('EpubViewer component', () => {
       href: 'OEBPS/ch1.xhtml',
     }));
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'OReilly Tech Guide',
       author: 'QA',
       language: 'en',
@@ -1931,11 +2006,11 @@ describe('EpubViewer component', () => {
         { title: 'Appendix A', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/app.xhtml' },
       ],
       page_list: pageList,
-    });
+    }));
 
     vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
       idx === 0
-        ? {
+        ? epubChapter({
             spine_index: 0,
             title: 'Chapter 1',
             href: 'OEBPS/ch1.xhtml',
@@ -1947,8 +2022,8 @@ describe('EpubViewer component', () => {
             ].join(''),
             prev_index: null,
             next_index: null,
-          }
-        : {
+          })
+        : epubChapter({
             spine_index: 1,
             title: 'Appendix A',
             href: 'OEBPS/app.xhtml',
@@ -1956,10 +2031,10 @@ describe('EpubViewer component', () => {
             html: '<figure id="fig_arch" data-ov-block="0"><figcaption>Architecture Diagram</figcaption><p>Target Figure Body</p></figure>',
             prev_index: 0,
             next_index: null,
-          },
+          }),
     );
 
-    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+    const searchSpy = vi.spyOn(engineClient, 'epubSearch').mockResolvedValue(epubSearchResult({
       hits: [
         {
           spine_index: 0,
@@ -1986,7 +2061,7 @@ describe('EpubViewer component', () => {
       scanned_chapters: 2,
       cancelled: false,
       regex_invalid: false,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -2043,7 +2118,7 @@ describe('EpubViewer component', () => {
   it('supports FXL zoom controls and two-page spread pairing via rendition:spread', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Art Album',
       author: 'Designer',
       language: 'en',
@@ -2057,8 +2132,8 @@ describe('EpubViewer component', () => {
         { index: 2, id: 'p2', href: 'OEBPS/p2.xhtml', media_type: 'application/xhtml+xml' },
       ],
       toc: [{ title: 'Cover', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p0.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => (epubChapter({
       spine_index: idx,
       title: `Page ${idx + 1}`,
       href: `OEBPS/p${idx}.xhtml`,
@@ -2067,7 +2142,7 @@ describe('EpubViewer component', () => {
       fixed_viewport: [800, 1000],
       prev_index: idx > 0 ? idx - 1 : null,
       next_index: idx < 2 ? idx + 1 : null,
-    }));
+    })));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -2093,7 +2168,7 @@ describe('EpubViewer component', () => {
   it('supports Slice 8 Split View comparison, paragraph spacing/weight, code line numbers, broken media & missing anchor hint', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Split Architecture Guide',
       author: 'QA',
       language: 'en',
@@ -2108,10 +2183,10 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
+    }));
     vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) =>
       idx === 0
-        ? {
+        ? epubChapter({
             spine_index: 0,
             title: 'Chapter 1',
             href: 'OEBPS/ch1.xhtml',
@@ -2122,15 +2197,15 @@ describe('EpubViewer component', () => {
             ].join(''),
             prev_index: null,
             next_index: 1,
-          }
-        : {
+          })
+        : epubChapter({
             spine_index: 1,
             title: 'Chapter 2',
             href: 'OEBPS/ch2.xhtml',
             html: '<section id="sec_ref" data-ov-block="0"><p>Target Answer in Chapter 2</p></section>',
             prev_index: 0,
             next_index: null,
-          },
+          }),
     );
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
@@ -2180,7 +2255,7 @@ describe('EpubViewer component', () => {
 
   it('keeps right-to-left scripts horizontal with RTL content, fixes legacy auto-vertical state, and respects a hand-picked mode', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'كتاب الاختبار',
       author: 'QA',
       language: 'ar',
@@ -2189,15 +2264,15 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: 'الفصل الأول', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'الفصل الأول',
       href: 'OEBPS/c1.xhtml',
       html: '<p data-ov-block="0">هذا نص عربي للاختبار.</p>',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
     const savedBase = {
@@ -2253,7 +2328,7 @@ describe('EpubViewer component', () => {
 
   it('keeps a declared horizontal book horizontal even when its stylesheet contains vertical rules', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: '電書協テンプレート横組みテスト',
       author: 'QA',
       language: 'ja',
@@ -2263,8 +2338,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: '本文', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: '本文',
       href: 'OEBPS/p1.xhtml',
@@ -2272,7 +2347,7 @@ describe('EpubViewer component', () => {
       css: '@layer ov-epub-pub { .ov-epub-publisher .vrtl { writing-mode: vertical-rl; } }',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -2294,7 +2369,7 @@ describe('EpubViewer component', () => {
 
   it('scrolls one screen per PageDown/Space in horizontal scroll mode and crosses chapters only at the edges', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Long Scroll Book',
       author: 'QA',
       language: 'en',
@@ -2309,8 +2384,8 @@ describe('EpubViewer component', () => {
         { title: 'Chapter 1', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' },
         { title: 'Chapter 2', level: 1, spine_index: 1, fragment: null, href: 'OEBPS/ch2.xhtml' },
       ],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => ({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockImplementation(async (_docId, idx) => (epubChapter({
       spine_index: idx,
       title: `Chapter ${idx + 1}`,
       href: `OEBPS/ch${idx + 1}.xhtml`,
@@ -2319,7 +2394,7 @@ describe('EpubViewer component', () => {
       is_fixed_layout: false,
       prev_index: idx > 0 ? idx - 1 : null,
       next_index: idx < 1 ? idx + 1 : null,
-    }));
+    })));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -2378,7 +2453,7 @@ describe('EpubViewer component', () => {
 
   it('returns to page 1 when jumping to the current chapter start in paginated mode', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Paged Book',
       author: 'QA',
       language: 'en',
@@ -2387,8 +2462,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: 'Only Chapter', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Only Chapter',
       href: 'OEBPS/ch1.xhtml',
@@ -2397,7 +2472,7 @@ describe('EpubViewer component', () => {
       is_fixed_layout: false,
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
 
@@ -2434,7 +2509,7 @@ describe('EpubViewer component', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Zitierbuch',
       author: 'QA',
       language: 'de',
@@ -2443,8 +2518,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'ch1', href: 'OEBPS/ch1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: 'Kapitel Eins', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/ch1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'Kapitel Eins',
       href: 'OEBPS/ch1.xhtml',
@@ -2452,7 +2527,7 @@ describe('EpubViewer component', () => {
       css: '',
       prev_index: null,
       next_index: null,
-    });
+    }));
 
     // German: typographic quotes in citations, Intl percent with a space before "%".
     const de = await initI18nWithManifest(undefined, undefined, 'de');
@@ -2476,7 +2551,7 @@ describe('EpubViewer component', () => {
     deView.unmount();
 
     // Simplified Chinese: the FXL zoom button label comes from the dictionary, not 'Fit'.
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'FXL',
       author: 'QA',
       language: 'zh-CN',
@@ -2485,8 +2560,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'p0', href: 'OEBPS/p0.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'P1',
       href: 'OEBPS/p0.xhtml',
@@ -2495,7 +2570,7 @@ describe('EpubViewer component', () => {
       fixed_viewport: [800, 1000],
       prev_index: null,
       next_index: null,
-    });
+    }));
     const zh = await initI18nWithManifest(undefined, undefined, 'zh-CN');
     render(
       <I18nextProvider i18n={zh}>
@@ -2512,7 +2587,7 @@ describe('EpubViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Root Book',
       author: 'QA',
       language: 'ja',
@@ -2521,8 +2596,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'p1', href: 'OEBPS/p1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: '本文', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/p1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: '本文',
       href: 'OEBPS/p1.xhtml',
@@ -2534,7 +2609,7 @@ describe('EpubViewer component', () => {
       },
       prev_index: null,
       next_index: null,
-    });
+    }));
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -2595,7 +2670,7 @@ describe('EpubViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Notes Book',
       author: 'QA',
       language: 'en',
@@ -2604,8 +2679,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'One',
       href: 'OEBPS/c1.xhtml',
@@ -2618,7 +2693,7 @@ describe('EpubViewer component', () => {
       css: '',
       prev_index: null,
       next_index: null,
-    });
+    }));
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(120);
 
     render(
@@ -2688,7 +2763,7 @@ describe('EpubViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Bare Notes',
       author: 'QA',
       language: 'en',
@@ -2697,8 +2772,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'One',
       href: 'OEBPS/c1.xhtml',
@@ -2706,7 +2781,7 @@ describe('EpubViewer component', () => {
       css: '',
       prev_index: null,
       next_index: null,
-    });
+    }));
     render(
       <I18nextProvider i18n={i18n}>
         <EpubViewer tab={{ ...baseEpubTab, doc_id: 75 }} />
@@ -2722,7 +2797,7 @@ describe('EpubViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Xref Book',
       author: 'QA',
       language: 'en',
@@ -2731,8 +2806,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'One',
       href: 'OEBPS/c1.xhtml',
@@ -2740,7 +2815,7 @@ describe('EpubViewer component', () => {
       css: '',
       prev_index: null,
       next_index: null,
-    });
+    }));
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -2771,7 +2846,7 @@ describe('EpubViewer component', () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     vi.spyOn(engineClient, 'docListBookmarks').mockResolvedValue([]);
     const saveSpy = vi.spyOn(engineClient, 'docSaveReadingState').mockResolvedValue();
-    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue({
+    vi.spyOn(engineClient, 'epubGetBookInfo').mockResolvedValue(epubBook({
       title: 'Search Notes',
       author: 'QA',
       language: 'en',
@@ -2780,8 +2855,8 @@ describe('EpubViewer component', () => {
       spine_count: 1,
       spine: [{ index: 0, id: 'c1', href: 'OEBPS/c1.xhtml', media_type: 'application/xhtml+xml' }],
       toc: [{ title: 'One', level: 1, spine_index: 0, fragment: null, href: 'OEBPS/c1.xhtml' }],
-    });
-    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubReadChapter').mockResolvedValue(epubChapter({
       spine_index: 0,
       title: 'One',
       href: 'OEBPS/c1.xhtml',
@@ -2792,8 +2867,8 @@ describe('EpubViewer component', () => {
       css: '',
       prev_index: null,
       next_index: null,
-    });
-    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue({
+    }));
+    vi.spyOn(engineClient, 'epubSearch').mockResolvedValue(epubSearchResult({
       hits: [
         {
           spine_index: 0,
@@ -2809,7 +2884,7 @@ describe('EpubViewer component', () => {
       truncated: false,
       scanned_chapters: 1,
       cancelled: false,
-    });
+    }));
 
     render(
       <I18nextProvider i18n={i18n}>

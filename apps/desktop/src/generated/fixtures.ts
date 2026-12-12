@@ -5,6 +5,7 @@ import type { TextViewportResponse, TextDocumentInfo, TextTailPollResponse } fro
 import type { PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan } from './pdf';
 import type { ImageDocumentInfo, ImageSiblingItem } from './image';
 import type { OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse } from './office';
+import type { EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse } from './epub';
 
 export const samples = {
   "anchors": [
@@ -171,6 +172,103 @@ export const samples = {
       "zoom_scale": 1.0
     }
   ],
+  "epubChapterMeta": {
+    "fixed_viewport": [
+      1200,
+      1600
+    ],
+    "href": "OEBPS/ch0.xhtml",
+    "is_fixed_layout": false,
+    "linear": true,
+    "next_index": 1,
+    "prev_index": null,
+    "root": {
+      "body": {},
+      "html": {
+        "class": "calibre",
+        "lang": "zh-CN"
+      }
+    },
+    "spine_index": 0,
+    "title": "第一章"
+  },
+  "epubInfo": {
+    "author": "OmniView",
+    "cover_href": "OEBPS/cover.png",
+    "description": "Summary",
+    "direction_hint": null,
+    "epub_version": "3.0",
+    "landmarks": [],
+    "language": "zh-CN",
+    "page_list": [],
+    "page_progression": "ltr",
+    "pub_date": "2026-01-01",
+    "publisher": "OmniPress",
+    "rendition_layout": "reflowable",
+    "rendition_spread": "auto",
+    "rights": "",
+    "spine": [
+      {
+        "byte_len": 256,
+        "href": "OEBPS/ch0.xhtml",
+        "id": "ch0",
+        "index": 0,
+        "linear": true,
+        "media_type": "application/xhtml+xml",
+        "properties": ""
+      },
+      {
+        "byte_len": 256,
+        "href": "OEBPS/notes.xhtml",
+        "id": "notes",
+        "index": 1,
+        "linear": false,
+        "media_type": "application/xhtml+xml",
+        "properties": ""
+      }
+    ],
+    "spine_count": 2,
+    "subjects": [
+      "Fiction"
+    ],
+    "title": "Sample Book",
+    "toc": [
+      {
+        "fragment": "sec1",
+        "href": "OEBPS/ch0.xhtml#sec1",
+        "level": 0,
+        "spine_index": 0,
+        "title": "第一章"
+      }
+    ],
+    "total_spine_bytes": 512,
+    "unique_identifier": "urn:uuid:sample-book",
+    "writing_mode_hint": "horizontal-tb"
+  },
+  "epubResolvedLocation": {
+    "block_index": 2,
+    "char_offset": 4,
+    "fragment": null,
+    "spine_index": 0
+  },
+  "epubSearch": {
+    "cancelled": false,
+    "hits": [
+      {
+        "block_index": 1,
+        "cfi": "epubcfi(/6/2!/4/2/1:3)",
+        "chapter_title": "第一章",
+        "char_offset": 3,
+        "match_text": "中文",
+        "occurrence_in_block": 0,
+        "snippet": "Hello 中文🙂",
+        "spine_index": 0
+      }
+    ],
+    "regex_invalid": false,
+    "scanned_chapters": 2,
+    "truncated": false
+  },
   "error": {
     "code": "INVALID_RESOURCE_URI",
     "params": {
@@ -613,6 +711,10 @@ export const samples = {
   officeInfos: OfficeDocumentInfo[];
   officeSheetRange: SheetRangeResponse;
   officeSlide: PptxSlideContent;
+  epubInfo: EpubBookInfo;
+  epubChapterMeta: EpubChapterMeta;
+  epubResolvedLocation: EpubResolvedLocation;
+  epubSearch: EpubSearchResponse;
   events: EngineEvent[];
   recentFiles: RecentFileSummary[];
   bookmarks: DocBookmarkItem[];

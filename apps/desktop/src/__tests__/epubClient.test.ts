@@ -20,15 +20,33 @@ const bookWith = (hrefs: string[]): EpubBookInfo => ({
   title: 'Book',
   author: 'QA',
   language: 'ja',
+  publisher: '',
+  description: '',
+  unique_identifier: '',
+  cover_href: null,
   page_progression: 'ltr',
+  rendition_layout: 'reflowable',
+  rendition_spread: 'auto',
+  total_spine_bytes: hrefs.length * 100,
   spine_count: hrefs.length,
   spine: hrefs.map((href, index) => ({
     index,
     id: `c${index}`,
     href,
     media_type: 'application/xhtml+xml',
+    linear: true,
+    properties: '',
+    byte_len: 100,
   })),
   toc: [],
+  landmarks: [],
+  page_list: [],
+  epub_version: '3.0',
+  pub_date: '',
+  rights: '',
+  subjects: [],
+  writing_mode_hint: null,
+  direction_hint: null,
 });
 
 function textResponse(body: string, status = 200): Response {
@@ -85,7 +103,7 @@ describe('epubClient chapter transport (ADR-006)', () => {
       html: '<p data-ov-block="0">本文</p>',
       css: 'p{}',
     });
-    expect(invoke).toHaveBeenLastCalledWith(41, 'epub.read_chapter', { spine_index: 1 });
+    expect(invoke).toHaveBeenLastCalledWith(41, 'epub.read_chapter', { spine_index: 1 }, 0);
   });
 
   it('falls back to the href from the metadata when the spine is not known yet', async () => {

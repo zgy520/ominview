@@ -29,6 +29,7 @@ fn default_spread() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubBookInfo {
     pub title: String,
     pub author: String,
@@ -88,6 +89,7 @@ pub struct EpubChapterContent {
 /// and publisher CSS, which travel as binary protocol responses (`?ov=body` / `?ov=css` on the
 /// chapter's archive path, see [`ChapterPart`]) instead of JSON text (ADR-006).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubChapterMeta {
     pub spine_index: usize,
     pub title: String,
@@ -147,6 +149,7 @@ fn parse_chapter_part(query: Option<&str>) -> Result<Option<ChapterPart>, AppErr
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubResolvedLocation {
     pub spine_index: usize,
     pub block_index: usize,
@@ -460,6 +463,35 @@ impl EpubViewerSession {
             .position(|item| item.href.to_ascii_lowercase() == normalized)
     }
 
+    pub fn read_chapter_meta_args(
+        &self,
+        args: ReadChapterArgs,
+    ) -> Result<EpubChapterMeta, AppError> {
+        Ok(self.read_chapter(args.spine_index)?.meta())
+    }
+
+    pub fn resolve_cfi_args(&self, args: ResolveCfiArgs) -> Result<EpubResolvedLocation, AppError> {
+        self.resolve_cfi(&args.cfi)
+    }
+
+    pub fn search_args(
+        &self,
+        args: SearchArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<EpubSearchResponse, AppError> {
+        Ok(self.search_with_options(
+            &args.query,
+            EpubSearchOptions {
+                case_sensitive: args.case_sensitive,
+                whole_word: args.whole_word,
+                use_regex: args.use_regex,
+                max_hits: args.max_hits,
+                spine_index: args.spine_index,
+            },
+            &ctx.cancel,
+        ))
+    }
+
     /// The processed body HTML or publisher CSS of the chapter at `internal_path`, which must be
     /// a spine item of this book.
     pub fn read_chapter_part(
@@ -502,29 +534,51 @@ impl AssetProvider for EpubViewerSession {
     }
 }
 
-#[derive(Deserialize)]
-struct ReadChapterArgs {
-    spine_index: usize,
+pub const GET_BOOK_INFO_ACTION: &str = "epub.get_book_info";
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ReadChapterArgs {
+    pub spine_index: usize,
 }
 
-#[derive(Deserialize)]
-struct ResolveCfiArgs {
-    cfi: String,
+impl ReadChapterArgs {
+    pub const ACTION: &'static str = "epub.read_chapter";
 }
 
-#[derive(Deserialize)]
-struct SearchArgs {
-    query: String,
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct ResolveCfiArgs {
+    pub cfi: String,
+}
+
+impl ResolveCfiArgs {
+    pub const ACTION: &'static str = "epub.resolve_cfi";
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SearchArgs {
+    pub query: String,
     #[serde(default)]
-    case_sensitive: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<bool>", optional))]
+    pub case_sensitive: bool,
     #[serde(default)]
-    whole_word: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<bool>", optional))]
+    pub whole_word: bool,
     #[serde(default)]
-    use_regex: bool,
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<bool>", optional))]
+    pub use_regex: bool,
     #[serde(default)]
-    max_hits: Option<usize>,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub max_hits: Option<usize>,
     #[serde(default)]
-    spine_index: Option<usize>,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub spine_index: Option<usize>,
+}
+
+impl SearchArgs {
+    pub const ACTION: &'static str = "epub.search";
 }
 
 impl DocumentSession for EpubViewerSession {
@@ -657,33 +711,21 @@ impl DocumentSession for EpubViewerSession {
             val.map_err(|e| AppError::internal(format!("serialize epub response: {e}")))
         };
         match action {
-            "epub.get_book_info" => to_json(serde_json::to_value(self.book_info())),
-            "epub.read_chapter" => {
+            GET_BOOK_INFO_ACTION => to_json(serde_json::to_value(self.book_info())),
+            ReadChapterArgs::ACTION => {
                 let args: ReadChapterArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.read_chapter: {e}")))?;
-                to_json(serde_json::to_value(
-                    self.read_chapter(args.spine_index)?.meta(),
-                ))
+                to_json(serde_json::to_value(self.read_chapter_meta_args(args)?))
             }
-            "epub.resolve_cfi" => {
+            ResolveCfiArgs::ACTION => {
                 let args: ResolveCfiArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.resolve_cfi: {e}")))?;
-                to_json(serde_json::to_value(self.resolve_cfi(&args.cfi)?))
+                to_json(serde_json::to_value(self.resolve_cfi_args(args)?))
             }
-            "epub.search" => {
+            SearchArgs::ACTION => {
                 let args: SearchArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid epub.search: {e}")))?;
-                to_json(serde_json::to_value(self.search_with_options(
-                    &args.query,
-                    EpubSearchOptions {
-                        case_sensitive: args.case_sensitive,
-                        whole_word: args.whole_word,
-                        use_regex: args.use_regex,
-                        max_hits: args.max_hits,
-                        spine_index: args.spine_index,
-                    },
-                    &ctx.cancel,
-                )))
+                to_json(serde_json::to_value(self.search_args(args, ctx)?))
             }
             _ => Err(AppError::unsupported_action("epub", action)),
         }

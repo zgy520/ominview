@@ -13,6 +13,7 @@ const DEFAULT_MAX_HITS: usize = 1000;
 const HARD_MAX_HITS: usize = 5000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubSearchHit {
     pub spine_index: usize,
     pub chapter_title: String,
@@ -25,6 +26,7 @@ pub struct EpubSearchHit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EpubSearchResponse {
     pub hits: Vec<EpubSearchHit>,
     pub truncated: bool,

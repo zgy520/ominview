@@ -61,7 +61,7 @@ describe('EPUB root wrappers', () => {
     );
     expect(
       wrapEpubChapterHtml('<p>x</p>', {
-        html: { class: 'vrtl', lang: 'ja', dir: 'rtl', style: null },
+        html: { class: 'vrtl', lang: 'ja', dir: 'rtl' },
         body: { class: 'a"b<c>&', style: 'line-height: 1.8;' },
       }),
     ).toBe(

@@ -16,6 +16,11 @@ use omniview_engine::{
     DocUpsertBookmarkArgs, OmniViewEngine, ProviderInvokeArgs, RequestCancelArgs,
 };
 use omniview_ext_text_insights as insights;
+use omniview_viewer_epub::{
+    EpubBookInfo, EpubChapterMeta, EpubChapterRoot, EpubResolvedLocation, EpubRootElement,
+    EpubSearchHit, EpubSearchResponse, EpubSpineItem, EpubTocItem, EpubViewerSession,
+    ReadChapterArgs, ResolveCfiArgs, SearchArgs, GET_BOOK_INFO_ACTION as EPUB_GET_BOOK_INFO_ACTION,
+};
 use omniview_viewer_image::{
     ImageDocumentInfo, ImageExifMetadata, ImagePrefetchArgs, ImageSiblingItem, ImageViewerProvider,
     ImageViewerSession, GET_INFO_ACTION as IMAGE_GET_INFO_ACTION,
@@ -124,6 +129,22 @@ fn office_action<P: TS, R: TS>(
     cfg: &Config,
     name: &str,
     _handler: fn(&OfficeViewerSession, P) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn epub_action<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&EpubViewerSession, P) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn epub_action_ctx<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&EpubViewerSession, P, &omniview_core::InvokeContext<'_>) -> Result<R, AppError>,
 ) -> String {
     action_entry::<P, R>(cfg, name)
 }
@@ -514,6 +535,96 @@ fn samples() -> Value {
         html: "<h2>Cover</h2><p>Slide body</p>".into(),
         aspect_ratio: 16.0 / 9.0,
     };
+    let epub_info = EpubBookInfo {
+        title: "Sample Book".into(),
+        author: "OmniView".into(),
+        language: "zh-CN".into(),
+        publisher: "OmniPress".into(),
+        description: "Summary".into(),
+        unique_identifier: "urn:uuid:sample-book".into(),
+        cover_href: Some("OEBPS/cover.png".into()),
+        page_progression: "ltr".into(),
+        rendition_layout: "reflowable".into(),
+        rendition_spread: "auto".into(),
+        total_spine_bytes: 512,
+        spine_count: 2,
+        spine: vec![
+            EpubSpineItem {
+                index: 0,
+                id: "ch0".into(),
+                href: "OEBPS/ch0.xhtml".into(),
+                media_type: "application/xhtml+xml".into(),
+                linear: true,
+                properties: String::new(),
+                byte_len: 256,
+            },
+            EpubSpineItem {
+                index: 1,
+                id: "notes".into(),
+                href: "OEBPS/notes.xhtml".into(),
+                media_type: "application/xhtml+xml".into(),
+                linear: false,
+                properties: String::new(),
+                byte_len: 256,
+            },
+        ],
+        toc: vec![EpubTocItem {
+            title: "第一章".into(),
+            level: 0,
+            spine_index: 0,
+            fragment: Some("sec1".into()),
+            href: "OEBPS/ch0.xhtml#sec1".into(),
+        }],
+        landmarks: Vec::new(),
+        page_list: Vec::new(),
+        epub_version: "3.0".into(),
+        pub_date: "2026-01-01".into(),
+        rights: String::new(),
+        subjects: vec!["Fiction".into()],
+        writing_mode_hint: Some("horizontal-tb".into()),
+        direction_hint: None,
+    };
+    let epub_chapter_meta = EpubChapterMeta {
+        spine_index: 0,
+        title: "第一章".into(),
+        href: "OEBPS/ch0.xhtml".into(),
+        is_fixed_layout: false,
+        linear: true,
+        fixed_viewport: Some([1200, 1600]),
+        root: EpubChapterRoot {
+            html: EpubRootElement {
+                class: Some("calibre".into()),
+                lang: Some("zh-CN".into()),
+                dir: None,
+                style: None,
+            },
+            body: EpubRootElement::default(),
+        },
+        prev_index: None,
+        next_index: Some(1),
+    };
+    let epub_resolved = EpubResolvedLocation {
+        spine_index: 0,
+        block_index: 2,
+        char_offset: Some(4),
+        fragment: None,
+    };
+    let epub_search = EpubSearchResponse {
+        hits: vec![EpubSearchHit {
+            spine_index: 0,
+            chapter_title: "第一章".into(),
+            block_index: 1,
+            occurrence_in_block: 0,
+            char_offset: 3,
+            snippet: "Hello 中文🙂".into(),
+            match_text: "中文".into(),
+            cfi: "epubcfi(/6/2!/4/2/1:3)".into(),
+        }],
+        truncated: false,
+        scanned_chapters: 2,
+        cancelled: false,
+        regex_invalid: false,
+    };
     json!({
         "documents": [empty, serde_json::to_value(doc).unwrap()],
         "anchors": anchors,
@@ -539,6 +650,10 @@ fn samples() -> Value {
         "officeInfos": office_infos,
         "officeSheetRange": office_sheet_range,
         "officeSlide": office_slide,
+        "epubInfo": epub_info,
+        "epubChapterMeta": epub_chapter_meta,
+        "epubResolvedLocation": epub_resolved,
+        "epubSearch": epub_search,
         "recentFiles": [
             RecentFileSummary { file_id: "known".into(), display_name: "中文.txt".into(), local_uri: "file:///contract/known.txt".into(), mime_or_ext: "txt".into(), file_size: Some(0), last_opened_at: 1_700_000_000 },
             RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
@@ -575,6 +690,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     let _: fn(&PdfViewerSession) -> Result<PdfDocumentInfo, AppError> =
         PdfViewerSession::get_info_resolved;
     let _: fn(&OfficeViewerSession) -> OfficeDocumentInfo = OfficeViewerSession::info;
+    let _: fn(&EpubViewerSession) -> EpubBookInfo = EpubViewerSession::book_info;
     let _: fn(&PdfViewerSession, &CancelToken) -> Result<Vec<PdfDocumentAnnotationItem>, AppError> =
         PdfViewerSession::list_all_annotations;
     let _: fn(&OmniViewEngine, ProviderInvokeArgs) -> Result<Value, AppError> =
@@ -934,7 +1050,38 @@ fn outputs() -> BTreeMap<&'static str, String> {
     .concat();
     let office =
         format!("{HEADER}{office_types}export type OfficeActionMap = {{\n{office_actions}}};\n");
-    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let epub_types = [
+        declaration::<EpubSpineItem>(&cfg),
+        declaration::<EpubTocItem>(&cfg),
+        declaration::<EpubBookInfo>(&cfg),
+        declaration::<EpubRootElement>(&cfg),
+        declaration::<EpubChapterRoot>(&cfg),
+        declaration::<EpubChapterMeta>(&cfg),
+        declaration::<EpubResolvedLocation>(&cfg),
+        declaration::<EpubSearchHit>(&cfg),
+        declaration::<EpubSearchResponse>(&cfg),
+        declaration::<ReadChapterArgs>(&cfg),
+        declaration::<ResolveCfiArgs>(&cfg),
+        declaration::<SearchArgs>(&cfg),
+    ]
+    .concat();
+    let epub_actions = [
+        action_entry::<(), EpubBookInfo>(&cfg, EPUB_GET_BOOK_INFO_ACTION),
+        epub_action(
+            &cfg,
+            ReadChapterArgs::ACTION,
+            EpubViewerSession::read_chapter_meta_args,
+        ),
+        epub_action(
+            &cfg,
+            ResolveCfiArgs::ACTION,
+            EpubViewerSession::resolve_cfi_args,
+        ),
+        epub_action_ctx(&cfg, SearchArgs::ACTION, EpubViewerSession::search_args),
+    ]
+    .concat();
+    let epub = format!("{HEADER}{epub_types}export type EpubActionMap = {{\n{epub_actions}}};\n");
+    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\nimport type {{ EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse }} from './epub';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  epubInfo: EpubBookInfo;\n  epubChapterMeta: EpubChapterMeta;\n  epubResolvedLocation: EpubResolvedLocation;\n  epubSearch: EpubSearchResponse;\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
@@ -942,6 +1089,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("pdf.ts", pdf),
         ("image.ts", image),
         ("office.ts", office),
+        ("epub.ts", epub),
         ("fixtures.ts", fixtures),
     ])
 }
@@ -1096,6 +1244,22 @@ fn dispatch(
                 json!({"active_requests": active_requests, "events": std::mem::take(&mut *sink.0.lock().unwrap())}),
             )
         }
+        "contract.read_doc_asset" => {
+            let doc_id = args["docId"]
+                .as_u64()
+                .ok_or_else(|| AppError::internal("missing docId"))?;
+            let sub_path = args["subPath"]
+                .as_str()
+                .ok_or_else(|| AppError::internal("missing subPath"))?;
+            let query = args["query"].as_str();
+            let request_id = args["requestId"].as_u64().unwrap_or(0);
+            let payload = engine.read_doc_asset(doc_id, sub_path, query, request_id)?;
+            Ok(json!({
+                "mime": payload.mime,
+                "text": String::from_utf8_lossy(&payload.bytes),
+                "byteLen": payload.bytes.len(),
+            }))
+        }
         RequestCancelArgs::COMMAND => {
             engine.request_cancel_args(serde_json::from_value(args).map_err(invalid)?);
             Ok(Value::Null)
@@ -1231,6 +1395,134 @@ fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     out.extend_from_slice(&cd_offset.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out
+}
+
+fn build_contract_epub_rich() -> Vec<u8> {
+    let mimetype = b"application/epub+zip";
+    let container = br#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" version="3.0" unique-identifier="uid">
+  <metadata>
+    <dc:identifier id="uid">urn:uuid:omniview-contract-epub</dc:identifier>
+    <dc:title>Contract EPUB Book</dc:title>
+    <dc:creator>OmniView QA</dc:creator>
+    <dc:language>zh-CN</dc:language>
+    <dc:publisher>OmniPress</dc:publisher>
+    <dc:description>M6 Contract EPUB</dc:description>
+    <dc:subject>Testing</dc:subject>
+    <meta property="rendition:spread">both</meta>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch0" href="ch0.xhtml" media-type="application/xhtml+xml"/>
+    <item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css" href="style.css" media-type="text/css"/>
+    <item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>
+  </manifest>
+  <spine page-progression-direction="ltr">
+    <itemref idref="ch0"/>
+    <itemref idref="notes" linear="no"/>
+    <itemref idref="ch1"/>
+  </spine>
+</package>"#.as_bytes();
+    let nav = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <body>
+    <nav epub:type="toc">
+      <ol>
+        <li><a href="ch0.xhtml#sec1">第一章</a></li>
+        <li><a href="ch1.xhtml">Chapter Two</a></li>
+      </ol>
+    </nav>
+    <nav epub:type="landmarks">
+      <ol>
+        <li><a epub:type="bodymatter" href="ch0.xhtml">正文</a></li>
+      </ol>
+    </nav>
+    <nav epub:type="page-list">
+      <ol>
+        <li><a href="ch0.xhtml#p1">1</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>"#
+        .as_bytes();
+    let ch0 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" class="book-root" lang="zh-CN" dir="ltr">
+  <head><link rel="stylesheet" href="style.css"/></head>
+  <body class="body-main">
+    <h1 id="sec1">第一章</h1>
+    <p id="p1">Hello needle and 中文🙂 world! Searchable term here.</p>
+    <img src="cover.png" alt="Cover"/>
+  </body>
+</html>"#
+        .as_bytes();
+    let notes = br#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <body><p>Hidden footnote popup</p></body>
+</html>"#;
+    let ch1 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <body>
+    <h2>Chapter Two</h2>
+    <p>Another needle match in chapter two. AlphaWord only here.</p>
+  </body>
+</html>"#;
+    let css = b"p { text-indent: 1em; color: #222; }";
+    build_stored_zip(&[
+        ("mimetype", mimetype),
+        ("META-INF/container.xml", container),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav),
+        ("OEBPS/ch0.xhtml", ch0),
+        ("OEBPS/notes.xhtml", notes),
+        ("OEBPS/ch1.xhtml", ch1),
+        ("OEBPS/style.css", css),
+        ("OEBPS/cover.png", IMAGE_PNG_BYTES),
+    ])
+}
+
+fn build_contract_epub_fixed() -> Vec<u8> {
+    let mimetype = b"application/epub+zip";
+    let container = br#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = br#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" version="3.0" unique-identifier="uid">
+  <metadata>
+    <dc:identifier id="uid">urn:uuid:omniview-fixed-epub</dc:identifier>
+    <dc:title>Fixed EPUB</dc:title>
+    <dc:language>ja</dc:language>
+    <meta property="rendition:layout">pre-paginated</meta>
+  </metadata>
+  <manifest>
+    <item id="p0" href="page0.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine page-progression-direction="rtl">
+    <itemref idref="p0"/>
+  </spine>
+</package>"#;
+    let page0 = br#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><meta name="viewport" content="width=1200, height=1600"/></head>
+  <body><p>Fixed page</p></body>
+</html>"#;
+    build_stored_zip(&[
+        ("mimetype", mimetype),
+        ("META-INF/container.xml", container),
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/page0.xhtml", page0),
+    ])
 }
 
 fn build_contract_xlsx() -> Vec<u8> {
@@ -1661,6 +1953,23 @@ fn serve() -> Result<(), Box<dyn Error>> {
             json!(omniview_vfs::uri_from_local_path(&path)?),
         );
     }
+    let epub_dir = sandbox.0.join("epubs");
+    fs::create_dir(&epub_dir)?;
+    for (fixture_name, filename, bytes) in [
+        ("epubRich", "rich_sample.epub", build_contract_epub_rich()),
+        (
+            "epubFixedLayout",
+            "fixed_sample.epub",
+            build_contract_epub_fixed(),
+        ),
+    ] {
+        let path = epub_dir.join(filename);
+        fs::write(&path, bytes)?;
+        fixtures.insert(
+            fixture_name.into(),
+            json!(omniview_vfs::uri_from_local_path(&path)?),
+        );
+    }
     let sink = Arc::new(Sink::default());
     let mut engine = Some(omniview_wiring::create_desktop_engine(
         host.clone(),
@@ -1930,5 +2239,49 @@ mod tests {
         let info_json = serde_json::to_value(&info).unwrap();
         assert_eq!(info_json["kind"], "legacy_unsupported");
         assert_eq!(info_json["docx_html"], Value::Null);
+    }
+
+    #[test]
+    fn epub_contracts_match_serde() {
+        let read_args: ReadChapterArgs = serde_json::from_value(json!({"spine_index": 2})).unwrap();
+        assert_eq!(read_args.spine_index, 2);
+        assert!(serde_json::from_value::<ReadChapterArgs>(json!({})).is_err());
+
+        let cfi_args: ResolveCfiArgs =
+            serde_json::from_value(json!({"cfi": "epubcfi(/6/2!/4/2)"})).unwrap();
+        assert_eq!(cfi_args.cfi, "epubcfi(/6/2!/4/2)");
+        assert!(serde_json::from_value::<ResolveCfiArgs>(json!({"cfi": null})).is_err());
+
+        let search_default: SearchArgs = serde_json::from_value(json!({"query": "term"})).unwrap();
+        assert!(!search_default.case_sensitive);
+        assert!(!search_default.whole_word);
+        assert!(!search_default.use_regex);
+        assert!(search_default.max_hits.is_none());
+        assert!(search_default.spine_index.is_none());
+        assert!(serde_json::from_value::<SearchArgs>(json!({
+            "query": "term",
+            "case_sensitive": null
+        }))
+        .is_err());
+        let search_nulls: SearchArgs = serde_json::from_value(json!({
+            "query": "term",
+            "max_hits": null,
+            "spine_index": null
+        }))
+        .unwrap();
+        assert!(search_nulls.max_hits.is_none() && search_nulls.spine_index.is_none());
+
+        let root_el = EpubRootElement::default();
+        assert_eq!(serde_json::to_value(&root_el).unwrap(), json!({}));
+
+        let loc = EpubResolvedLocation {
+            spine_index: 1,
+            block_index: 3,
+            char_offset: None,
+            fragment: None,
+        };
+        let loc_json = serde_json::to_value(&loc).unwrap();
+        assert_eq!(loc_json["char_offset"], Value::Null);
+        assert_eq!(loc_json["fragment"], Value::Null);
     }
 }

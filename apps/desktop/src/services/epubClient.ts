@@ -1,12 +1,11 @@
 import type {
   EpubBookInfo,
   EpubChapterContent,
-  EpubChapterMeta,
   EpubResolvedLocation,
   EpubSearchResponse,
 } from '../types/epub';
 import { buildEpubChapterPartUrl, type EpubChapterPart } from './assets';
-import { docClient } from './docClient';
+import { invokeDocumentAction } from './contractClient';
 
 /** A chapter part could not be read from the `omniview-epub` protocol. */
 export class EpubChapterPartUnavailableError extends Error {
@@ -40,7 +39,7 @@ const spineHrefsByDoc = new Map<number, string[]>();
 
 export const epubClient = {
   async epubGetBookInfo(docId: number): Promise<EpubBookInfo> {
-    const info = await docClient.docInvoke<EpubBookInfo>(docId, 'epub.get_book_info');
+    const info = await invokeDocumentAction(docId, 'epub.get_book_info', null);
     spineHrefsByDoc.set(
       docId,
       info.spine.map((item) => item.href),
@@ -53,7 +52,7 @@ export const epubClient = {
    * (ADR-006). The result keeps the shape viewers use.
    */
   async epubReadChapter(docId: number, spineIndex: number): Promise<EpubChapterContent> {
-    const metaPromise = docClient.docInvoke<EpubChapterMeta>(docId, 'epub.read_chapter', {
+    const metaPromise = invokeDocumentAction(docId, 'epub.read_chapter', {
       spine_index: spineIndex,
     });
     const partsFor = (path: string) =>
@@ -69,7 +68,7 @@ export const epubClient = {
   },
 
   async epubResolveCfi(docId: number, cfi: string): Promise<EpubResolvedLocation> {
-    return docClient.docInvoke<EpubResolvedLocation>(docId, 'epub.resolve_cfi', { cfi });
+    return invokeDocumentAction(docId, 'epub.resolve_cfi', { cfi });
   },
 
   async epubSearch(
@@ -82,7 +81,7 @@ export const epubClient = {
     spineIndex: number | null = null,
     useRegex = false,
   ): Promise<EpubSearchResponse> {
-    return docClient.docInvoke<EpubSearchResponse>(
+    return invokeDocumentAction(
       docId,
       'epub.search',
       {

@@ -6,6 +6,15 @@ import type { AnchorCoordinate, DocBookmarkItem, DocOpenResponse, RecentFileSumm
 import type { ImageDocumentInfo, ImageExifMetadata, ImageSiblingItem } from '../../generated/image';
 import type { OfficeDocumentInfo, PptxSlideContent, SheetMeta, SheetRangeResponse } from '../../generated/office';
 import type {
+  EpubBookInfo,
+  EpubChapterMeta,
+  EpubChapterRoot,
+  EpubResolvedLocation,
+  EpubRootElement,
+  EpubSearchResponse,
+  EpubSpineItem,
+} from '../../generated/epub';
+import type {
   PdfContentBox,
   PdfDocumentAnnotationItem,
   PdfDocumentInfo,
@@ -308,4 +317,58 @@ export function checkOfficeContractTypes(
   const missingSlideHtml: PptxSlideContent = { ...slide, html: undefined };
   void docInfo; void sheetRange; void slideContent;
   void missingDocxHtml; void missingSheets; void missingRowCount; void missingRows; void missingSlideHtml;
+}
+
+export function checkEpubContractTypes(
+  book: EpubBookInfo,
+  spine: EpubSpineItem,
+  chapter: EpubChapterMeta,
+  root: EpubChapterRoot,
+  loc: EpubResolvedLocation,
+  search: EpubSearchResponse,
+): void {
+  const bookInfo: Promise<EpubBookInfo> = invokeDocumentAction(1, 'epub.get_book_info', null);
+  const chapterMeta: Promise<EpubChapterMeta> = invokeDocumentAction(1, 'epub.read_chapter', {
+    spine_index: 0,
+  });
+  const resolved: Promise<EpubResolvedLocation> = invokeDocumentAction(1, 'epub.resolve_cfi', {
+    cfi: 'epubcfi(/6/2)',
+  });
+  const searched: Promise<EpubSearchResponse> = invokeDocumentAction(1, 'epub.search', {
+    query: 'needle',
+  });
+  invokeDocumentAction(1, 'epub.search', {
+    query: 'needle',
+    case_sensitive: true,
+    whole_word: true,
+    use_regex: false,
+    max_hits: null,
+    spine_index: null,
+  });
+  const sparseRootEl: EpubRootElement = {};
+  // @ts-expect-error EpubRootElement omits unset fields instead of serializing null
+  const nullRootClass: EpubRootElement = { class: null };
+  // @ts-expect-error epub.get_book_info requires null payload
+  invokeDocumentAction(1, 'epub.get_book_info', {});
+  // @ts-expect-error epub.read_chapter uses Rust snake_case field
+  invokeDocumentAction(1, 'epub.read_chapter', { spineIndex: 0 });
+  // @ts-expect-error default bools on epub.search reject explicit null
+  invokeDocumentAction(1, 'epub.search', { query: 'needle', case_sensitive: null });
+  // @ts-expect-error cover_href is nullable but always serialized in EpubBookInfo
+  const missingCover: EpubBookInfo = { ...book, cover_href: undefined };
+  // @ts-expect-error linear is always serialized in EpubSpineItem
+  const missingSpineLinear: EpubSpineItem = { ...spine, linear: undefined };
+  // @ts-expect-error html is always serialized on EpubChapterRoot
+  const missingRootHtml: EpubChapterRoot = { ...root, html: undefined };
+  // @ts-expect-error fixed_viewport is always serialized in EpubChapterMeta
+  const missingViewport: EpubChapterMeta = { ...chapter, fixed_viewport: undefined };
+  // @ts-expect-error EpubChapterMeta excludes body html (fetched via protocol)
+  const metaHasHtml: EpubChapterMeta = { ...chapter, html: '<p/>' };
+  // @ts-expect-error char_offset is nullable but always serialized in EpubResolvedLocation
+  const missingCharOffset: EpubResolvedLocation = { ...loc, char_offset: undefined };
+  // @ts-expect-error regex_invalid is always serialized in EpubSearchResponse
+  const missingRegexFlag: EpubSearchResponse = { ...search, regex_invalid: undefined };
+  void bookInfo; void chapterMeta; void resolved; void searched; void sparseRootEl;
+  void nullRootClass; void missingCover; void missingSpineLinear; void missingRootHtml;
+  void missingViewport; void metaHasHtml; void missingCharOffset; void missingRegexFlag;
 }
