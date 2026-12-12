@@ -16,6 +16,8 @@ import {
   IconSplitPane,
 } from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
+import { ViewerMoreMenu } from '../ViewerMoreMenu';
+import { ViewerZoomCapsule } from '../ViewerZoomCapsule';
 import { ZOOM_PRESETS, stepPdfZoom, type PdfRotation } from './pdfGeometry';
 import type {
   PdfFitMode,
@@ -175,143 +177,74 @@ export function PdfViewerControls({
         <button
           type="button"
           data-testid="pdf-sidebar-toggle"
-          title={`${
-            sidebar === 'none'
-              ? t('pdf_viewer.sidebar_show')
-              : t('pdf_viewer.sidebar_none')
-          } (Ctrl+B)`}
           aria-label={
             sidebar === 'none'
               ? t('pdf_viewer.sidebar_show')
               : t('pdf_viewer.sidebar_none')
           }
           onClick={onToggleSidebar}
-          className={`ov-btn-ghost shrink-0 ${sidebar !== 'none' ? 'ov-btn-ghost-active' : ''}`}
+          className={`ov-btn-ghost ov-md-tool shrink-0 ${sidebar !== 'none' ? 'ov-btn-ghost-active' : ''}`}
         >
           <IconSidebar size={13} />
         </button>
 
         <div className="ov-divider shrink-0" />
 
-        {/* 2. Zoom Stepper + Unified Fit/Preset Popover */}
-        <div ref={zoomMenuWrapRef} className="relative shrink-0">
-          <div className="ov-segmented">
-            <button
-              type="button"
-              aria-label={t('pdf_viewer.zoom_out')}
-              title={`${t('pdf_viewer.zoom_out')} (Ctrl+-)`}
-              onClick={() => onApplyZoom(stepPdfZoom(zoom, -1))}
-              className="ov-seg-item"
-            >
-              -
-            </button>
-            <button
-              type="button"
-              data-testid="pdf-zoom-trigger"
-              aria-label={t('pdf_viewer.zoom_presets')}
-              aria-expanded={openToolbarMenu === 'zoom'}
-              onClick={() =>
-                setOpenToolbarMenu((cur) => (cur === 'zoom' ? 'none' : 'zoom'))
-              }
-              className="ov-seg-item ov-num min-w-14 justify-center gap-0.5 font-mono text-[11px]"
-            >
-              <span ref={zoomLabelRef}>{t('pdf_viewer.zoom_percent', { zoom: Math.round(zoom * 100) })}</span>
-              <span aria-hidden="true" className="text-[9px] text-[var(--ov-fg)] opacity-70">
-                ▾
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-label={t('pdf_viewer.zoom_in')}
-              title={`${t('pdf_viewer.zoom_in')} (Ctrl++)`}
-              onClick={() => onApplyZoom(stepPdfZoom(zoom, 1))}
-              className="ov-seg-item"
-            >
-              +
-            </button>
-          </div>
-          {openToolbarMenu === 'zoom' && (
-            <div
-              data-testid="pdf-zoom-menu"
-              role="menu"
-              className="absolute end-0 top-full z-40 mt-1 flex w-48 flex-col gap-0.5 rounded-lg border border-[var(--ov-border)] bg-[var(--ov-bg)] p-1 text-xs shadow-xl"
-            >
-              <button
-                type="button"
-                data-testid="pdf-fit-width-btn"
-                onClick={() => {
-                  onFitWidth();
-                  setOpenToolbarMenu('none');
-                }}
-                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                  fitMode === 'fit_width'
-                    ? 'font-medium text-[var(--ov-fg)]'
-                    : 'text-[var(--ov-muted)]'
-                }`}
-              >
-                <span className="flex items-center gap-1.5">
-                  <span>{t('pdf_viewer.fit_width')}</span>
-                  {fitMode === 'fit_width' && <span aria-hidden="true">✓</span>}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="pdf-fit-page-btn"
-                onClick={() => {
-                  onFitPage();
-                  setOpenToolbarMenu('none');
-                }}
-                className={`flex items-center justify-between rounded px-2 py-1.5 text-start hover:bg-[var(--ov-surface-hover)] ${
-                  fitMode === 'fit_page'
-                    ? 'font-medium text-[var(--ov-fg)]'
-                    : 'text-[var(--ov-muted)]'
-                }`}
-              >
-                <span className="flex items-center gap-1.5">
-                  <span>{t('pdf_viewer.fit_page')}</span>
-                  {fitMode === 'fit_page' && <span aria-hidden="true">✓</span>}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="pdf-actual-size-btn"
-                onClick={() => {
-                  onApplyZoom(1.0);
-                  setOpenToolbarMenu('none');
-                }}
-                className="flex items-center justify-between rounded px-2 py-1.5 text-start text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
-              >
-                <span>{t('pdf_viewer.actual_size')}</span>
-                <kbd className="ov-kbd">Ctrl+0</kbd>
-              </button>
-              <div className="my-0.5 h-px bg-[var(--ov-border-subtle)]" />
-              <div className="grid grid-cols-3 gap-0.5 p-0.5">
-                {ZOOM_PRESETS.filter((preset) => Math.abs(preset - 1.0) >= 0.005).map((preset) => {
-                  const pct = Math.round(preset * 100);
-                  const active = fitMode === 'custom' && Math.abs(preset - zoom) < 0.005;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      data-testid={`pdf-zoom-preset-${pct}`}
-                      onClick={() => {
-                        onApplyZoom(preset);
-                        setOpenToolbarMenu('none');
-                      }}
-                      className={`ov-num rounded px-1.5 py-1 text-center font-mono text-[11px] transition-colors ${
-                        active
-                          ? 'bg-[var(--ov-surface)] font-semibold text-[var(--ov-fg)]'
-                          : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]'
-                      }`}
-                    >
-                      {t('pdf_viewer.zoom_percent', { zoom: pct })}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+        {/* 2. Shared Zoom Stepper + Unified Fit/Preset Popover */}
+        <ViewerZoomCapsule
+          wrapRef={zoomMenuWrapRef}
+          open={openToolbarMenu === 'zoom'}
+          onToggle={() =>
+            setOpenToolbarMenu((cur) => (cur === 'zoom' ? 'none' : 'zoom'))
+          }
+          onClose={() => setOpenToolbarMenu('none')}
+          zoomLabel={t('pdf_viewer.zoom_percent', { zoom: Math.round(zoom * 100) })}
+          zoomLabelRef={zoomLabelRef}
+          zoomInLabel={t('pdf_viewer.zoom_in')}
+          zoomOutLabel={t('pdf_viewer.zoom_out')}
+          zoomPresetsLabel={t('pdf_viewer.zoom_presets')}
+          zoomInTitle={`${t('pdf_viewer.zoom_in')} (Ctrl++)`}
+          zoomOutTitle={`${t('pdf_viewer.zoom_out')} (Ctrl+-)`}
+          onZoomIn={() => onApplyZoom(stepPdfZoom(zoom, 1))}
+          onZoomOut={() => onApplyZoom(stepPdfZoom(zoom, -1))}
+          triggerTestId="pdf-zoom-trigger"
+          menuTestId="pdf-zoom-menu"
+          fitOptions={[
+            {
+              id: 'fit_width',
+              label: t('pdf_viewer.fit_width'),
+              active: fitMode === 'fit_width',
+              testId: 'pdf-fit-width-btn',
+              onSelect: onFitWidth,
+            },
+            {
+              id: 'fit_page',
+              label: t('pdf_viewer.fit_page'),
+              active: fitMode === 'fit_page',
+              testId: 'pdf-fit-page-btn',
+              onSelect: onFitPage,
+            },
+            {
+              id: 'actual_size',
+              label: t('pdf_viewer.actual_size'),
+              active: fitMode === 'custom' && Math.abs(zoom - 1.0) < 0.005,
+              testId: 'pdf-actual-size-btn',
+              onSelect: () => onApplyZoom(1.0),
+            },
+          ]}
+          presets={ZOOM_PRESETS.filter((preset) => Math.abs(preset - 1.0) >= 0.005).map(
+            (preset) => {
+              const pct = Math.round(preset * 100);
+              return {
+                key: preset,
+                label: t('pdf_viewer.zoom_percent', { zoom: pct }),
+                active: fitMode === 'custom' && Math.abs(preset - zoom) < 0.005,
+                testId: `pdf-zoom-preset-${pct}`,
+                onSelect: () => onApplyZoom(preset),
+              };
+            },
           )}
-        </div>
+        />
 
         <div className="ov-divider shrink-0" />
 
@@ -337,7 +270,7 @@ export function PdfViewerControls({
             <div
               data-testid="pdf-view-menu"
               role="menu"
-              className="absolute end-0 top-full z-40 mt-1 flex w-56 flex-col gap-0.5 rounded-lg border border-[var(--ov-border)] bg-[var(--ov-bg)] p-1.5 text-xs shadow-xl"
+              className="ov-popover absolute end-0 top-full z-40 mt-1 flex w-56 flex-col gap-0.5 rounded-lg p-1.5 text-xs"
             >
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ov-muted)]">
                 {t('pdf_viewer.section_layout')}
@@ -433,42 +366,30 @@ export function PdfViewerControls({
         <button
           type="button"
           data-testid="pdf-search-toggle"
-          title={`${t('pdf_viewer.search_toggle')} (Ctrl+F)`}
           aria-label={t('pdf_viewer.search_toggle')}
+          aria-pressed={searchOpen}
           onClick={() => {
             setOpenToolbarMenu('none');
             onToggleSearch();
           }}
-          className={`ov-btn-ghost shrink-0 ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
+          className={`ov-btn-ghost ov-md-tool shrink-0 ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
         >
           <IconSearch size={13} />
         </button>
 
-        {/* 6. More Tools Popover (Rotate, History, Split, Reading Guide, Presentation, Properties) */}
-        <div ref={moreToolsWrapRef} className="relative shrink-0">
-          <button
-            type="button"
-            data-testid="pdf-more-tools-btn"
-            title={t('pdf_viewer.more_tools')}
-            aria-label={t('pdf_viewer.more_tools')}
-            aria-expanded={openToolbarMenu === 'more'}
-            onClick={() =>
-              setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
-            }
-            className={`ov-btn-ghost ${
-              openToolbarMenu === 'more' || splitOpen || readingGuideOpen
-                ? 'ov-btn-ghost-active'
-                : ''
-            }`}
-          >
-            ⋯
-          </button>
-          {openToolbarMenu === 'more' && (
-            <div
-              data-testid="pdf-more-tools-menu"
-              role="menu"
-              className="absolute end-0 top-full z-40 mt-1 flex w-60 flex-col gap-0.5 rounded-lg border border-[var(--ov-border)] bg-[var(--ov-bg)] p-1.5 text-xs shadow-xl"
-            >
+        {/* 6. Shared More Tools Popover (Rotate, History, Split, Reading Guide, Presentation, Properties) */}
+        <ViewerMoreMenu
+          wrapRef={moreToolsWrapRef}
+          open={openToolbarMenu === 'more'}
+          active={splitOpen || readingGuideOpen}
+          label={t('pdf_viewer.more_tools')}
+          onToggle={() =>
+            setOpenToolbarMenu((cur) => (cur === 'more' ? 'none' : 'more'))
+          }
+          buttonTestId="pdf-more-tools-btn"
+          menuTestId="pdf-more-tools-menu"
+          menuClassName="w-60"
+        >
               {/* Quick icon row: Back / Forward / Rotate CCW / Rotate CW */}
               <div className="flex items-center gap-1 px-0.5 pb-1">
                 <button
@@ -677,9 +598,7 @@ export function PdfViewerControls({
                 <IconInfo size={13} />
                 <span>{t('pdf_viewer.properties_title')}</span>
               </button>
-            </div>
-          )}
-        </div>
+        </ViewerMoreMenu>
       </ViewerMenuControls>
 
       {/* Document-Specific Bottom Status Items (Compact Pager ‹ Page X / Y › + Active Badges) */}

@@ -9,6 +9,8 @@ import { ImageViewer } from '../components/ImageViewer';
 import { OfficeViewer } from '../components/OfficeViewer';
 import { PdfViewer } from '../components/PdfViewer';
 import { PdfPropertiesModal } from '../components/pdf/PdfPropertiesModal';
+import { PdfViewerControls } from '../components/pdf/PdfViewerControls';
+import { ShellSlotsProvider } from '../components/ShellSlots';
 import type { SnapshotFrame } from '../components/snapshot/model/frame';
 import { SnapshotStudio } from '../components/snapshot/SnapshotStudio';
 import { TextViewer } from '../components/TextViewer';
@@ -1372,5 +1374,95 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
     expect(await screen.findByText(LONG_FILE)).toBeInTheDocument();
     assertNoLayoutViolations();
+  });
+
+  it('PDF pilot toolbar: long filename, 5-group menu controls, chapter breadcrumb, and open popovers stay free of overflow', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const menuSlot = document.createElement('div');
+    const statusSlot = document.createElement('div');
+    menuSlot.className = 'flex shrink-0 items-center gap-1';
+    statusSlot.className = 'flex min-w-0 items-center gap-1.5';
+
+    const wrapper = render(
+      <I18nextProvider i18n={i18n}>
+        <div className="flex h-screen w-[520px] flex-col overflow-hidden">
+          <header className="flex min-w-0 shrink-0 items-center gap-2 px-2 py-1">
+            <div className="min-w-0 flex-1 truncate">{LONG_FILE}</div>
+            <div ref={(el) => { if (el && !el.contains(menuSlot)) el.appendChild(menuSlot); }} className="shrink-0" />
+          </header>
+          <main className="min-h-0 flex-1" />
+          <footer className="flex min-w-0 shrink-0 items-center justify-between gap-2 px-2 py-1">
+            <div className="shrink-0 font-mono text-[11px]">PDF · 4.2 MB · 12 ms</div>
+            <div ref={(el) => { if (el && !el.contains(statusSlot)) el.appendChild(statusSlot); }} className="min-w-0 flex-1" />
+          </footer>
+          <ShellSlotsProvider menuSlot={menuSlot} statusSlot={statusSlot}>
+            <PdfViewerControls
+              sidebar="none"
+              onToggleSidebar={() => {}}
+              interactionMode="select"
+              onSetInteractionMode={() => {}}
+              zoom={1.25}
+              fitMode="custom"
+              onApplyZoom={() => {}}
+              onFitWidth={() => {}}
+              onFitPage={() => {}}
+              layout="continuous"
+              isSpreadLayout={false}
+              onSetLayout={() => {}}
+              coverPage={false}
+              onToggleCoverPage={() => {}}
+              paperTone="original"
+              onSetPaperTone={() => {}}
+              trimMargins
+              onToggleTrimMargins={() => {}}
+              searchOpen
+              onToggleSearch={() => {}}
+              canGoBack
+              canGoForward
+              onGoBack={() => {}}
+              onGoForward={() => {}}
+              onRotateBy={() => {}}
+              splitOpen
+              onToggleSplit={() => {}}
+              readingGuideOpen
+              onToggleReadingGuide={() => {}}
+              readingGuideBandPx={96}
+              onCycleReadingGuideBand={() => {}}
+              onOpenPresentation={() => {}}
+              zenMode={false}
+              onToggleZenMode={() => {}}
+              printing={false}
+              onPrintPdf={() => {}}
+              onOpenProperties={() => {}}
+              currentPage={3}
+              pageCount={120}
+              currentPageLabel="iv"
+              hasDistinctLabel
+              canStepPrev
+              canStepNext
+              onStepPage={() => {}}
+              onToggleGoto={() => {}}
+              onOpenOutline={() => {}}
+              onResetRotation={() => {}}
+              activeChapterTitle={LONG_WORDS}
+              rotation={90}
+            />
+          </ShellSlotsProvider>
+        </div>
+      </I18nextProvider>,
+    );
+
+    expect(screen.getByTestId('pdf-chapter-breadcrumb')).toHaveTextContent('token0');
+    assertNoLayoutViolations();
+
+    fireEvent.click(screen.getByTestId('pdf-zoom-trigger'));
+    expect(await screen.findByTestId('pdf-zoom-menu')).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    fireEvent.click(screen.getByTestId('pdf-more-tools-btn'));
+    expect(await screen.findByTestId('pdf-more-tools-menu')).toBeInTheDocument();
+    assertNoLayoutViolations();
+
+    wrapper.unmount();
   });
 });
