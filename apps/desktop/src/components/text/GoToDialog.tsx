@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 interface GoToDialogProps {
   open: boolean;
@@ -32,19 +33,14 @@ export function GoToDialog({ open, error, onSubmit, onClose }: GoToDialogProps) 
       }
       onClose();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
     window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
     return () => {
       window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterDismiss();
     };
   }, [open, onClose]);
 

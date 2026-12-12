@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextExcerptFormat, TextExcerptSource } from '../../types/engine';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 export interface ExcerptExportRequest {
   source: TextExcerptSource;
@@ -64,19 +65,14 @@ export function ExportExcerptDialog({
       }
       onClose();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
     window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
     return () => {
       window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterDismiss();
     };
   }, [open, onClose]);
 

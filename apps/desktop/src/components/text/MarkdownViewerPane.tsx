@@ -18,7 +18,11 @@ import {
   contributeContextMenuItems,
   type ContextMenuContribution,
 } from '../../utils/contextMenuContributions';
-import { isEditableKeyboardTarget, isModalDialogOpen } from './utils/keyboardGuards';
+import {
+  DISMISS_PRIORITY,
+  registerDismissible,
+  registerViewerKeyHandler,
+} from '../../utils/shortcut';
 import { MarkdownTocPanel, type MarkdownTocItem } from './MarkdownTocPanel';
 import { resolveMarkdownAnchor } from './utils/markdownAnchors';
 import {
@@ -379,19 +383,13 @@ export function MarkdownViewerPane({
     return () => viewport.removeEventListener('wheel', onWheel);
   }, [docId, onAdjustFontSize]);
 
-  // Dismiss image lightbox on Escape (capture phase so underlying search bar stays open)
+  // Dismiss image lightbox on Escape
   useEffect(() => {
     if (!lightboxImg) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        setLightboxImg(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      setLightboxImg(null);
+      return true;
+    });
   }, [lightboxImg]);
 
   useEffect(() => {
@@ -958,20 +956,25 @@ export function MarkdownViewerPane({
   // and Ctrl+P prints it. The mouse back / forward buttons step too. All of them are kept from
   // the WebView, whose defaults would navigate, select or print the whole app.
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableKeyboardTarget(e) || isModalDialogOpen()) return;
-      const mod = e.ctrlKey || e.metaKey;
-      if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
+      if (ctx.isEditable) return false;
+      if (e.altKey && !ctx.mod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
         stepHistory(e.key === 'ArrowLeft' ? -1 : 1);
-      } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+        return true;
+      }
+      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         selectArticle();
-      } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        return true;
+      }
+      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         printMarkdownArticle();
+        return true;
       }
-    };
+      return false;
+    });
     const onMouseUp = (e: MouseEvent) => {
       if (e.button !== 3 && e.button !== 4) return;
       e.preventDefault();
@@ -981,12 +984,11 @@ export function MarkdownViewerPane({
     const swallowSideButton = (e: MouseEvent) => {
       if (e.button === 3 || e.button === 4) e.preventDefault();
     };
-    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('mousedown', swallowSideButton);
     window.addEventListener('auxclick', swallowSideButton);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      unregisterKeys();
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('mousedown', swallowSideButton);
       window.removeEventListener('auxclick', swallowSideButton);

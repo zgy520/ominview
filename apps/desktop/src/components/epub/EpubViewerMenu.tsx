@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import type { EpubBookInfo, EpubChapterContent, EpubLayoutMode } from '../../types/engine';
 import {
   IconChevronLeft,
@@ -121,17 +122,14 @@ export function EpubViewerMenu({
         setTypographyOpen(false);
       }
     };
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        setTypographyOpen(false);
-      }
-    };
     window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onEsc, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setTypographyOpen(false);
+      return true;
+    });
     return () => {
       window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onEsc, true);
+      unregisterDismiss();
     };
   }, [typographyOpen]);
 

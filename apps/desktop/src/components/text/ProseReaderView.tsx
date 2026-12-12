@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { registerViewerKeyHandler } from '../../utils/shortcut';
 import { parseProseDocument } from './utils/proseChapters';
 import type { MarkdownWidthMode } from '../../types/text';
 
@@ -91,38 +92,43 @@ export function ProseReaderView({
 
   // Allow immediate PageDown/PageUp/Arrow scrolling in Prose Reader even before clicking inside the article
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
-        return;
-      }
+    return registerViewerKeyHandler((e, ctx) => {
+      if (e.defaultPrevented || e.altKey || ctx.isEditable) return false;
       const el = scrollRef.current;
-      if (!el) return;
-      const noMod = !e.ctrlKey && !e.metaKey && !e.shiftKey;
+      if (!el) return false;
+      const noMod = !ctx.mod && !e.shiftKey;
       if (noMod && e.key === 'PageDown') {
         e.preventDefault();
         el.scrollTop += Math.max(120, Math.round(el.clientHeight * 0.85));
-      } else if (noMod && e.key === 'PageUp') {
+        return true;
+      }
+      if (noMod && e.key === 'PageUp') {
         e.preventDefault();
         el.scrollTop -= Math.max(120, Math.round(el.clientHeight * 0.85));
-      } else if (noMod && e.key === 'ArrowDown') {
+        return true;
+      }
+      if (noMod && e.key === 'ArrowDown') {
         e.preventDefault();
         el.scrollTop += 48;
-      } else if (noMod && e.key === 'ArrowUp') {
+        return true;
+      }
+      if (noMod && e.key === 'ArrowUp') {
         e.preventDefault();
         el.scrollTop -= 48;
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Home') {
+        return true;
+      }
+      if (ctx.mod && e.key === 'Home') {
         e.preventDefault();
         el.scrollTop = 0;
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'End') {
+        return true;
+      }
+      if (ctx.mod && e.key === 'End') {
         e.preventDefault();
         el.scrollTop = el.scrollHeight;
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+      return false;
+    });
   }, []);
 
   const model = useMemo(() => {

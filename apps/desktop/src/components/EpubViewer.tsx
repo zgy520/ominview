@@ -1,7 +1,8 @@
-import { useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
+import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
 import { printReaderArticle } from '../utils/readerPrint';
 import { IconChevronLeft, IconChevronRight } from './Icons';
@@ -168,6 +169,22 @@ export function EpubViewer({ tab }: EpubViewerProps) {
     setSearchMaxHits,
   } = search;
 
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchMaxHits(200);
+    search.setSearchRegexInvalid(false);
+    setSearchQuery('');
+    search.setSearchHits([]);
+  }, [setSearchOpen, setSearchMaxHits, search, setSearchQuery]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      closeSearch();
+      return true;
+    });
+  }, [searchOpen, closeSearch]);
+
   const hasSidebar = Boolean(
     book && (book.toc.length > 0 || bookmarks.length > 0 || searchHits.length > 0),
   );
@@ -264,13 +281,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             setSidebarTab('search');
             setTocOpen(true);
           }}
-          onClose={() => {
-            setSearchOpen(false);
-            setSearchMaxHits(200);
-            search.setSearchRegexInvalid(false);
-            setSearchQuery('');
-            search.setSearchHits([]);
-          }}
+          onClose={closeSearch}
         />
       )}
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { FileContextMenuActions } from '../FileContextMenuActions';
 import {
   IconCopy,
@@ -51,20 +52,17 @@ export function ImageContextMenu({
         onClose();
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
     const onBlur = () => onClose();
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('blur', onBlur);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
+      onClose();
+      return true;
+    });
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('blur', onBlur);
+      unregisterDismiss();
     };
   }, [onClose]);
 

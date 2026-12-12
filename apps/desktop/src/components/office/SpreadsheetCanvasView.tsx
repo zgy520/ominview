@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
+import { DISMISS_PRIORITY, registerDismissible, registerViewerKeyHandler } from '../../utils/shortcut';
 import type {
   OfficeDocumentInfo,
   SheetMergeRange,
@@ -298,56 +299,78 @@ export function SpreadsheetCanvasView({
     [totalRows, totalCols, rowStart, colStart, freezeRows, freezeCols, visibleRowCapacity, onStateChange],
   );
 
+  useEffect(() => {
+    if (!searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      setSearchOpen(false);
+      return true;
+    });
+  }, [searchOpen]);
+
   // Keyboard navigation + Ctrl+C + Ctrl+F
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'f') {
+    return registerViewerKeyHandler((e, ctx) => {
+      if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 0);
-        return;
+        return true;
       }
-      const activeTag = document.activeElement?.tagName.toLowerCase();
-      if (activeTag === 'input' || activeTag === 'textarea') return;
+      if (ctx.isEditable) return false;
 
-      if (mod && e.key.toLowerCase() === 'c') {
+      if (ctx.mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'c') {
         copySelection();
-        return;
+        return true;
       }
       const curR = selection.endRow;
       const curC = selection.endCol;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        moveSelection(mod ? totalRows - 1 : curR + 1, curC, e.shiftKey);
-      } else if (e.key === 'ArrowUp') {
+        moveSelection(ctx.mod ? totalRows - 1 : curR + 1, curC, e.shiftKey);
+        return true;
+      }
+      if (e.key === 'ArrowUp') {
         e.preventDefault();
-        moveSelection(mod ? 0 : curR - 1, curC, e.shiftKey);
-      } else if (e.key === 'ArrowRight') {
+        moveSelection(ctx.mod ? 0 : curR - 1, curC, e.shiftKey);
+        return true;
+      }
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
-        moveSelection(curR, mod ? totalCols - 1 : curC + 1, e.shiftKey);
-      } else if (e.key === 'ArrowLeft') {
+        moveSelection(curR, ctx.mod ? totalCols - 1 : curC + 1, e.shiftKey);
+        return true;
+      }
+      if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        moveSelection(curR, mod ? 0 : curC - 1, e.shiftKey);
-      } else if (e.key === 'Tab') {
+        moveSelection(curR, ctx.mod ? 0 : curC - 1, e.shiftKey);
+        return true;
+      }
+      if (e.key === 'Tab') {
         e.preventDefault();
         moveSelection(curR, e.shiftKey ? curC - 1 : curC + 1, false);
-      } else if (e.key === 'PageDown') {
+        return true;
+      }
+      if (e.key === 'PageDown') {
         e.preventDefault();
         moveSelection(curR + Math.max(1, visibleRowCapacity - 4), curC, e.shiftKey);
-      } else if (e.key === 'PageUp') {
+        return true;
+      }
+      if (e.key === 'PageUp') {
         e.preventDefault();
         moveSelection(curR - Math.max(1, visibleRowCapacity - 4), curC, e.shiftKey);
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        moveSelection(mod ? 0 : curR, 0, e.shiftKey);
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        moveSelection(mod ? totalRows - 1 : curR, Math.max(0, totalCols - 1), e.shiftKey);
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+      if (e.key === 'Home') {
+        e.preventDefault();
+        moveSelection(ctx.mod ? 0 : curR, 0, e.shiftKey);
+        return true;
+      }
+      if (e.key === 'End') {
+        e.preventDefault();
+        moveSelection(ctx.mod ? totalRows - 1 : curR, Math.max(0, totalCols - 1), e.shiftKey);
+        return true;
+      }
+      return false;
+    });
   }, [copySelection, moveSelection, selection.endRow, selection.endCol, totalRows, totalCols, visibleRowCapacity]);
 
   // Execute search via Rust engine

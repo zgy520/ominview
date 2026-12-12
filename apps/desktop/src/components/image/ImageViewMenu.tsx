@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   IconEyedropper,
   IconFlipH,
@@ -74,14 +75,14 @@ export function ImageViewMenu({
         setOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setOpen(false);
+      return true;
+    });
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      unregisterDismiss();
     };
   }, [open]);
 

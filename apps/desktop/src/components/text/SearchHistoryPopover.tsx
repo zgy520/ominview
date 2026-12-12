@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   BUILT_IN_SEARCH_PRESETS,
   type SearchHistoryItem,
@@ -47,19 +48,14 @@ export function SearchHistoryPopover({
       }
       onClose();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
     window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      onClose();
+      return true;
+    });
     return () => {
       window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterDismiss();
     };
   }, [open, anchorContainerRef, onClose]);
 

@@ -74,3 +74,252 @@ export function matchesShortcut(event: ShortcutKeyEvent, shortcut: ParsedShortcu
   // fall back to the physical key.
   return event.code === shortcut.code;
 }
+
+// ---------------------------------------------------------------------------
+// Forwarded event origin tracking (cross-realm safe, e.g. EPUB sandbox iframe)
+// ---------------------------------------------------------------------------
+
+const forwardedOrigins = new WeakMap<Event, EventTarget | null>();
+
+/** Records the original event target when re-dispatching a frame event onto the parent document. */
+export function markForwardedEventOrigin(event: Event, origin: EventTarget | null): void {
+  forwardedOrigins.set(event, origin);
+}
+
+/**
+ * The target an event really had: for events forwarded out of a book frame (dispatched on the
+ * parent document), the element inside the frame; otherwise `event.target`.
+ */
+export function originalTargetOf(event: Event): EventTarget | null {
+  return forwardedOrigins.has(event) ? (forwardedOrigins.get(event) ?? null) : event.target;
+}
+
+/** Cross-realm safe check for form fields and content-editable elements. */
+export function isEditableTargetElement(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: unknown; isContentEditable?: unknown };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    Boolean(el.isContentEditable)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Unified zoom shortcut helpers (main keyboard =/+, numpad, macOS Cmd)
+// ---------------------------------------------------------------------------
+
+export function isZoomInShortcut(e: KeyboardEvent): boolean {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
+  return e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd';
+}
+
+export function isZoomOutShortcut(e: KeyboardEvent): boolean {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
+  return e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract';
+}
+
+export function isZoomResetShortcut(e: KeyboardEvent): boolean {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
+  return e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0';
+}
+
+// ---------------------------------------------------------------------------
+// 4-Layer Capture-Phase Dispatcher & 5-Layer Escape Dismiss Stack
+// ---------------------------------------------------------------------------
+
+export const DISMISS_PRIORITY = {
+  MODAL: 100,
+  CONTEXT_MENU: 80,
+  POPOVER: 60,
+  BAR: 40,
+  MODE: 20,
+} as const;
+
+export type DismissPriority = (typeof DISMISS_PRIORITY)[keyof typeof DISMISS_PRIORITY];
+
+export interface ShortcutDispatchContext {
+  readonly mod: boolean;
+  readonly originTarget: EventTarget | null;
+  readonly isEditable: boolean;
+}
+
+export type KeyHandler = (e: KeyboardEvent, ctx: ShortcutDispatchContext) => boolean;
+
+export interface ShellKeyHandlers {
+  reserved: KeyHandler;
+  fallback?: KeyHandler;
+}
+
+interface DismissibleEntry {
+  seq: number;
+  priority: DismissPriority;
+  dismiss: () => boolean;
+}
+
+interface ViewerHandlerEntry {
+  seq: number;
+  handler: KeyHandler;
+}
+
+let nextSeq = 1;
+let shellRegistration: ShellKeyHandlers | null = null;
+const viewerHandlers: ViewerHandlerEntry[] = [];
+const dismissibles: DismissibleEntry[] = [];
+const handledInCapture = new WeakSet<Event>();
+let listenersAttached = false;
+
+function hasAnyRegistration(): boolean {
+  return shellRegistration !== null || viewerHandlers.length > 0 || dismissibles.length > 0;
+}
+
+function hasOpenAriaModal(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
+  );
+}
+
+function hasBlockingDismissible(): boolean {
+  return dismissibles.some((entry) => entry.priority >= DISMISS_PRIORITY.CONTEXT_MENU);
+}
+
+function isFunctionOrEscapeKey(e: KeyboardEvent): boolean {
+  return e.key === 'Escape' || /^F([1-9]|1[0-2])$/.test(e.key);
+}
+
+function buildDispatchContext(e: KeyboardEvent): ShortcutDispatchContext {
+  const originTarget = originalTargetOf(e);
+  return {
+    mod: e.ctrlKey || e.metaKey,
+    originTarget,
+    isEditable: isEditableTargetElement(originTarget),
+  };
+}
+
+function dispatchKeyDownCapture(e: KeyboardEvent): void {
+  // Layer 1: IME composition guard
+  if (e.isComposing || e.keyCode === 229) {
+    handledInCapture.add(e);
+    return;
+  }
+
+  // Layer 2: Strict single-layer Escape dismiss stack
+  if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+    const ordered = [...dismissibles].sort((a, b) => b.priority - a.priority || b.seq - a.seq);
+    for (const entry of ordered) {
+      if (entry.dismiss()) {
+        e.preventDefault();
+        e.stopPropagation();
+        handledInCapture.add(e);
+        return;
+      }
+    }
+  }
+
+  // Layer 2b: Modal/context-menu blocking guard (let keys still reach controls inside the modal)
+  if (hasBlockingDismissible() || hasOpenAriaModal()) {
+    handledInCapture.add(e);
+    return;
+  }
+
+  // Layer 3: Shell reserved keys whitelist (never hijackable by viewers)
+  const ctx = buildDispatchContext(e);
+  if (shellRegistration?.reserved(e, ctx)) {
+    e.stopPropagation();
+    handledInCapture.add(e);
+    return;
+  }
+}
+
+function dispatchKeyDownBubble(e: KeyboardEvent): void {
+  if (handledInCapture.has(e) || e.defaultPrevented) {
+    return;
+  }
+  if (hasBlockingDismissible() || hasOpenAriaModal()) {
+    return;
+  }
+
+  const ctx = buildDispatchContext(e);
+
+  // Layer 4: Editable guard (let plain typing reach inputs) + LIFO viewer handlers + shell fallback
+  if (ctx.isEditable && !ctx.mod && !e.altKey && !isFunctionOrEscapeKey(e)) {
+    return;
+  }
+
+  for (let i = viewerHandlers.length - 1; i >= 0; i -= 1) {
+    if (viewerHandlers[i].handler(e, ctx)) {
+      e.stopPropagation();
+      return;
+    }
+  }
+
+  if (shellRegistration?.fallback?.(e, ctx)) {
+    e.stopPropagation();
+  }
+}
+
+function syncDispatcherListeners(): void {
+  if (typeof window === 'undefined') return;
+  const needed = hasAnyRegistration();
+  if (needed && !listenersAttached) {
+    window.addEventListener('keydown', dispatchKeyDownCapture, true);
+    window.addEventListener('keydown', dispatchKeyDownBubble, false);
+    listenersAttached = true;
+  } else if (!needed && listenersAttached) {
+    window.removeEventListener('keydown', dispatchKeyDownCapture, true);
+    window.removeEventListener('keydown', dispatchKeyDownBubble, false);
+    listenersAttached = false;
+  }
+}
+
+/** Registers the desktop shell's reserved & fallback key handlers. */
+export function registerShellKeyHandlers(handlers: ShellKeyHandlers): () => void {
+  shellRegistration = handlers;
+  syncDispatcherListeners();
+  return () => {
+    if (shellRegistration === handlers) {
+      shellRegistration = null;
+      syncDispatcherListeners();
+    }
+  };
+}
+
+/**
+ * Registers a focused viewer (or active sub-view) key handler on the bubble-phase dispatcher.
+ * Multiple active handlers (e.g. parent viewer + child pane) are queried LIFO after Layer 1-3 capture.
+ */
+export function registerViewerKeyHandler(handler: KeyHandler): () => void {
+  const entry: ViewerHandlerEntry = { seq: nextSeq++, handler };
+  viewerHandlers.push(entry);
+  syncDispatcherListeners();
+  return () => {
+    const idx = viewerHandlers.indexOf(entry);
+    if (idx >= 0) {
+      viewerHandlers.splice(idx, 1);
+      syncDispatcherListeners();
+    }
+  };
+}
+
+/**
+ * Registers an Escape-dismissible layer without touching React state.
+ * Higher `priority` closes first; within the same priority, most-recently-mounted closes first.
+ */
+export function registerDismissible(
+  priority: DismissPriority,
+  dismiss: () => boolean,
+): () => void {
+  const entry: DismissibleEntry = { seq: nextSeq++, priority, dismiss };
+  dismissibles.push(entry);
+  syncDispatcherListeners();
+  return () => {
+    const idx = dismissibles.indexOf(entry);
+    if (idx >= 0) {
+      dismissibles.splice(idx, 1);
+      syncDispatcherListeners();
+    }
+  };
+}

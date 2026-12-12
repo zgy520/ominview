@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 
 export interface EpubSelectionMenuState {
   x: number;
@@ -35,17 +36,14 @@ export function EpubSelectionMenu({
       if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
       onClose();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
     window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
+      onClose();
+      return true;
+    });
     return () => {
       window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterDismiss();
     };
   }, [menu, onClose]);
 

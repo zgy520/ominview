@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DefaultViewportFitMode, TocSide } from '../store/appStore';
 import type { EntitlementStatus, GlobalHotkeyStatus } from '../types/engine';
 import { normalizeAppError } from '../utils/appError';
-import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
+import {
+  DEFAULT_SNAPSHOT_SHORTCUT,
+  DISMISS_PRIORITY,
+  registerDismissible,
+} from '../utils/shortcut';
 
 const HOTKEY_PRESETS = [
   DEFAULT_SNAPSHOT_SHORTCUT,
@@ -62,6 +66,14 @@ export function EntitlementModal({
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
+  }, [open, onClose]);
 
   if (!open) return null;
 

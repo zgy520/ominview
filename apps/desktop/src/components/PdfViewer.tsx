@@ -58,6 +58,15 @@ import { usePdfSearch } from './pdf/usePdfSearch';
 import { engineClient, nextEngineRequestId } from '../services/engineClient';
 import { decodePdfSearchProgress } from '../services/pdfClient';
 import { getViewerState, useAppStore } from '../store/appStore';
+import {
+  DISMISS_PRIORITY,
+  isEditableTargetElement,
+  isZoomInShortcut,
+  isZoomOutShortcut,
+  isZoomResetShortcut,
+  registerDismissible,
+  registerViewerKeyHandler,
+} from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type { AnchorCoordinate, DocOpenResponse } from '../types/core';
@@ -113,26 +122,6 @@ interface PendingZoomAnchor {
   continuous: boolean;
   anchorRowIdx: number;
   rowFracY: number;
-}
-
-function isForeignModalOpen(): boolean {
-  if (typeof document === 'undefined') return false;
-  return Boolean(
-    document.querySelector(
-      '[role="dialog"][aria-modal="true"]:not([data-testid="pdf-presentation-overlay"])',
-    ),
-  );
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    target.isContentEditable
-  );
 }
 
 function isInteractiveControlTarget(target: EventTarget | null): boolean {
@@ -1156,155 +1145,183 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
     setPresentationOpen(false);
   }, []);
 
-  // Keyboard shortcuts (Ctrl+F, Ctrl+P, Ctrl+G, Ctrl+D, Alt+Left/Right, Ctrl+=/-/0, [/], H/V, G, F5, F11, Home/End, PageUp/Down, Space, Arrows)
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isForeignModalOpen()) return;
-      const mod = e.ctrlKey || e.metaKey;
+    if (!presentationOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      setPresentationOpen(false);
+      return true;
+    });
+  }, [presentationOpen]);
+
+  useEffect(() => {
+    if (!nav.linkPeek) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      nav.dismissLinkPeek();
+      return true;
+    });
+  }, [nav.linkPeek, nav.dismissLinkPeek]);
+
+  useEffect(() => {
+    if (!gotoOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setGotoOpen(false);
+      return true;
+    });
+  }, [gotoOpen]);
+
+  useEffect(() => {
+    if (!search.searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      search.closeSearchAndReset();
+      return true;
+    });
+  }, [search.searchOpen, search.closeSearchAndReset]);
+
+  useEffect(() => {
+    if (!zenMode) return;
+    return registerDismissible(DISMISS_PRIORITY.MODE, () => {
+      setZenMode(false);
+      return true;
+    });
+  }, [zenMode, setZenMode]);
+
+  // Keyboard shortcuts (Ctrl+F, F3, Ctrl+P, Ctrl+G, Ctrl+D, Alt+Left/Right, Ctrl+=/-/0, [/], H/V, G, F5, F11, Home/End, PageUp/Down, Space, Arrows)
+  useEffect(() => {
+    const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
       const lower = e.key.toLowerCase();
 
-      if (mod && lower === 'f') {
-        if (!latestRef.current.ready) return;
+      if (ctx.mod && lower === 'f') {
+        if (!latestRef.current.ready) return false;
         e.preventDefault();
         search.openSearchAndFocus();
-        return;
+        return true;
       }
 
-      if (e.key === 'F3' && !mod && !e.altKey) {
-        if (!latestRef.current.ready) return;
+      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
+        if (!latestRef.current.ready) return false;
         e.preventDefault();
         if (!latestRef.current.searchOpen) {
           search.openSearchAndFocus();
         } else {
           search.stepSearchHit(e.shiftKey ? -1 : 1);
         }
-        return;
+        return true;
       }
 
-      if (mod && !e.shiftKey && !e.altKey && lower === 'p') {
-        if (!latestRef.current.ready) return;
+      if (ctx.mod && !e.shiftKey && !e.altKey && lower === 'p') {
+        if (!latestRef.current.ready) return false;
         e.preventDefault();
         void docActions.handlePrintPdf();
-        return;
+        return true;
       }
 
-      if (e.key === 'Escape') {
-        if (presentationOpen) {
-          setPresentationOpen(false);
-          return;
-        }
-        if (nav.linkPeek) {
-          nav.dismissLinkPeek();
-          return;
-        }
-        if (propertiesOpen) {
-          setPropertiesOpen(false);
-          return;
-        }
-        if (selectionMenu) {
-          setSelectionMenu(null);
-          return;
-        }
-        if (gotoOpen) {
-          setGotoOpen(false);
-          return;
-        }
-        if (search.searchOpen) {
-          search.closeSearchAndReset();
-          return;
-        }
-        if (useAppStore.getState().zenMode) {
-          setZenMode(false);
-          return;
-        }
-      }
+      if (!latestRef.current.ready || ctx.isEditable) return false;
 
-      if (!latestRef.current.ready || isEditableTarget(e.target)) return;
-
-      if (mod && !e.shiftKey && !e.altKey && lower === 'b') {
+      if (ctx.mod && !e.shiftKey && !e.altKey && lower === 'b') {
         e.preventDefault();
         toggleSidebar();
-        return;
+        return true;
       }
 
-      if (mod && lower === 'g') {
+      if (ctx.mod && lower === 'g') {
         e.preventDefault();
         setGotoOpen((open) => !open);
-        return;
+        return true;
       }
 
-      if (mod && lower === 'd') {
+      if (ctx.mod && lower === 'd') {
         e.preventDefault();
         void docActions.addBookmarkForPage(latestRef.current.currentPage);
-        return;
+        return true;
       }
 
-      if (e.altKey && !mod && e.key === 'ArrowLeft') {
+      if (e.altKey && !ctx.mod && e.key === 'ArrowLeft') {
         e.preventDefault();
         nav.goBack();
-        return;
+        return true;
       }
 
-      if (e.altKey && !mod && e.key === 'ArrowRight') {
+      if (e.altKey && !ctx.mod && e.key === 'ArrowRight') {
         e.preventDefault();
         nav.goForward();
-        return;
+        return true;
       }
 
-      if (e.key === 'F5' && !mod && !e.altKey) {
+      if (e.key === 'F5' && !ctx.mod && !e.altKey) {
         e.preventDefault();
         setPresentationOpen((v) => !v);
-        return;
+        return true;
       }
 
-      if (e.key === 'F11' && !mod && !e.altKey) {
+      if (e.key === 'F11' && !ctx.mod && !e.altKey) {
         e.preventDefault();
         setZenMode(!useAppStore.getState().zenMode);
-        return;
+        return true;
       }
 
-      if (mod && (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
+      if (isZoomInShortcut(e)) {
         e.preventDefault();
         applyZoom(stepPdfZoom(latestRef.current.zoom, 1));
-        return;
+        return true;
       }
-      if (mod && (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+      if (isZoomOutShortcut(e)) {
         e.preventDefault();
         applyZoom(stepPdfZoom(latestRef.current.zoom, -1));
-        return;
+        return true;
       }
-      if (mod && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+      if (isZoomResetShortcut(e)) {
         e.preventDefault();
-        applyZoom(1.0);
-        return;
+        const pref = useAppStore.getState().defaultFitMode;
+        if (pref === 'fit_width') {
+          fitHandlersRef.current.fitWidth();
+        } else if (pref === 'fit_page') {
+          fitHandlersRef.current.fitPage();
+        } else {
+          applyZoom(1.0);
+        }
+        return true;
       }
 
-      if (mod || e.altKey) return;
+      if (ctx.mod || e.altKey) return false;
 
       const total = info?.page_count ?? 0;
 
       if (e.key === '[' || e.key === '【' || e.code === 'BracketLeft') {
         e.preventDefault();
         rotateBy(-90);
-      } else if (e.key === ']' || e.key === '】' || e.code === 'BracketRight') {
+        return true;
+      }
+      if (e.key === ']' || e.key === '】' || e.code === 'BracketRight') {
         e.preventDefault();
         rotateBy(90);
-      } else if (lower === 'h' || e.code === 'KeyH') {
+        return true;
+      }
+      if (lower === 'h' || e.code === 'KeyH') {
         e.preventDefault();
         setInteractionMode('hand');
-      } else if (lower === 'v' || e.code === 'KeyV') {
+        return true;
+      }
+      if (lower === 'v' || e.code === 'KeyV') {
         e.preventDefault();
         setInteractionMode('select');
-      } else if (lower === 'g' || e.code === 'KeyG') {
+        return true;
+      }
+      if (lower === 'g' || e.code === 'KeyG') {
         e.preventDefault();
         setReadingGuideOpen((v) => !v);
-      } else if (e.key === 'Home' && total > 0) {
+        return true;
+      }
+      if (e.key === 'Home' && total > 0) {
         e.preventDefault();
         nav.navigateWithHistory(0);
-      } else if (e.key === 'End' && total > 0) {
+        return true;
+      }
+      if (e.key === 'End' && total > 0) {
         e.preventDefault();
         nav.navigateWithHistory(total - 1);
-      } else if (e.key === 'PageDown') {
+        return true;
+      }
+      if (e.key === 'PageDown') {
         e.preventDefault();
         if (isContinuousLayout && stageRef.current) {
           stageRef.current.scrollTop += Math.max(
@@ -1314,7 +1331,9 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         } else {
           nav.scrollOrStepPaged(1);
         }
-      } else if (e.key === 'PageUp') {
+        return true;
+      }
+      if (e.key === 'PageUp') {
         e.preventDefault();
         if (isContinuousLayout && stageRef.current) {
           stageRef.current.scrollTop -= Math.max(
@@ -1324,13 +1343,19 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         } else {
           nav.scrollOrStepPaged(-1);
         }
-      } else if (e.key === 'ArrowRight' && !isContinuousLayout) {
+        return true;
+      }
+      if (e.key === 'ArrowRight' && !isContinuousLayout) {
         e.preventDefault();
         nav.stepPage(1);
-      } else if (e.key === 'ArrowLeft' && !isContinuousLayout) {
+        return true;
+      }
+      if (e.key === 'ArrowLeft' && !isContinuousLayout) {
         e.preventDefault();
         nav.stepPage(-1);
-      } else if (e.key === ' ' && !e.repeat && !isInteractiveControlTarget(e.target)) {
+        return true;
+      }
+      if (e.key === ' ' && !e.repeat && !isInteractiveControlTarget(ctx.originTarget)) {
         e.preventDefault();
         spaceHeldRef.current = true;
         spaceDraggedRef.current = false;
@@ -1343,10 +1368,14 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
             setSpaceHandActive(true);
           }
         }, 160);
-      } else if (e.key === ' ' && e.repeat && !isInteractiveControlTarget(e.target)) {
-        e.preventDefault();
+        return true;
       }
-    };
+      if (e.key === ' ' && e.repeat && !isInteractiveControlTarget(ctx.originTarget)) {
+        e.preventDefault();
+        return true;
+      }
+      return false;
+    });
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === ' ' && spaceHeldRef.current) {
@@ -1359,7 +1388,7 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         if (
           !spaceDraggedRef.current &&
           latestRef.current.ready &&
-          !isEditableTarget(e.target) &&
+          !isEditableTargetElement(e.target) &&
           !isInteractiveControlTarget(e.target)
         ) {
           if (isContinuousLayout && stageRef.current) {
@@ -1385,34 +1414,24 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      unregisterKeys();
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
   }, [
     isDocReady,
     isContinuousLayout,
-    search.searchOpen,
     search.openSearchAndFocus,
-    search.closeSearchAndReset,
     search.stepSearchHit,
     toggleSidebar,
-    gotoOpen,
-    propertiesOpen,
-    presentationOpen,
-    selectionMenu,
-    nav.linkPeek,
-    nav.dismissLinkPeek,
     nav.navigateWithHistory,
     nav.goBack,
     nav.goForward,
     nav.stepPage,
     nav.scrollOrStepPaged,
-    interactionMode,
     info?.page_count,
     docActions.addBookmarkForPage,
     docActions.handlePrintPdf,

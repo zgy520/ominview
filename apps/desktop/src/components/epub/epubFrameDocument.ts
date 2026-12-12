@@ -1,6 +1,7 @@
 import epubReaderCss from '../../styles/epubReader.css?raw';
 import themeCss from '../../styles/theme.css?raw';
 import { toTopClientPoint } from '../../utils/frameGeometry';
+import { markForwardedEventOrigin, originalTargetOf } from '../../utils/shortcut';
 import { isElementNode } from './epubDom';
 
 /**
@@ -74,15 +75,7 @@ export function prepareEpubFrameDocument(
   preparedDocuments.add(doc);
 }
 
-const forwardedOrigins = new WeakMap<Event, EventTarget | null>();
-
-/**
- * The target an event really had: for events forwarded out of a book frame (dispatched on the
- * frame element), the element inside the frame; otherwise `event.target`.
- */
-export function originalTargetOf(event: Event): EventTarget | null {
-  return forwardedOrigins.has(event) ? (forwardedOrigins.get(event) ?? null) : event.target;
-}
+export { originalTargetOf };
 
 /** Links the app hands to the system browser (the same allow-list as the app's own links). */
 const EXTERNAL_HREF_RE = /^(https?:|mailto:)/i;
@@ -129,7 +122,7 @@ export function bridgeEpubFrameEvents(
       cancelable: true,
       composed: true,
     });
-    forwardedOrigins.set(copy, e.target);
+    markForwardedEventOrigin(copy, e.target);
     parentDoc.dispatchEvent(copy);
     if (copy.defaultPrevented) e.preventDefault();
   };
@@ -152,7 +145,7 @@ export function bridgeEpubFrameEvents(
       cancelable: true,
       composed: true,
     });
-    forwardedOrigins.set(copy, e.target);
+    markForwardedEventOrigin(copy, e.target);
     frame.dispatchEvent(copy);
   };
 

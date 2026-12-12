@@ -16,7 +16,6 @@ import type {
 } from '../types/engine';
 import { extractCodeOutlineWithMeta } from './text/utils/codeOutline';
 import { isIgnoreFile as detectIgnoreFile } from './text/utils/ignoreRules';
-import { isEditableKeyboardTarget, isModalDialogOpen } from './text/utils/keyboardGuards';
 import type { HighlightRule, HighlightSlot } from './text/utils/logHighlight';
 import { printMarkdownArticle } from './text/utils/markdownPrint';
 import { groupStackTraces } from './text/utils/stackTraceFold';
@@ -29,6 +28,14 @@ import {
 } from './text/utils/textViewerHelpers';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { clearPendingFragment, peekPendingFragment } from '../utils/pendingFragments';
+import {
+  DISMISS_PRIORITY,
+  isZoomInShortcut,
+  isZoomOutShortcut,
+  isZoomResetShortcut,
+  registerDismissible,
+  registerViewerKeyHandler,
+} from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import { CodeOutlinePanel } from './text/CodeOutlinePanel';
 import { CsvTableView } from './text/CsvTableView';
@@ -1079,24 +1086,62 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
     richViews.mdReaderAnchor,
   ]);
 
-  // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, Escape cascade
+  // Layered Escape dismissibles for TextViewer overlays & bars
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    if (!contextMenu) return;
+    return registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
+      setContextMenu(null);
+      return true;
+    });
+  }, [contextMenu]);
+
+  useEffect(() => {
+    if (!inspectedLine) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setInspectedLine(null);
+      return true;
+    });
+  }, [inspectedLine]);
+
+  useEffect(() => {
+    if (!searchFilter.resultsDrawerOpen && !searchFilter.searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      if (searchFilter.resultsDrawerOpen) {
+        searchFilter.setResultsDrawerOpen(false);
+        return true;
+      }
+      if (searchFilter.searchOpen) {
+        closeSearchBarRef.current();
+        return true;
+      }
+      return false;
+    });
+  }, [searchFilter.resultsDrawerOpen, searchFilter.searchOpen, searchFilter.setResultsDrawerOpen]);
+
+  // Keyboard shortcuts: Ctrl+F, Ctrl+G, F2 / Shift+F2 bookmarks, font zoom, source scrolling
+  useEffect(() => {
+    return registerViewerKeyHandler((e, ctx) => {
+      if (ctx.mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         searchFilter.setSearchOpen(true);
         window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
-      } else if (e.altKey && e.key.toLowerCase() === 'l' && searchFilter.searchOpen) {
+        return true;
+      }
+      if (e.altKey && e.key.toLowerCase() === 'l' && searchFilter.searchOpen) {
         e.preventDefault();
         altLActionRef.current();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+        return true;
+      }
+      if (ctx.mod && e.key.toLowerCase() === 'g') {
         e.preventDefault();
         setGotoError(null);
         setGotoOpen((open) => !open);
-      } else if (e.key === 'F2') {
+        return true;
+      }
+      if (e.key === 'F2') {
         e.preventDefault();
         if (e.shiftKey) {
-          bookmarkSuite.handleStepBookmark(e.ctrlKey || e.metaKey ? -1 : 1);
+          bookmarkSuite.handleStepBookmark(ctx.mod ? -1 : 1);
         } else {
           const activeLines = searchFilter.isFilterActive ? searchFilter.filteredLines : lines;
           const visibleFocused =
@@ -1109,85 +1154,73 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
             bookmarkSuite.handleToggleBookmark(target);
           }
         }
-      } else if (e.key === 'Escape') {
-        if (contextMenu) {
-          setContextMenu(null);
-        } else if (searchFilter.historyOpen) {
-          searchFilter.setHistoryOpen(false);
-        } else if (bookmarkSuite.exportOpen) {
-          bookmarkSuite.setExportOpen(false);
-        } else if (gotoOpen) {
-          setGotoOpen(false);
-        } else if (inspectedLine) {
-          setInspectedLine(null);
-        } else if (searchFilter.resultsDrawerOpen) {
-          searchFilter.setResultsDrawerOpen(false);
-        } else if (searchFilter.searchOpen) {
-          closeSearchBarRef.current();
-        }
-      } else if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.altKey &&
+        return true;
+      }
+      if (
         !gotoOpen &&
         !bookmarkSuite.exportOpen &&
-        !isModalDialogOpen() &&
-        !isEditableKeyboardTarget(e)
+        !ctx.isEditable
       ) {
-        if (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+        if (isZoomInShortcut(e)) {
           e.preventDefault();
           adjustFontSize(1);
-          return;
+          return true;
         }
-        if (!e.shiftKey && (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+        if (isZoomOutShortcut(e)) {
           e.preventDefault();
           adjustFontSize(-1);
-          return;
+          return true;
         }
-        if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+        if (isZoomResetShortcut(e)) {
           e.preventDefault();
           resetFontSize();
-          return;
+          return true;
         }
       }
-      if (viewMode === 'source' && !gotoOpen && !bookmarkSuite.exportOpen && !contextMenu) {
-        if (!isEditableKeyboardTarget(e)) {
-          const ws = wheelStateRef.current;
-          const noMod = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
-          if (noMod && e.key === 'ArrowDown') {
-            e.preventDefault();
-            scrollByLines(1);
-          } else if (noMod && e.key === 'ArrowUp') {
-            e.preventDefault();
-            scrollByLines(-1);
-          } else if (noMod && e.key === 'PageDown') {
-            e.preventDefault();
-            scrollByLines(Math.max(1, ws.visibleRows - 2));
-          } else if (noMod && e.key === 'PageUp') {
-            e.preventDefault();
-            scrollByLines(-Math.max(1, ws.visibleRows - 2));
-          } else if ((e.ctrlKey || e.metaKey) && e.key === 'Home') {
-            e.preventDefault();
-            scrollByLines(-ws.activeRowCount);
-          } else if ((e.ctrlKey || e.metaKey) && e.key === 'End') {
-            e.preventDefault();
-            scrollByLines(ws.activeRowCount);
-          }
+      if (viewMode === 'source' && !gotoOpen && !bookmarkSuite.exportOpen && !contextMenu && !ctx.isEditable) {
+        const ws = wheelStateRef.current;
+        const noMod = !ctx.mod && !e.altKey && !e.shiftKey;
+        if (noMod && e.key === 'ArrowDown') {
+          e.preventDefault();
+          scrollByLines(1);
+          return true;
+        }
+        if (noMod && e.key === 'ArrowUp') {
+          e.preventDefault();
+          scrollByLines(-1);
+          return true;
+        }
+        if (noMod && e.key === 'PageDown') {
+          e.preventDefault();
+          scrollByLines(Math.max(1, ws.visibleRows - 2));
+          return true;
+        }
+        if (noMod && e.key === 'PageUp') {
+          e.preventDefault();
+          scrollByLines(-Math.max(1, ws.visibleRows - 2));
+          return true;
+        }
+        if (ctx.mod && e.key === 'Home') {
+          e.preventDefault();
+          scrollByLines(-ws.activeRowCount);
+          return true;
+        }
+        if (ctx.mod && e.key === 'End') {
+          e.preventDefault();
+          scrollByLines(ws.activeRowCount);
+          return true;
         }
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+      return false;
+    });
   }, [
     searchFilter.searchOpen,
-    searchFilter.historyOpen,
-    searchFilter.resultsDrawerOpen,
     searchFilter.isFilterActive,
     searchFilter.filteredLines,
     contextMenu,
     bookmarkSuite.exportOpen,
     bookmarkSuite.bookmarks,
     gotoOpen,
-    inspectedLine,
     focusedLine,
     lines,
     viewMode,
@@ -1206,19 +1239,14 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
       }
       setToolsMenuOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        setToolsMenuOpen(false);
-      }
-    };
     window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setToolsMenuOpen(false);
+      return true;
+    });
     return () => {
       window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterDismiss();
     };
   }, [toolsMenuOpen]);
 

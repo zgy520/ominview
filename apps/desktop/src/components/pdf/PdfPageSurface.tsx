@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { buildPdfPageAssetUrl, engineClient } from '../../services/engineClient';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import type { ThemeId } from '../../store/appStore';
 import type { PdfPaperToneMode } from '../../types/pdf';
 import type {
@@ -239,16 +240,10 @@ export const PdfPageSurface = memo(function PdfPageSurface({
 
   useEffect(() => {
     if (activeAnnotIdx === null) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        setActiveAnnotIdx(null);
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setActiveAnnotIdx(null);
+      return true;
+    });
   }, [activeAnnotIdx]);
 
   // Full-page HiDPI layer update: debounced 50ms and uses deterministic URL (req=0)

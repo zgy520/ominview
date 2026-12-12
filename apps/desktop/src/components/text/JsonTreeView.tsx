@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   detectSemanticHint,
   formatJsonPath,
@@ -216,17 +217,23 @@ export function JsonTreeView({
         setNodeMenu(null);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setCopyMenuOpen(false);
-        setNodeMenu(null);
-      }
-    };
     window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown);
+    const unregisterCopy = copyMenuOpen
+      ? registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+          setCopyMenuOpen(false);
+          return true;
+        })
+      : undefined;
+    const unregisterNode = nodeMenu
+      ? registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
+          setNodeMenu(null);
+          return true;
+        })
+      : undefined;
     return () => {
       window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown);
+      unregisterCopy?.();
+      unregisterNode?.();
     };
   }, [copyMenuOpen, nodeMenu]);
 

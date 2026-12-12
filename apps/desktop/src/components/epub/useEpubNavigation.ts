@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type MouseEvent, type RefObject, type WheelEvent } from 'react';
+import { useAppStore } from '../../store/appStore';
 import type {
   EpubChapterContent,
   EpubLayoutMode,
@@ -6,8 +7,13 @@ import type {
   EpubWritingMode,
 } from '../../types/engine';
 import { toTopClientPoint, toTopClientRect } from '../../utils/frameGeometry';
+import {
+  isZoomInShortcut,
+  isZoomOutShortcut,
+  isZoomResetShortcut,
+  registerViewerKeyHandler,
+} from '../../utils/shortcut';
 import { isElementNode, ownerDocumentOf } from './epubDom';
-import { originalTargetOf } from './epubFrameDocument';
 import { captureVerticalLineAnchor, captureVisibleBlockIndex, DEFAULT_EPUB_FONT_SIZE } from './epubPagination';
 import type { EpubLoadChapter } from './useEpubChapterLoader';
 import type { EpubLayoutApi } from './useEpubLayout';
@@ -59,6 +65,7 @@ export function useEpubNavigation({
     lineHeight,
     writingModeSourceRef,
     fxlSpreadEnabled,
+    setFxlZoom,
     stepFxlZoom,
   } = view;
   const {
@@ -363,29 +370,50 @@ export function useEpubNavigation({
     }
   }
 
-  // Keyboard shortcuts: Ctrl+F search, Alt+ArrowLeft/Right history, Ctrl+0 reset, Arrow page/line turns
+  // Keyboard shortcuts: Ctrl+F search, Alt+ArrowLeft/Right history, Ctrl++/-/0 zoom/reset, Arrow page/line turns
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    return registerViewerKeyHandler((e, ctx) => {
+      if (ctx.mod && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => {
           searchInputRef.current?.focus();
           searchInputRef.current?.select();
         }, 0);
-        return;
+        return true;
       }
-      // Keys typed in the book arrive re-dispatched on its frame; judge them by the element that
-      // had focus inside the frame.
-      const origin = originalTargetOf(e);
-      const targetEl = isElementNode(origin) ? origin : null;
-      if (
-        targetEl &&
-        ((targetEl as HTMLElement).isContentEditable ||
-          ['INPUT', 'TEXTAREA', 'SELECT'].includes(targetEl.tagName))
-      ) {
-        return;
+      if (ctx.isEditable) {
+        return false;
       }
+      if (isZoomInShortcut(e)) {
+        e.preventDefault();
+        if (isFixedLayout) {
+          stepFxlZoom(1);
+        } else {
+          setFontSize((prev) => Math.min(30, Math.max(12, prev + 1)));
+        }
+        return true;
+      }
+      if (isZoomOutShortcut(e)) {
+        e.preventDefault();
+        if (isFixedLayout) {
+          stepFxlZoom(-1);
+        } else {
+          setFontSize((prev) => Math.min(30, Math.max(12, prev - 1)));
+        }
+        return true;
+      }
+      if (isZoomResetShortcut(e)) {
+        e.preventDefault();
+        if (isFixedLayout) {
+          const pref = useAppStore.getState().defaultFitMode;
+          setFxlZoom(pref === 'actual_size' ? 1.0 : 'fit');
+        } else {
+          setFontSize(DEFAULT_EPUB_FONT_SIZE);
+        }
+        return true;
+      }
+      const targetEl = isElementNode(ctx.originTarget) ? ctx.originTarget : null;
       const isInteractiveControl =
         targetEl !== null &&
         (['BUTTON', 'A'].includes(targetEl.tagName) || targetEl.getAttribute('role') === 'button');
@@ -398,34 +426,29 @@ export function useEpubNavigation({
             '[role="menu"], [role="dialog"], .ov-popover, [data-testid="epub-toc-sidebar"]',
           )
         ) {
-          return;
+          return false;
         }
       }
       const horizontalScroll = !isPaginated && !isFixedLayout && writingMode === 'horizontal';
       if (e.key === ' ' && (isPaginated || isFixedLayout)) {
         e.preventDefault();
         stepPageOrChapter(e.shiftKey ? -1 : 1);
-        return;
+        return true;
       }
       if (e.key === ' ' && horizontalScroll) {
         e.preventDefault();
         scrollByScreen(e.shiftKey ? -1 : 1);
-        return;
+        return true;
       }
       if (e.altKey && e.key === 'ArrowLeft') {
         e.preventDefault();
         handleGoBack();
-        return;
+        return true;
       }
       if (e.altKey && e.key === 'ArrowRight') {
         e.preventDefault();
         handleGoForward();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
-        e.preventDefault();
-        setFontSize(DEFAULT_EPUB_FONT_SIZE);
-        return;
+        return true;
       }
       if (e.key === 'PageDown') {
         e.preventDefault();
@@ -434,7 +457,7 @@ export function useEpubNavigation({
         } else {
           stepPageOrChapter(1);
         }
-        return;
+        return true;
       }
       if (e.key === 'PageUp') {
         e.preventDefault();
@@ -443,7 +466,7 @@ export function useEpubNavigation({
         } else {
           stepPageOrChapter(-1);
         }
-        return;
+        return true;
       }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
@@ -458,7 +481,9 @@ export function useEpubNavigation({
         } else {
           stepPageOrChapter(1);
         }
-      } else if (e.key === 'ArrowLeft') {
+        return true;
+      }
+      if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (writingMode === 'vertical') {
           if (e.shiftKey) {
@@ -471,24 +496,28 @@ export function useEpubNavigation({
         } else {
           stepPageOrChapter(-1);
         }
-      } else if (
+        return true;
+      }
+      if (
         e.key === 'ArrowDown' &&
         writingMode === 'vertical' &&
         (verticalStepMode === 'line' || !isPaginated)
       ) {
         e.preventDefault();
         stepVerticalLines(1);
-      } else if (
+        return true;
+      }
+      if (
         e.key === 'ArrowUp' &&
         writingMode === 'vertical' &&
         (verticalStepMode === 'line' || !isPaginated)
       ) {
         e.preventDefault();
         stepVerticalLines(-1);
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+      return false;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     stepPageOrChapter,

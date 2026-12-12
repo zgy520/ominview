@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { EpubFrame } from './EpubFrame';
 
 export type EpubLightboxMedia =
@@ -21,16 +22,12 @@ export function EpubImageLightbox({ docId, media, onClose }: EpubImageLightboxPr
   useEffect(() => {
     const prevFocused = document.activeElement as HTMLElement | null;
     closeBtnRef.current?.focus({ preventScroll: true });
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
+      unregisterDismiss();
       prevFocused?.focus?.({ preventScroll: true });
     };
   }, [onClose]);

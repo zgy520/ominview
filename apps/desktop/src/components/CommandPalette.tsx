@@ -4,7 +4,11 @@ import { IconSearch } from './Icons';
 import { defaultManifest } from '../i18n';
 import type { ThemeId } from '../store/appStore';
 import type { DocOpenResponse, RecentFileSummary } from '../types/engine';
-import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
+import {
+  DEFAULT_SNAPSHOT_SHORTCUT,
+  DISMISS_PRIORITY,
+  registerDismissible,
+} from '../utils/shortcut';
 import type { ViewportFitAction } from '../utils/viewportFitRegistry';
 
 export interface PaletteItem {
@@ -205,16 +209,10 @@ function CommandPaletteDialog({
   }, [items, query]);
 
   useEffect(() => {
-    const onCaptureKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onCaptureKeyDown, true);
-    return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
   }, [onClose]);
 
   const clampedIdx = filtered.length === 0 ? 0 : Math.min(selectedIdx, filtered.length - 1);
@@ -260,6 +258,9 @@ function CommandPaletteDialog({
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 executeItem(filtered[clampedIdx]);
+              } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                onClose();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();

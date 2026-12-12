@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { rewriteEpubResourceUrls } from '../../services/engineClient';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import type { EpubBookInfo } from '../../types/epub';
 import { formatFileSize, formatInteger, formatLanguageName, formatList } from './epubFormat';
 
@@ -25,15 +26,10 @@ export function EpubPropertiesModal({
 
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    return registerDismissible(DISMISS_PRIORITY.MODAL, () => {
+      onClose();
+      return true;
+    });
   }, [open, onClose]);
 
   if (!open) return null;

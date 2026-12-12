@@ -4,6 +4,14 @@ import { engineClient } from '../../services/engineClient';
 import { useAppStore } from '../../store/appStore';
 import type { OfficeDocumentInfo, PptxSearchHit, PptxSlideContent } from '../../types/engine';
 import {
+  DISMISS_PRIORITY,
+  isZoomInShortcut,
+  isZoomOutShortcut,
+  isZoomResetShortcut,
+  registerDismissible,
+  registerViewerKeyHandler,
+} from '../../utils/shortcut';
+import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
@@ -75,40 +83,72 @@ export function PptxStageView({
     return undefined;
   }, []);
 
-  // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, Esc exit presentation
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'f') {
+    if (!searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      setSearchOpen(false);
+      return true;
+    });
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (!presenting) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setPresenting(false);
+      return true;
+    });
+  }, [presenting]);
+
+  // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, Ctrl++/-/0 zoom, presentation navigation
+  useEffect(() => {
+    return registerViewerKeyHandler((e, ctx) => {
+      if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 0);
-        return;
+        return true;
       }
-      if (e.key === 'F5') {
+      if (!ctx.isEditable && !ctx.mod && !e.altKey && !e.shiftKey && e.key === 'F5') {
         e.preventDefault();
         setPresenting(true);
-        return;
+        return true;
       }
-      if (presenting) {
-        if (e.key === 'Escape') {
+      if (!ctx.isEditable) {
+        if (isZoomInShortcut(e)) {
           e.preventDefault();
-          e.stopPropagation();
-          setPresenting(false);
-        } else if (e.key === ' ' || e.key === 'Enter') {
+          setZoomFactor((prev) => Math.min(2.5, Math.round((prev + 0.15) * 100) / 100));
+          return true;
+        }
+        if (isZoomOutShortcut(e)) {
           e.preventDefault();
-          onNextSlide();
-        } else if (e.key === 'Home') {
+          setZoomFactor((prev) => Math.max(0.5, Math.round((prev - 0.15) * 100) / 100));
+          return true;
+        }
+        if (isZoomResetShortcut(e)) {
           e.preventDefault();
-          onSelectSlide(0);
-        } else if (e.key === 'End') {
-          e.preventDefault();
-          onSelectSlide(Math.max(0, info.slide_count - 1));
+          setZoomFactor(1);
+          return true;
         }
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+      if (presenting && !ctx.isEditable && !ctx.mod && !e.altKey) {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          onNextSlide();
+          return true;
+        }
+        if (e.key === 'Home') {
+          e.preventDefault();
+          onSelectSlide(0);
+          return true;
+        }
+        if (e.key === 'End') {
+          e.preventDefault();
+          onSelectSlide(Math.max(0, info.slide_count - 1));
+          return true;
+        }
+      }
+      return false;
+    });
   }, [presenting, onNextSlide, onSelectSlide, info.slide_count]);
 
   const runSearch = useCallback(

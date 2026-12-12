@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -155,21 +156,14 @@ export function PdfViewerControls({
         setOpenToolbarMenu('none');
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // A modal (presentation, properties) above the toolbar owns Escape.
-        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        setOpenToolbarMenu('none');
-      }
-    };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKey, true);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setOpenToolbarMenu('none');
+      return true;
+    });
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKey, true);
+      unregisterDismiss();
     };
   }, [openToolbarMenu]);
 

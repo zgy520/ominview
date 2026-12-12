@@ -10,6 +10,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { EpubChapterRoot } from '../../types/epub';
 import { toTopClientRect } from '../../utils/frameGeometry';
+import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { EpubFrame } from './EpubFrame';
 import { isElementNode } from './epubDom';
 import { wrapEpubChapterHtml } from './epubRoot';
@@ -93,15 +94,10 @@ export function EpubFootnotePopover({
   const [noteHeight, setNoteHeight] = useState<number>(0);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      onClose();
+      return true;
+    });
   }, [onClose]);
 
   // The note lives in its own book frame: size the frame to the note, up to a cap.

@@ -53,8 +53,11 @@ import { formatResourceUriLocation } from './utils/resourceUri';
 import { normalizeAppError } from './utils/appError';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
+  DISMISS_PRIORITY,
   matchesShortcut,
   parseShortcut,
+  registerDismissible,
+  registerShellKeyHandlers,
   type ParsedShortcut,
 } from './utils/shortcut';
 import { flushAllViewerStates, flushViewerState } from './utils/viewerFlush';
@@ -793,90 +796,119 @@ export function App() {
     }
   }, [snapshotTriggerSeq]);
 
-  // Global keyboard shortcuts: the snapshot shortcut, Ctrl+K, Ctrl+O, Ctrl+W, Ctrl+Tab, Ctrl+1..9
+  // Shell capture-phase reserved & fallback shortcuts + layered Escape dismissibles
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const snapshotKeys = snapshotKeysRef.current;
-      if (snapshotKeys && matchesShortcut(e, snapshotKeys)) {
-        e.preventDefault();
-        void triggerSnapshotRef.current();
-        return;
-      }
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setFileMenuOpen(false);
-        setViewMenuOpen(false);
-        setPaletteOpen((prev) => !prev);
-      } else if (mod && e.key.toLowerCase() === 'o') {
-        e.preventDefault();
-        void pickFilesRef.current();
-      } else if (mod && e.key.toLowerCase() === 'w') {
-        const curActive = useAppStore.getState().activeDocId;
-        if (curActive !== null) {
+    return registerShellKeyHandlers({
+      reserved: (e, ctx) => {
+        const snapshotKeys = snapshotKeysRef.current;
+        if (snapshotKeys && matchesShortcut(e, snapshotKeys)) {
           e.preventDefault();
-          void closeTabRef.current(curActive);
+          void triggerSnapshotRef.current();
+          return true;
         }
-      } else if (e.ctrlKey && e.key === 'Tab') {
-        const state = useAppStore.getState();
-        if (state.tabs.length > 1) {
+        const lower = e.key.toLowerCase();
+        if (ctx.mod && lower === 'k') {
           e.preventDefault();
-          const curIdx = state.tabs.findIndex((tb) => tb.doc_id === state.activeDocId);
-          const step = e.shiftKey ? -1 : 1;
-          const nextIdx = (Math.max(0, curIdx) + step + state.tabs.length) % state.tabs.length;
-          selectTab(state.tabs[nextIdx].doc_id);
+          setFileMenuOpen(false);
+          setViewMenuOpen(false);
+          setTabMenuOpen(false);
+          setPaletteOpen((prev) => !prev);
+          return true;
         }
-      } else if (mod && !e.altKey && e.key.toLowerCase() === 'r') {
-        e.preventDefault();
-        const modalOpen = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
-        const curActive = useAppStore.getState().activeDocId;
-        if (!modalOpen && curActive !== null) {
-          void reloadTabRef.current(curActive);
-        }
-      } else if (e.key === 'F5' && !mod && !e.altKey) {
-        const state = useAppStore.getState();
-        const curTab = state.tabs.find((tb) => tb.doc_id === state.activeDocId);
-        // Preserve presentation mode F5 for PDF and PPTX; toggle Zen Mode fullscreen elsewhere
-        // while always preventing WebView2 page reload (including on Home).
-        const isPresentationTab =
-          curTab?.viewer_kind === 'pdf' ||
-          (curTab?.viewer_kind === 'office' &&
-            curTab.metadata.mime_or_ext.toLowerCase() === 'pptx');
-        if (!isPresentationTab) {
+        if (ctx.mod && lower === 'o') {
           e.preventDefault();
-          const modalOpen = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
-          if (!modalOpen && curTab) {
+          void pickFilesRef.current();
+          return true;
+        }
+        if (ctx.mod && lower === 'w') {
+          const curActive = useAppStore.getState().activeDocId;
+          if (curActive !== null) {
+            e.preventDefault();
+            void closeTabRef.current(curActive);
+            return true;
+          }
+          return false;
+        }
+        if (e.ctrlKey && e.key === 'Tab') {
+          const state = useAppStore.getState();
+          if (state.tabs.length > 1) {
+            e.preventDefault();
+            const curIdx = state.tabs.findIndex((tb) => tb.doc_id === state.activeDocId);
+            const step = e.shiftKey ? -1 : 1;
+            const nextIdx = (Math.max(0, curIdx) + step + state.tabs.length) % state.tabs.length;
+            selectTab(state.tabs[nextIdx].doc_id);
+            return true;
+          }
+          return false;
+        }
+        if (ctx.mod && !e.altKey && lower === 'r') {
+          e.preventDefault();
+          const curActive = useAppStore.getState().activeDocId;
+          if (curActive !== null) {
+            void reloadTabRef.current(curActive);
+          }
+          return true;
+        }
+        if (ctx.mod && !e.altKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
+          const idx = Number(e.key) - 1;
+          const list = useAppStore.getState().tabs;
+          if (idx < list.length) {
+            e.preventDefault();
+            selectTab(list[idx].doc_id);
+            return true;
+          }
+          return false;
+        }
+        if (e.key === 'F11' && !ctx.mod && !e.altKey) {
+          const state = useAppStore.getState();
+          if (state.activeDocId !== null) {
+            e.preventDefault();
+            state.setZenMode(!state.zenMode);
+            return true;
+          }
+          return false;
+        }
+        return false;
+      },
+      fallback: (e, ctx) => {
+        if (e.key === 'F5' && !ctx.mod && !e.altKey) {
+          e.preventDefault();
+          const state = useAppStore.getState();
+          if (state.activeDocId !== null) {
             state.setZenMode(!state.zenMode);
           }
+          return true;
         }
-      } else if (mod && e.key >= '1' && e.key <= '9') {
-        const idx = Number(e.key) - 1;
-        const list = useAppStore.getState().tabs;
-        if (idx < list.length) {
-          e.preventDefault();
-          selectTab(list[idx].doc_id);
-        }
-      } else if (e.key === 'Escape') {
-        const hadShellOverlay = Boolean(
-          document.querySelector(
-            '[role="dialog"][aria-modal="true"], [data-testid="file-context-menu"], [data-testid="file-menu-popover"], [data-testid="view-menu-popover"], [data-testid="tab-overflow-popover"]',
-          ),
-        );
-        setPaletteOpen(false);
-        setEntitlementOpen(false);
-        setFileMenuOpen(false);
-        setViewMenuOpen(false);
-        setTabMenuOpen(false);
-        setFileContextMenu(null);
-        const st = useAppStore.getState();
-        if (!e.defaultPrevented && !hadShellOverlay && st.zenMode) {
-          st.setZenMode(false);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+        return false;
+      },
+    });
   }, [selectTab]);
+
+  useEffect(() => {
+    if (!fileContextMenu) return;
+    return registerDismissible(DISMISS_PRIORITY.CONTEXT_MENU, () => {
+      setFileContextMenu(null);
+      return true;
+    });
+  }, [fileContextMenu]);
+
+  useEffect(() => {
+    if (!fileMenuOpen && !viewMenuOpen && !tabMenuOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setFileMenuOpen(false);
+      setViewMenuOpen(false);
+      setTabMenuOpen(false);
+      return true;
+    });
+  }, [fileMenuOpen, viewMenuOpen, tabMenuOpen]);
+
+  useEffect(() => {
+    if (!zenMode) return;
+    return registerDismissible(DISMISS_PRIORITY.MODE, () => {
+      setZenMode(false);
+      return true;
+    });
+  }, [zenMode, setZenMode]);
 
   // Prevent external/relative links inside rendered documents from navigating the WebView SPA
   useEffect(() => {

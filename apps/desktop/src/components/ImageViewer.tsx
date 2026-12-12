@@ -54,6 +54,14 @@ import { useImageSessionPrefs } from './image/imageSessionPrefs';
 import { buildImageAssetUrl, engineClient } from '../services/engineClient';
 import { getViewerState, useAppStore } from '../store/appStore';
 import { formatResourceUriLocation } from '../utils/resourceUri';
+import {
+  DISMISS_PRIORITY,
+  isZoomInShortcut,
+  isZoomOutShortcut,
+  isZoomResetShortcut,
+  registerDismissible,
+  registerViewerKeyHandler,
+} from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type {
@@ -381,16 +389,24 @@ export function ImageViewer({
         setZoomMenuOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setZoomMenuOpen(false);
-    };
     window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    const unregisterDismiss = registerDismissible(DISMISS_PRIORITY.POPOVER, () => {
+      setZoomMenuOpen(false);
+      return true;
+    });
     return () => {
       window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      unregisterDismiss();
     };
   }, [zoomMenuOpen]);
+
+  useEffect(() => {
+    if (!eyedropperLocked) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      setEyedropperLocked(false);
+      return true;
+    });
+  }, [eyedropperLocked]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -806,134 +822,184 @@ export function ImageViewer({
       }
     };
     const onBlur = () => setAltHeld(false);
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
-        return;
-      }
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
-        return;
-      }
+    const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
+      if (ctx.isEditable) return false;
       if (e.key === 'Alt' && !e.ctrlKey && !e.metaKey) {
         setAltHeld(true);
-        return;
+        return false;
       }
-      if (e.key === 'Escape' && eyedropperLocked && !zoomMenuOpen && !contextMenuPos) {
-        e.preventDefault();
-        setEyedropperLocked(false);
-        return;
-      }
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+      if (ctx.mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         handlePrintImage();
-        return;
+        return true;
       }
-      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
+      if (ctx.mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
         if (!window.getSelection()?.toString()) {
           e.preventDefault();
           void handleCopyImage();
+          return true;
         }
-        return;
+        return false;
       }
-      if (mod && !e.altKey && e.key === '0') {
+      if (isZoomInShortcut(e)) {
         e.preventDefault();
-        applyFit();
-        return;
+        zoomAtPoint(scale * 1.25, stageSize.w / 2, stageSize.h / 2);
+        return true;
       }
-      if (e.key === 'F11' && !mod && !e.altKey) {
+      if (isZoomOutShortcut(e)) {
+        e.preventDefault();
+        zoomAtPoint(scale / 1.25, stageSize.w / 2, stageSize.h / 2);
+        return true;
+      }
+      if (isZoomResetShortcut(e)) {
+        e.preventDefault();
+        const pref = useAppStore.getState().defaultFitMode;
+        if (pref === 'fit_width') applyFitWidth();
+        else if (pref === 'actual_size') applyActualSize();
+        else applyFit();
+        return true;
+      }
+      if (e.key === 'F11' && !ctx.mod && !e.altKey) {
         e.preventDefault();
         const st = useAppStore.getState();
         st.setZenMode(!st.zenMode);
-        return;
+        return true;
       }
-      if (mod || e.altKey) {
-        return;
+      if (ctx.mod || e.altKey) {
+        return false;
       }
       if (e.key === 'ArrowLeft' || e.key === 'Backspace') {
         e.preventDefault();
         stepSibling(-1);
-      } else if (e.key === 'ArrowRight') {
+        return true;
+      }
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
         stepSibling(1);
-      } else if (e.key === ' ' || e.code === 'Space') {
+        return true;
+      }
+      if (e.key === ' ' || e.code === 'Space') {
         if (siblings.length > 1) {
           e.preventDefault();
           stepSibling(e.shiftKey ? -1 : 1);
+          return true;
         }
-      } else if (e.key === 'Home') {
+        return false;
+      }
+      if (e.key === 'Home') {
         if (siblings.length > 1) {
           e.preventDefault();
           selectSiblingUri(siblings[0].uri);
+          return true;
         }
-      } else if (e.key === 'End') {
+        return false;
+      }
+      if (e.key === 'End') {
         if (siblings.length > 1) {
           e.preventDefault();
           selectSiblingUri(siblings[siblings.length - 1].uri);
+          return true;
         }
-      } else if (e.key === 'k' || e.key === 'K') {
+        return false;
+      }
+      if (e.key === 'k' || e.key === 'K') {
         if (animSupported) {
           e.preventDefault();
           toggleAnimPause();
+          return true;
         }
-      } else if (e.key === ',') {
+        return false;
+      }
+      if (e.key === ',') {
         if (animSupported) {
           e.preventDefault();
           stepAnimFrame(-1);
+          return true;
         }
-      } else if (e.key === '.') {
+        return false;
+      }
+      if (e.key === '.') {
         if (animSupported) {
           e.preventDefault();
           stepAnimFrame(1);
+          return true;
         }
-      } else if (e.key === 'e' || e.key === 'E') {
+        return false;
+      }
+      if (e.key === 'e' || e.key === 'E') {
         e.preventDefault();
         setEyedropperLocked((v) => !v);
-      } else if (e.key === '+' || e.key === '=') {
+        return true;
+      }
+      if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         zoomAtPoint(scale * 1.25, stageSize.w / 2, stageSize.h / 2);
-      } else if (e.key === '-') {
+        return true;
+      }
+      if (e.key === '-') {
         e.preventDefault();
         zoomAtPoint(scale / 1.25, stageSize.w / 2, stageSize.h / 2);
-      } else if (e.key === '0' || e.key === 'f' || e.key === 'F') {
+        return true;
+      }
+      if (e.key === '0' || e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         applyFit();
-      } else if (e.key === '1') {
+        return true;
+      }
+      if (e.key === '1') {
         e.preventDefault();
         applyActualSize();
-      } else if (e.key === 'w' || e.key === 'W') {
+        return true;
+      }
+      if (e.key === 'w' || e.key === 'W') {
         e.preventDefault();
         applyFitWidth();
-      } else if (e.key === 'r' || e.key === 'R') {
+        return true;
+      }
+      if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         rotateBy(e.shiftKey ? -90 : 90);
-      } else if (e.key === 'h' || e.key === 'H') {
+        return true;
+      }
+      if (e.key === 'h' || e.key === 'H') {
         e.preventDefault();
         setFlipH((v) => !v);
-      } else if (e.key === 'v' || e.key === 'V') {
+        return true;
+      }
+      if (e.key === 'v' || e.key === 'V') {
         e.preventDefault();
         setFlipV((v) => !v);
-      } else if (e.key === 't' || e.key === 'T') {
+        return true;
+      }
+      if (e.key === 't' || e.key === 'T') {
         e.preventDefault();
         setCheckerMode(nextCheckerMode(checkerMode));
-      } else if (e.key === 'p' || e.key === 'P') {
+        return true;
+      }
+      if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
         setPixelated((v) => !v);
-      } else if (e.key === 'g' || e.key === 'G') {
+        return true;
+      }
+      if (e.key === 'g' || e.key === 'G') {
         if (siblings.length > 1) {
           e.preventDefault();
           setShowFilmstrip(!showFilmstrip);
+          return true;
         }
-      } else if (e.key === 'i' || e.key === 'I') {
+        return false;
+      }
+      if (e.key === 'i' || e.key === 'I') {
         e.preventDefault();
         setShowInfo(!showInfo);
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
+      return false;
+    });
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      unregisterKeys();
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
@@ -951,9 +1017,6 @@ export function ImageViewer({
     rotateBy,
     handleCopyImage,
     handlePrintImage,
-    eyedropperLocked,
-    zoomMenuOpen,
-    contextMenuPos,
     animSupported,
     toggleAnimPause,
     stepAnimFrame,

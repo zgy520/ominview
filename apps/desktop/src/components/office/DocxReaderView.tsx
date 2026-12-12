@@ -5,6 +5,14 @@ import { useAppStore } from '../../store/appStore';
 import type { ContentWidthMode, OfficeDocumentInfo } from '../../types/engine';
 import { printReaderArticle } from '../../utils/readerPrint';
 import {
+  DISMISS_PRIORITY,
+  isZoomInShortcut,
+  isZoomOutShortcut,
+  isZoomResetShortcut,
+  registerDismissible,
+  registerViewerKeyHandler,
+} from '../../utils/shortcut';
+import {
   IconChevronLeft,
   IconChevronRight,
   IconClose,
@@ -179,31 +187,41 @@ export function DocxReaderView({
     [matchRanges],
   );
 
+  useEffect(() => {
+    if (!searchOpen) return;
+    return registerDismissible(DISMISS_PRIORITY.BAR, () => {
+      setSearchOpen(false);
+      return true;
+    });
+  }, [searchOpen]);
+
   // Keyboard shortcuts: Ctrl+F search, Ctrl++/-/0 zoom
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'f') {
+    return registerViewerKeyHandler((e, ctx) => {
+      if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 0);
-        return;
+        return true;
       }
-      const activeTag = document.activeElement?.tagName.toLowerCase();
-      if (activeTag === 'input' || activeTag === 'textarea') return;
-      if (mod && (e.key === '=' || e.key === '+')) {
+      if (ctx.isEditable) return false;
+      if (isZoomInShortcut(e)) {
         e.preventDefault();
         onZoomChange(Math.min(1.6, Math.round((docxZoom + 0.1) * 10) / 10));
-      } else if (mod && e.key === '-') {
+        return true;
+      }
+      if (isZoomOutShortcut(e)) {
         e.preventDefault();
         onZoomChange(Math.max(0.8, Math.round((docxZoom - 0.1) * 10) / 10));
-      } else if (mod && e.key === '0') {
+        return true;
+      }
+      if (isZoomResetShortcut(e)) {
         e.preventDefault();
         onZoomChange(1);
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+      return false;
+    });
   }, [docxZoom, onZoomChange]);
 
   const closeToc = useCallback(() => {

@@ -11,6 +11,7 @@ import type {
   PptxSlideContent,
 } from '../types/engine';
 import { normalizeAppError } from '../utils/appError';
+import { registerViewerKeyHandler } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import { DocxReaderView } from './office/DocxReaderView';
@@ -215,17 +216,20 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   // PPTX keyboard navigation
   useEffect(() => {
     if (!info || info.kind !== 'pptx') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const activeTag = document.activeElement?.tagName.toLowerCase();
-      if (activeTag === 'input' || activeTag === 'textarea') return;
+    return registerViewerKeyHandler((e, ctx) => {
+      if (ctx.isEditable || ctx.mod || e.altKey) return false;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        e.preventDefault();
         setSlideIndex((prev) => Math.min(Math.max(0, info.slide_count - 1), prev + 1));
-      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-        setSlideIndex((prev) => Math.max(0, prev - 1));
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault();
+        setSlideIndex((prev) => Math.max(0, prev - 1));
+        return true;
+      }
+      return false;
+    });
   }, [info]);
 
   const handleOpenWithDefaultApp = useCallback(() => {
