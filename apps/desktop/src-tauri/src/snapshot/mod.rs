@@ -21,6 +21,8 @@ pub(crate) use filename::default_file_name;
 pub(crate) use overlay::nudged_position;
 pub(crate) use overlay::{nudge_cursor, place_overlay};
 pub(crate) use pin::{close_all_pins, create_pin, parse_pin_request};
+#[cfg(feature = "ipc-contract")]
+pub(crate) use pin::{PinLabels, PinRequest};
 pub(crate) use scroll::{close_hole, OverlayScroll, ScrollProgress};
 #[cfg(feature = "ipc-contract")]
 pub(crate) use scroll::{ScrollDesk, ScrollPhase, ScrollSession, SCROLL_PROGRESS_EVENT};
@@ -84,7 +86,10 @@ impl Serialize for DesktopRect {
 
 /// One monitor of the frozen desktop.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-contract", ts(rename = "SnapshotMonitorMeta"))]
 pub(crate) struct Monitor {
+    #[cfg_attr(feature = "ipc-contract", ts(as = "[i32; 4]"))]
     pub(crate) rect: DesktopRect,
     /// Display scaling: 1.0 at 100 %, 1.5 at 150 %.
     pub(crate) scale: f64,
@@ -94,16 +99,22 @@ pub(crate) struct Monitor {
 /// A window, or a child window, that was visible when the desktop was frozen. Children come in
 /// Z-order, front first, and lie within their parent.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-contract", ts(rename = "SnapshotWindowMeta"))]
 pub(crate) struct WindowNode {
     #[serde(rename = "r")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "[i32; 4]"))]
     pub(crate) rect: DesktopRect,
     #[serde(rename = "c", skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ipc-contract", ts(as = "Option<_>", optional))]
     pub(crate) children: Vec<WindowNode>,
 }
 
 /// What the UI needs to know about a frozen frame, sent behind its pixels as JSON. All
 /// coordinates are physical desktop pixels; `origin` is where the frame's top-left pixel lies.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-contract", ts(rename = "SnapshotCaptureMeta"))]
 pub(crate) struct CaptureMeta {
     pub(crate) origin: [i32; 2],
     pub(crate) monitors: Vec<Monitor>,

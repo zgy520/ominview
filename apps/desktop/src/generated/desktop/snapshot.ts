@@ -30,6 +30,30 @@ export type SnapshotScrollRunArgs = { running: boolean, };
 
 export type SnapshotScrollFinishArgs = { action: string, };
 
+export type SnapshotMonitorMeta = { rect: [number, number, number, number],
+/**
+ * Display scaling: 1.0 at 100 %, 1.5 at 150 %.
+ */
+scale: number, primary: boolean, };
+
+export type SnapshotWindowMeta = { r: [number, number, number, number], c?: Array<SnapshotWindowMeta>, };
+
+export type SnapshotCaptureMeta = { origin: [number, number], monitors: Array<SnapshotMonitorMeta>, cursor: [number, number],
+/**
+ * Top-level windows in Z-order, front first.
+ */
+windows: Array<SnapshotWindowMeta>, };
+
+export type SnapshotPinMenuLabels = { copy: string, saveAs: string, close: string, closeAll: string, restoreSize: string, };
+
+export type SnapshotPinPlacement = {
+/**
+ * The desktop pixel the image's top-left pixel lands on.
+ */
+x: number, y: number, labels: SnapshotPinMenuLabels, };
+
+export type SnapshotScrollPreviewArgs = { maxWidth: number, maxHeight: number, };
+
 export type DesktopSnapshotCommandMap = {
   "trigger_system_snapshot": { request: undefined; response: null };
   "show_snapshot_overlay": { request: undefined; response: null };
@@ -64,3 +88,18 @@ export type SnapshotEventPayloadMap = {
   "omniview://screen-snapshot-ready": number;
   "omniview://snapshot-scroll-progress": ScrollProgress;
 };
+
+export type DesktopSnapshotBinaryCommandMap = {
+  "take_pending_screen_snapshot": { request: undefined; response: ArrayBuffer | Uint8Array | Array<number> };
+  "snapshot_scroll_preview": { request: SnapshotScrollPreviewArgs; response: ArrayBuffer | Uint8Array | Array<number> };
+  "copy_snapshot_to_clipboard": { request: Uint8Array | Array<number>; response: null };
+  "save_snapshot_png": { request: Uint8Array | Array<number>; response: boolean };
+  "pin_snapshot": { request: Uint8Array | Array<number>; response: null };
+};
+export const DESKTOP_SNAPSHOT_BINARY_COMMANDS = {
+  takePendingScreenSnapshot: "take_pending_screen_snapshot",
+  scrollPreview: "snapshot_scroll_preview",
+  copyToClipboard: "copy_snapshot_to_clipboard",
+  savePng: "save_snapshot_png",
+  pinSnapshot: "pin_snapshot",
+} as const;

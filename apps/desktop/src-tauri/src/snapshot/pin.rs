@@ -10,6 +10,8 @@ use serde::Deserialize;
 /// The entries of a pin's menu in the user's language, as the UI sends them along. The shell
 /// has no dictionary of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS, serde::Serialize))]
+#[cfg_attr(feature = "ipc-contract", ts(rename = "SnapshotPinMenuLabels"))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PinLabels {
     pub(crate) copy: String,
@@ -21,6 +23,8 @@ pub(crate) struct PinLabels {
 
 /// Where a pinned image goes and what its menu says: the JSON behind the bitmap of a request.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS, serde::Serialize))]
+#[cfg_attr(feature = "ipc-contract", ts(rename = "SnapshotPinPlacement"))]
 pub(crate) struct PinRequest {
     /// The desktop pixel the image's top-left pixel lands on.
     pub(crate) x: i32,

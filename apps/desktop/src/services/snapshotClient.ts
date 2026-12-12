@@ -1,6 +1,9 @@
-import { invoke } from '@tauri-apps/api/core';
 import { type UnlistenFn } from '@tauri-apps/api/event';
-import { DESKTOP_SNAPSHOT_COMMANDS, SNAPSHOT_EVENTS } from '../generated/desktop/snapshot';
+import {
+  DESKTOP_SNAPSHOT_BINARY_COMMANDS,
+  DESKTOP_SNAPSHOT_COMMANDS,
+  SNAPSHOT_EVENTS,
+} from '../generated/desktop/snapshot';
 import type {
   GlobalHotkeyStatus,
   RectTuple,
@@ -12,7 +15,11 @@ import type {
   SnapshotWindowMeta,
 } from '../types/snapshot';
 import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
-import { invokeDesktopCommand, listenDesktopEvent } from './contractClient';
+import {
+  invokeDesktopBinaryCommand,
+  invokeDesktopCommand,
+  listenDesktopEvent,
+} from './contractClient';
 import { isTauriRuntime } from './transport';
 
 const FRAME_HEADER_BYTES = 8;
@@ -110,7 +117,10 @@ export const snapshotClient = {
     return invokeDesktopCommand(DESKTOP_SNAPSHOT_COMMANDS.scrollFinish, { action });
   },
   async scrollPreview(maxWidth: number, maxHeight: number) {
-    const raw = await invoke<ArrayBuffer>('snapshot_scroll_preview', { maxWidth, maxHeight });
+    const raw = await invokeDesktopBinaryCommand(DESKTOP_SNAPSHOT_BINARY_COMMANDS.scrollPreview, {
+      maxWidth,
+      maxHeight,
+    });
     return decodeSnapshotFramePayload(raw);
   },
   async onScrollProgress(handler: (progress: ScrollProgress) => void): Promise<UnlistenFn> {
@@ -125,7 +135,9 @@ export const snapshotClient = {
 
   async takePendingScreenSnapshot(): Promise<SnapshotFramePayload | null> {
     if (!isTauriRuntime()) return null;
-    const raw = await invoke<ArrayBuffer | number[]>('take_pending_screen_snapshot');
+    const raw = await invokeDesktopBinaryCommand(
+      DESKTOP_SNAPSHOT_BINARY_COMMANDS.takePendingScreenSnapshot,
+    );
     return decodeSnapshotFramePayload(raw);
   },
 
@@ -192,13 +204,13 @@ export const snapshotClient = {
     view.setUint32(0, width, true);
     view.setUint32(4, height, true);
     payload.set(rgba, 8);
-    await invoke('copy_snapshot_to_clipboard', payload);
+    await invokeDesktopBinaryCommand(DESKTOP_SNAPSHOT_BINARY_COMMANDS.copyToClipboard, payload);
     return true;
   },
 
   async saveSnapshotPng(pngBytes: Uint8Array): Promise<boolean | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<boolean>('save_snapshot_png', pngBytes);
+    return invokeDesktopBinaryCommand(DESKTOP_SNAPSHOT_BINARY_COMMANDS.savePng, pngBytes);
   },
 
   /**
@@ -219,7 +231,7 @@ export const snapshotClient = {
     view.setUint32(4, height, true);
     payload.set(rgba, FRAME_HEADER_BYTES);
     payload.set(meta, FRAME_HEADER_BYTES + rgba.byteLength);
-    await invoke('pin_snapshot', payload);
+    await invokeDesktopBinaryCommand(DESKTOP_SNAPSHOT_BINARY_COMMANDS.pinSnapshot, payload);
     return true;
   },
 };

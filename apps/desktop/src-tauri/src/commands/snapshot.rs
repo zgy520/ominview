@@ -95,6 +95,28 @@ impl SnapshotScrollFinishArgs {
     pub const COMMAND: &'static str = "snapshot_scroll_finish";
 }
 
+#[cfg(feature = "ipc-contract")]
+pub(crate) const TAKE_PENDING_SCREEN_SNAPSHOT_COMMAND: &str = "take_pending_screen_snapshot";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const COPY_SNAPSHOT_TO_CLIPBOARD_COMMAND: &str = "copy_snapshot_to_clipboard";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const SAVE_SNAPSHOT_PNG_COMMAND: &str = "save_snapshot_png";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const PIN_SNAPSHOT_COMMAND: &str = "pin_snapshot";
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, Copy, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SnapshotScrollPreviewArgs {
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl SnapshotScrollPreviewArgs {
+    pub const COMMAND: &'static str = "snapshot_scroll_preview";
+}
+
 /// Ends a scrolling capture, if one is under way, and makes the overlay window whole again.
 pub(crate) fn end_scroll(state: &AppState) {
     let ended = state
@@ -328,7 +350,9 @@ pub(crate) fn snapshot_set_hotkey(
 /// Extracts raw binary bytes from a Tauri v2 IPC request.
 /// Supports the zero-copy `InvokeBody::Raw` fast path (`http://ipc.localhost`) as well as
 /// `InvokeBody::Json` byte-array fallback when a WebView falls back to `window.ipc.postMessage`.
-fn extract_binary_request_body(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, AppError> {
+pub(crate) fn extract_binary_request_body(
+    body: &tauri::ipc::InvokeBody,
+) -> Result<Vec<u8>, AppError> {
     match body {
         tauri::ipc::InvokeBody::Raw(raw) => Ok(raw.clone()),
         tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => {

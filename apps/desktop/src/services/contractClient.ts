@@ -6,7 +6,11 @@ import type { TextActionMap } from '../generated/text';
 import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { DesktopPdfCommandMap } from '../generated/desktop/pdf';
-import type { DesktopSnapshotCommandMap, SnapshotEventPayloadMap } from '../generated/desktop/snapshot';
+import type {
+  DesktopSnapshotBinaryCommandMap,
+  DesktopSnapshotCommandMap,
+  SnapshotEventPayloadMap,
+} from '../generated/desktop/snapshot';
 import type { DesktopEventPayloadMap, DesktopSystemCommandMap } from '../generated/desktop/system';
 import type { DesktopTextCommandMap } from '../generated/desktop/text';
 import type { TextInsightsActionMap } from '../generated/insights';
@@ -37,6 +41,21 @@ export function invokeDesktopCommand<K extends keyof DesktopCommandMap>(
   return rest.length === 0
     ? invoke<DesktopCommandMap[K]['response']>(command)
     : invoke<DesktopCommandMap[K]['response']>(command, rest[0] as InvokeArgs | undefined);
+}
+
+/** Raw binary transport for snapshot frames, bitmaps and PNG bytes (no JSON Base64). */
+export function invokeDesktopBinaryCommand<K extends keyof DesktopSnapshotBinaryCommandMap>(
+  command: K,
+  ...rest: DesktopSnapshotBinaryCommandMap[K]['request'] extends undefined
+    ? [args?: undefined]
+    : [args: DesktopSnapshotBinaryCommandMap[K]['request']]
+): Promise<DesktopSnapshotBinaryCommandMap[K]['response']> {
+  return rest.length === 0
+    ? invoke<DesktopSnapshotBinaryCommandMap[K]['response']>(command)
+    : invoke<DesktopSnapshotBinaryCommandMap[K]['response']>(
+        command,
+        rest[0] as InvokeArgs | number[] | ArrayBuffer | Uint8Array | undefined,
+      );
 }
 
 /** Typed subscription to desktop shell events emitted by Rust. */

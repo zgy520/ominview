@@ -1,16 +1,29 @@
-import { invokeDesktopCommand, invokeDocumentAction, invokeProviderAction, listenDesktopEvent } from '../../services/contractClient';
+import {
+  invokeDesktopBinaryCommand,
+  invokeDesktopCommand,
+  invokeDocumentAction,
+  invokeProviderAction,
+  listenDesktopEvent,
+} from '../../services/contractClient';
 import { invokeCoreCommand } from '../../services/coreContractClient';
 import type { DesktopPdfCommandMap, PdfAttachmentArgs, PdfPrintDocumentArgs, PdfPrintResult } from '../../generated/desktop/pdf';
 import type {
+  DesktopSnapshotBinaryCommandMap,
   DesktopSnapshotCommandMap,
   GlobalHotkeyStatus,
   ScrollProgress,
+  SnapshotCaptureMeta,
+  SnapshotMonitorMeta,
   SnapshotNudgeCursorArgs,
+  SnapshotPinMenuLabels,
+  SnapshotPinPlacement,
   SnapshotScrollFinishArgs,
   SnapshotScrollNoticeArgs,
+  SnapshotScrollPreviewArgs,
   SnapshotScrollRunArgs,
   SnapshotScrollStartArgs,
   SnapshotSetHotkeyArgs,
+  SnapshotWindowMeta,
 } from '../../generated/desktop/snapshot';
 import type {
   DesktopSystemCommandMap,
@@ -597,4 +610,54 @@ export function checkDesktopSnapshotContractTypes(
   void noticed; void noticedRect; void ran; void finished;
   void nudgeArgs; void hotkeyArgs; void startArgs; void noticeArgs;
   void runArgs; void finishArgs; void badPhase; void missingConflict;
+}
+
+export function checkDesktopSnapshotBinaryContractTypes(
+  meta: SnapshotCaptureMeta,
+  monitor: SnapshotMonitorMeta,
+  win: SnapshotWindowMeta,
+  placement: SnapshotPinPlacement,
+  labels: SnapshotPinMenuLabels,
+): void {
+  const _binMapCheck: keyof DesktopSnapshotBinaryCommandMap = 'pin_snapshot';
+  const pending: Promise<ArrayBuffer | Uint8Array | number[]> = invokeDesktopBinaryCommand(
+    'take_pending_screen_snapshot',
+  );
+  const preview: Promise<ArrayBuffer | Uint8Array | number[]> = invokeDesktopBinaryCommand(
+    'snapshot_scroll_preview',
+    { maxWidth: 480, maxHeight: 960 },
+  );
+  const copied: Promise<null> = invokeDesktopBinaryCommand(
+    'copy_snapshot_to_clipboard',
+    new Uint8Array(8),
+  );
+  const saved: Promise<boolean> = invokeDesktopBinaryCommand('save_snapshot_png', [137, 80, 78, 71]);
+  const pinned: Promise<null> = invokeDesktopBinaryCommand('pin_snapshot', new Uint8Array(12));
+  const previewArgs: SnapshotScrollPreviewArgs = { maxWidth: 320, maxHeight: 640 };
+
+  // @ts-expect-error zero-argument binary command rejects arguments
+  invokeDesktopBinaryCommand('take_pending_screen_snapshot', {});
+  // @ts-expect-error scroll preview requires camelCase maxWidth/maxHeight
+  invokeDesktopBinaryCommand('snapshot_scroll_preview', { max_width: 320, max_height: 640 });
+  // @ts-expect-error clipboard copy requires raw byte payload, not JSON object
+  invokeDesktopBinaryCommand('copy_snapshot_to_clipboard', { width: 1, height: 1 });
+  // @ts-expect-error save_snapshot_png rejects non-binary string payload
+  invokeDesktopBinaryCommand('save_snapshot_png', 'base64');
+  // @ts-expect-error pin_snapshot rejects plain JSON object
+  invokeDesktopBinaryCommand('pin_snapshot', { placement });
+  // @ts-expect-error binary commands belong to invokeDesktopBinaryCommand, not JSON invokeDesktopCommand
+  invokeDesktopCommand('save_snapshot_png', new Uint8Array(4));
+  // @ts-expect-error SnapshotMonitorMeta rect is a 4-number physical tuple
+  const badMon: SnapshotMonitorMeta = { ...monitor, rect: [0, 0, 100] };
+  // @ts-expect-error SnapshotWindowMeta r is required
+  const badWin: SnapshotWindowMeta = { ...win, r: undefined };
+  // @ts-expect-error SnapshotCaptureMeta origin is required 2-number tuple
+  const badMeta: SnapshotCaptureMeta = { ...meta, origin: [0] };
+  // @ts-expect-error SnapshotPinMenuLabels uses camelCase saveAs
+  const badLabels: SnapshotPinMenuLabels = { ...labels, save_as: 'Save' };
+  // @ts-expect-error SnapshotPinPlacement labels are required
+  const badPlacement: SnapshotPinPlacement = { ...placement, labels: undefined };
+
+  void _binMapCheck; void pending; void preview; void copied; void saved; void pinned;
+  void previewArgs; void badMon; void badWin; void badMeta; void badLabels; void badPlacement;
 }
