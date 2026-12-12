@@ -793,6 +793,15 @@ body,
   text-decoration: underline 2px var(--ov-log-info);
   text-underline-offset: 3px;
 }
+::highlight(ov-office-hit) {
+  background-color: var(--ov-hit-bg);
+}
+::highlight(ov-office-hit-active) {
+  background-color: var(--ov-hl-0-bg);
+  color: var(--ov-hl-0-fg);
+  text-decoration: underline 2px var(--ov-log-info);
+  text-underline-offset: 3px;
+}
 .ov-markdown .ov-md-fnref {
   font-size: 0.75em;
   line-height: 0;
@@ -994,6 +1003,9 @@ body,
   .ov-searchbar,
   [data-testid="markdown-toc-panel"],
   [data-testid="epub-toc-sidebar"],
+  [data-testid="docx-outline-sidebar"],
+  [data-testid="pptx-slide-sidebar"],
+  [data-testid="office-search-bar"],
   [data-testid="pdf-sidebar"],
   [data-testid="pdf-nav-pill"],
   .ov-md-toc-handle,
@@ -1019,11 +1031,11 @@ body,
      <html>): hide everything outside the article, then un-clip the ancestor chain so the whole
      document flows across pages instead of printing only the visible part of the scroll
      container. EPUB prints its book frame instead; those rules live in styles/epubReader.css. */
-  html[data-ov-print="markdown"] body :not(:has([data-ov-print-root])):not([data-ov-print-root]):not([data-ov-print-root] *) {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"]) body :not(:has([data-ov-print-root])):not([data-ov-print-root]):not([data-ov-print-root] *) {
     display: none !important;
   }
-  html[data-ov-print="markdown"],
-  html[data-ov-print="markdown"] :has([data-ov-print-root]) {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"]),
+  html:is([data-ov-print="markdown"], [data-ov-print="office"]) :has([data-ov-print-root]) {
     display: block !important;
     position: static !important;
     overflow: visible !important;
@@ -1042,8 +1054,17 @@ body,
     container-type: normal !important;
     background: none !important;
   }
+  html[data-ov-print="office"] .ov-office-long > * {
+    content-visibility: visible !important;
+  }
+  html[data-ov-print="office"] .ov-docx-page-break {
+    break-after: page;
+    border: 0 !important;
+    margin: 0 !important;
+    height: 0 !important;
+  }
   /* Paper is white: print with the light palette whatever the screen theme is. */
-  html[data-ov-print="markdown"] [data-ov-print-root] {
+  html:is([data-ov-print="markdown"], [data-ov-print="office"]) [data-ov-print-root] {
     color-scheme: light;
     --ov-bg: #ffffff;
     --ov-chrome: #f4f5f7;
@@ -1106,17 +1127,30 @@ body,
 .ov-office-doc h1 { font-size: 1.55rem; font-weight: 700; margin-block: 0.75rem; }
 .ov-office-doc h2 { font-size: 1.25rem; font-weight: 600; margin-block: 0.65rem; }
 .ov-office-doc h3 { font-size: 1.08rem; font-weight: 600; margin-block: 0.5rem; }
+.ov-office-doc h4 { font-size: 1rem; font-weight: 600; margin-block: 0.45rem; }
+.ov-office-doc h5 { font-size: 0.94rem; font-weight: 600; margin-block: 0.4rem; }
+.ov-office-doc h6 { font-size: 0.88rem; font-weight: 600; margin-block: 0.35rem; color: var(--ov-fg-muted); }
 .ov-office-doc p { margin-block: 0.5rem; line-height: 1.65; }
 .ov-office-doc p.ov-align-center, .ov-office-doc h1.ov-align-center { text-align: center; }
 .ov-office-doc p.ov-align-end { text-align: end; }
 .ov-office-doc p.ov-align-justify { text-align: justify; }
 .ov-office-doc ul { padding-inline-start: 1.5rem; margin-block: 0.5rem; list-style-type: disc; }
+.ov-office-doc ol { padding-inline-start: 1.5rem; margin-block: 0.5rem; list-style-type: decimal; }
 .ov-office-doc table { width: 100%; border-collapse: collapse; margin-block: 0.75rem; font-size: 0.9em; }
-.ov-office-doc td, .ov-office-doc th { border: 1px solid var(--ov-border); padding: 0.45rem 0.65rem; text-align: start; }
+.ov-office-doc td, .ov-office-doc th { border: 1px solid var(--ov-border); padding: 0.45rem 0.65rem; text-align: start; vertical-align: top; }
+.ov-office-doc table.ov-docx-tbl-borderless td,
+.ov-office-doc table.ov-docx-tbl-borderless th { border: none; }
 .ov-office-doc img { max-width: 100%; height: auto; border-radius: 0.25rem; margin-block: 0.4rem; }
+.ov-office-doc .ov-docx-page-break { border: 0; border-top: 1px dashed var(--ov-border); margin-block: 1.25rem; }
+.ov-office-doc .ov-docx-header { font-size: 0.78em; color: var(--ov-fg-muted); border-bottom: 1px solid var(--ov-border); padding-bottom: 0.4rem; margin-bottom: 0.9rem; }
+.ov-office-doc .ov-docx-footer { font-size: 0.78em; color: var(--ov-fg-muted); border-top: 1px solid var(--ov-border); padding-top: 0.4rem; margin-top: 1.25rem; }
+.ov-office-doc .ov-docx-footnotes { font-size: 0.85em; color: var(--ov-fg-muted); border-top: 1px solid var(--ov-border); margin-top: 1.5rem; padding-top: 0.75rem; }
+.ov-office-doc .ov-docx-fn-ref { font-size: 0.75em; vertical-align: super; margin-inline: 0.1em; color: var(--ov-accent); }
+.ov-office-long > * { content-visibility: auto; contain-intrinsic-size: auto 3rem; }
 .ov-office-slide h2.ov-slide-title { font-size: 1.4rem; font-weight: 700; margin-bottom: 0.75rem; color: var(--ov-fg); }
 .ov-office-slide ul.ov-slide-bullets { padding-inline-start: 1.4rem; list-style-type: disc; line-height: 1.7; }
 .ov-office-slide img { max-width: 100%; max-height: 280px; border-radius: 0.35rem; margin-top: 0.75rem; }
+.ov-office-slide-canvas p { margin: 0; line-height: 1.35; }
 
 /* Native translucent PDF text selection overlay (prevents double-vision ghost text over raster glyphs) */
 .ov-pdf-text-layer[data-selecting="true"] .ov-pdf-text-end {

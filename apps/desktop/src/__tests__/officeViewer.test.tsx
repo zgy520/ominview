@@ -1,11 +1,13 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OfficeViewer } from '../components/OfficeViewer';
+import { ShellSlotsProvider } from '../components/ShellSlots';
 import { initI18nWithManifest } from '../i18n';
 import { engineClient } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
 import type { DocOpenResponse } from '../types/engine';
+import type { OfficeDocumentInfo, SheetRangeResponse } from '../types/office';
 
 const baseOfficeTab: DocOpenResponse = {
   doc_id: 40,
@@ -14,7 +16,7 @@ const baseOfficeTab: DocOpenResponse = {
   viewer_kind: 'office',
   capabilities: {
     read: true,
-    search: false,
+    search: true,
     outline: false,
     text_extract: true,
     edit: false,
@@ -33,6 +35,47 @@ const baseOfficeTab: DocOpenResponse = {
   open_ms: 8,
 };
 
+function makeOfficeInfo(overrides: Partial<OfficeDocumentInfo>): OfficeDocumentInfo {
+  return {
+    kind: 'spreadsheet',
+    title: 'workbook_sample.xlsx',
+    format_ext: 'xlsx',
+    has_complex_elements: false,
+    sheets: [],
+    docx_outline: [],
+    docx_page_layout: null,
+    slide_count: 0,
+    slides: [],
+    aspect_ratio: 16 / 9,
+    canvas_width: 0,
+    canvas_height: 0,
+    ...overrides,
+  };
+}
+
+function makeSheetRange(overrides: Partial<SheetRangeResponse>): SheetRangeResponse {
+  const rows = overrides.rows ?? [];
+  return {
+    sheet_index: 0,
+    sheet_name: 'Sheet1',
+    total_rows: rows.length,
+    total_cols: rows[0]?.length ?? 0,
+    row_start: 0,
+    col_start: 0,
+    rows,
+    cell_types: rows.map((r) => r.map(() => 1)),
+    cell_styles: rows.map((r) => r.map(() => 0)),
+    styles: [],
+    formulas: [],
+    merges: [],
+    col_widths: [],
+    row_heights: [],
+    freeze_rows: 0,
+    freeze_cols: 0,
+    ...overrides,
+  };
+}
+
 describe('OfficeViewer component', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -43,23 +86,19 @@ describe('OfficeViewer component', () => {
     });
   });
 
-  it('renders spreadsheet Canvas grid, multi-sheet switching, cell formula bar, and copy', async () => {
+  it('renders spreadsheet Canvas grid, multi-sheet switching, formulas, sheet search, selection stats, and copy', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
-      kind: 'spreadsheet',
-      title: 'workbook_sample.xlsx',
-      format_ext: 'xlsx',
-      has_complex_elements: false,
-      sheets: [
-        { index: 0, name: 'Summary', row_count: 3, col_count: 4 },
-        { index: 1, name: 'Metrics', row_count: 3, col_count: 2 },
-      ],
-      docx_outline: [],
-      slide_count: 0,
-      slides: [],
-      aspect_ratio: 1.777,
-    });
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'spreadsheet',
+        sheets: [
+          { index: 0, name: 'Summary', row_count: 3, col_count: 4, hidden: false },
+          { index: 1, name: 'Metrics', row_count: 3, col_count: 2, hidden: false },
+          { index: 2, name: 'Hidden', row_count: 1, col_count: 1, hidden: true },
+        ],
+      }),
+    );
     const openDefaultSpy = vi
       .spyOn(engineClient, 'openWithDefaultApp')
       .mockResolvedValue(undefined);
@@ -67,40 +106,56 @@ describe('OfficeViewer component', () => {
       .spyOn(engineClient, 'officeSheetRange')
       .mockImplementation(async (_docId, sheetIdx) =>
         sheetIdx === 0
-          ? {
+          ? makeSheetRange({
               sheet_index: 0,
               sheet_name: 'Summary',
               total_rows: 3,
               total_cols: 4,
-              row_start: 0,
-              col_start: 0,
               rows: [
                 ['Category', 'Title', 'Count', 'Ratio'],
-                ['Finance', '财务概览', '1280', '0.96'],
+                ['Finance', '财务概览', '1280', '96.0%'],
+                ['Total', 'All', '1280', '96.0%'],
               ],
-            }
-          : {
+              cell_types: [
+                [1, 1, 1, 1],
+                [1, 1, 2, 2],
+                [1, 1, 2, 2],
+              ],
+              formulas: [{ row: 2, col: 2, formula: 'SUM(C2:C2)' }],
+              freeze_rows: 1,
+            })
+          : makeSheetRange({
               sheet_index: 1,
               sheet_name: 'Metrics',
               total_rows: 3,
               total_cols: 2,
-              row_start: 0,
-              col_start: 0,
               rows: [
                 ['Metric', 'Value'],
                 ['ColdStartMs', '180'],
               ],
-            },
+            }),
       );
+    const searchSpy = vi.spyOn(engineClient, 'officeSearchSheet').mockResolvedValue({
+      hits: [{ row: 1, col: 2, value: '1280' }],
+      total_hits: 1,
+      truncated: false,
+    });
 
-    render(
+    const slotMenu = document.createElement('div');
+    const slotStatus = document.createElement('div');
+    document.body.appendChild(slotMenu);
+    document.body.appendChild(slotStatus);
+
+    const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <OfficeViewer
-          tab={{
-            ...baseOfficeTab,
-            last_anchor: { kind: 'spreadsheet_cell', sheet: 'Summary', row: 1, col: 1 },
-          }}
-        />
+        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={slotStatus}>
+          <OfficeViewer
+            tab={{
+              ...baseOfficeTab,
+              last_anchor: { kind: 'spreadsheet_cell', sheet: 'Summary', row: 1, col: 1 },
+            }}
+          />
+        </ShellSlotsProvider>
       </I18nextProvider>,
     );
 
@@ -108,110 +163,214 @@ describe('OfficeViewer component', () => {
     expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('B2');
     expect(await screen.findByText('财务概览')).toBeInTheDocument();
 
+    // Open search bar and search inside active sheet
+    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    const searchBar = await screen.findByTestId('office-search-bar');
+    const searchInput = searchBar.querySelector('input')!;
+    fireEvent.change(searchInput, { target: { value: '1280' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith(40, 0, '1280', false, 500);
+    });
+    expect(searchBar).toHaveTextContent('1 / 1');
+    expect(screen.getByTestId('office-cell-ref')).toHaveTextContent('C2');
+
+    // Close search bar so focus returns from <input>, then ArrowDown moves to C3 (formula cell), Shift+ArrowUp selects C2:C3 (multi-cell stats)
+    fireEvent.keyDown(searchInput, { key: 'Escape' });
+    searchInput.blur();
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(await screen.findByTestId('office-cell-formula')).toHaveTextContent('SUM(C2:C2)');
+    fireEvent.keyDown(window, { key: 'ArrowUp', shiftKey: true });
+    expect(await screen.findByTestId('office-selection-stats')).toHaveTextContent('2,560');
+
+    // Switch sheet & trigger default app
     fireEvent.click(screen.getByText('Metrics'));
     expect(await screen.findByText('Metric')).toBeInTheDocument();
     expect(rangeSpy).toHaveBeenCalledWith(40, 1, 0, expect.any(Number), 0, expect.any(Number));
 
     fireEvent.click(screen.getByTestId('office-open-default-btn'));
     expect(openDefaultSpy).toHaveBeenCalledWith(baseOfficeTab.uri);
+
+    unmount();
+    document.body.removeChild(slotMenu);
+    document.body.removeChild(slotStatus);
   });
 
-  it('renders DOCX outline via asset HTML stream, rewrites media URLs with nonce, and opens default app', async () => {
+  it('renders DOCX with collapsed edge-arrow TOC toggle, search, zoom, print button, and default app', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
-      kind: 'docx',
-      title: 'document_sample.docx',
-      format_ext: 'docx',
-      has_complex_elements: true,
-      sheets: [],
-      docx_outline: [{ title: 'Overview Heading', level: 1, paragraph_index: 0 }],
-      slide_count: 0,
-      slides: [],
-      aspect_ratio: 1.777,
-    });
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'docx',
+        title: 'document_sample.docx',
+        format_ext: 'docx',
+        has_complex_elements: true,
+        docx_outline: [{ title: 'Overview Heading', level: 1, paragraph_index: 0 }],
+        docx_page_layout: {
+          width_px: 794,
+          height_px: 1123,
+          margin_top_px: 96,
+          margin_right_px: 96,
+          margin_bottom_px: 96,
+          margin_left_px: 96,
+          landscape: false,
+        },
+      }),
+    );
     const fetchDocxSpy = vi
       .spyOn(engineClient, 'officeFetchDocxHtml')
       .mockResolvedValue(
-        '<h1 id="ov-p-0">Overview Heading</h1><p id="ov-p-1"><img data-ov-media="img_rIdImg1" alt=""/></p>',
+        '<h1 id="ov-p-0">Overview Heading</h1><p id="ov-p-1">Rich paragraph <img data-ov-media="img_rIdImg1" alt=""/></p>',
       );
     const openDefaultSpy = vi
       .spyOn(engineClient, 'openWithDefaultApp')
       .mockResolvedValue(undefined);
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
 
-    render(
+    const slotMenu = document.createElement('div');
+    document.body.appendChild(slotMenu);
+
+    const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 41, uri: 'file:///D:/offices/document.docx' }} />
+        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+          <OfficeViewer
+            tab={{ ...baseOfficeTab, doc_id: 41, uri: 'file:///D:/offices/document.docx' }}
+          />
+        </ShellSlotsProvider>
       </I18nextProvider>,
     );
 
-    expect(await screen.findByTestId('docx-outline-sidebar')).toBeInTheDocument();
-    expect(screen.getByTestId('office-complex-notice')).toBeInTheDocument();
     const article = await screen.findByTestId('docx-content-article');
+    expect(screen.queryByTestId('docx-outline-sidebar')).not.toBeInTheDocument();
+    expect(screen.getByTestId('office-complex-notice')).toBeInTheDocument();
     expect(fetchDocxSpy).toHaveBeenCalledWith(41, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     const img = article.querySelector('img');
     expect(img?.getAttribute('src')).toMatch(/\/office\/41\/media\/img_rIdImg1\?s=/);
 
+    // Edge-arrow toggle opens TOC sidebar; Escape closes it
+    fireEvent.click(screen.getByTestId('docx-toc-toggle-btn'));
+    expect(await screen.findByTestId('docx-outline-sidebar')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId('docx-outline-sidebar').parentElement!, { key: 'Escape' });
+    expect(screen.queryByTestId('docx-outline-sidebar')).not.toBeInTheDocument();
+
+    // Font zoom in via Ctrl+=
+    fireEvent.keyDown(window, { key: '=', ctrlKey: true });
+    expect(parseFloat(article.style.fontSize)).toBeCloseTo(15.4, 2);
+
+    // Print button invokes printReaderArticle('office')
+    fireEvent.click(screen.getByTestId('office-print-btn'));
+    expect(printSpy).toHaveBeenCalled();
+
+    // DOCX DOM search
+    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    const docxSearchBar = await screen.findByTestId('office-search-bar');
+    const docxInput = docxSearchBar.querySelector('input')!;
+    fireEvent.change(docxInput, { target: { value: 'Rich' } });
+    await waitFor(() => {
+      expect(docxSearchBar).toHaveTextContent('1 / 1');
+    });
+
     fireEvent.click(screen.getByTestId('office-open-default-btn'));
     expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/document.docx');
+
+    unmount();
+    document.body.removeChild(slotMenu);
   });
 
-  it('renders PPTX slides navigation and legacy .doc boundary card with default-app action', async () => {
+  it('renders PPTX scaled canvas, notes, search, F5 presentation mode, and legacy .doc boundary card', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
-    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
-      kind: 'pptx',
-      title: 'slides_sample.pptx',
-      format_ext: 'pptx',
-      has_complex_elements: false,
-      sheets: [],
-      docx_outline: [],
-      slide_count: 2,
-      slides: [
-        { slide_index: 0, title: 'Deck Intro' },
-        { slide_index: 1, title: 'Summary Slide' },
-      ],
-      aspect_ratio: 16 / 9,
-    });
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'pptx',
+        title: 'slides_sample.pptx',
+        format_ext: 'pptx',
+        slide_count: 2,
+        canvas_width: 960,
+        canvas_height: 540,
+        slides: [
+          { slide_index: 0, title: 'Deck Intro' },
+          { slide_index: 1, title: 'Summary Slide' },
+        ],
+        aspect_ratio: 16 / 9,
+      }),
+    );
     vi.spyOn(engineClient, 'officeGetSlide').mockImplementation(async (_docId, idx) => ({
       slide_index: idx,
       title: idx === 0 ? 'Deck Intro' : 'Summary Slide',
       html: `<h2 class="ov-slide-title">${idx === 0 ? 'Deck Intro' : 'Summary Slide'}</h2>`,
       aspect_ratio: 16 / 9,
+      canvas_width: 960,
+      canvas_height: 540,
+      notes: idx === 0 ? 'Speaker hint slide 1' : null,
     }));
+    const searchPptxSpy = vi.spyOn(engineClient, 'officeSearchPptx').mockResolvedValue({
+      hits: [{ slide_index: 1, title: 'Summary Slide', snippet: 'Summary Slide' }],
+      total_hits: 1,
+      truncated: false,
+    });
     const openDefaultSpy = vi
       .spyOn(engineClient, 'openWithDefaultApp')
       .mockResolvedValue(undefined);
 
+    const slotMenu = document.createElement('div');
+    document.body.appendChild(slotMenu);
+
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 42, uri: 'file:///D:/offices/slides.pptx' }} />
+        <ShellSlotsProvider menuSlot={slotMenu} statusSlot={null}>
+          <OfficeViewer
+            tab={{ ...baseOfficeTab, doc_id: 42, uri: 'file:///D:/offices/slides.pptx' }}
+          />
+        </ShellSlotsProvider>
       </I18nextProvider>,
     );
 
     expect(await screen.findByTestId('pptx-slide-stage')).toBeInTheDocument();
     expect(screen.getByText('Slide 1 / 2')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Next Slide'));
+
+    // Notes drawer
+    fireEvent.click(screen.getByTestId('pptx-notes-btn'));
+    expect(await screen.findByTestId('pptx-speaker-notes')).toHaveTextContent('Speaker hint slide 1');
+
+    // Presentation overlay & Esc exit
+    fireEvent.click(screen.getByTestId('pptx-present-btn'));
+    expect(await screen.findByTestId('pptx-presentation-overlay')).toBeInTheDocument();
+    act(() => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(screen.queryByTestId('pptx-presentation-overlay')).not.toBeInTheDocument();
+
+    // Slide search jumps to Slide 2
+    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    const pptxSearchBar = await screen.findByTestId('office-search-bar');
+    const pptxInput = pptxSearchBar.querySelector('input')!;
+    fireEvent.change(pptxInput, { target: { value: 'Summary' } });
+    fireEvent.keyDown(pptxInput, { key: 'Enter' });
+    await waitFor(() => {
+      expect(searchPptxSpy).toHaveBeenCalledWith(42, 'Summary', false, 200);
+    });
     expect(await screen.findByText('Slide 2 / 2')).toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId('office-open-default-btn'));
     expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/slides.pptx');
     unmount();
+    document.body.removeChild(slotMenu);
 
-    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
-      kind: 'legacy_unsupported',
-      title: 'legacy_sample.doc',
-      format_ext: 'doc',
-      has_complex_elements: true,
-      sheets: [],
-      docx_outline: [],
-      slide_count: 0,
-      slides: [],
-      aspect_ratio: 1.777,
-    });
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue(
+      makeOfficeInfo({
+        kind: 'legacy_unsupported',
+        title: 'legacy_sample.doc',
+        format_ext: 'doc',
+        has_complex_elements: true,
+      }),
+    );
 
     render(
       <I18nextProvider i18n={i18n}>
-        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 43, uri: 'file:///D:/offices/legacy.doc' }} />
+        <OfficeViewer
+          tab={{ ...baseOfficeTab, doc_id: 43, uri: 'file:///D:/offices/legacy.doc' }}
+        />
       </I18nextProvider>,
     );
     expect(await screen.findByTestId('office-legacy-card')).toBeInTheDocument();

@@ -849,7 +849,12 @@
     "legacy_title": "輕量預覽模式暫不直接解析舊版二進位格式 (.{ext})",
     "legacy_desc": "為維持核心安裝包極小與極速啟動，舊版二進位 .doc / .ppt 格式將由後續可選高保真外掛提供完整支援，建議另存為 .docx / .pptx / .pdf 後開啟。",
     "open_default_app": "以預設應用程式開啟",
-    "docx_load_failed": "無法載入排版文件"
+    "docx_load_failed": "無法載入排版文件",
+    "print_doc": "列印文件",
+    "selection_stats": "{count} 個儲存格 · 加總 {sum} · 平均 {avg}",
+    "slide_list": "投影片清單",
+    "speaker_notes": "演講者備忘稿",
+    "present_mode": "簡報模式"
   },
   "palette": {
     "button_label": "命令面板 (Ctrl+K)",

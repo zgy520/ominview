@@ -616,17 +616,20 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       format_ext: 'xlsx',
       has_complex_elements: false,
       docx_outline: [],
+      docx_page_layout: null,
       slide_count: 0,
       slides: [],
       aspect_ratio: 16 / 9,
+      canvas_width: 0,
+      canvas_height: 0,
     };
 
     vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
       ...officeBase,
       kind: 'spreadsheet',
       sheets: [
-        { index: 0, name: LONG_KEY, row_count: 2, col_count: 2 },
-        { index: 1, name: `${LONG_ID} ${LONG_WORDS}`, row_count: 2, col_count: 2 },
+        { index: 0, name: LONG_KEY, row_count: 2, col_count: 2, hidden: false },
+        { index: 1, name: `${LONG_ID} ${LONG_WORDS}`, row_count: 2, col_count: 2, hidden: false },
       ],
     });
     vi.spyOn(engineClient, 'officeSheetRange').mockResolvedValue({
@@ -640,6 +643,21 @@ describe('layout guard: viewers keep over-long real-world content inside the win
         [LONG_VALUE, LONG_ID],
         ['b', 'c'],
       ],
+      cell_types: [
+        [1, 1],
+        [1, 1],
+      ],
+      cell_styles: [
+        [0, 0],
+        [0, 0],
+      ],
+      styles: [],
+      formulas: [],
+      merges: [],
+      col_widths: [120, 120],
+      row_heights: [24, 24],
+      freeze_rows: 0,
+      freeze_cols: 0,
     });
     const sheet = await renderWithI18n(<OfficeViewer tab={officeTab} />);
     await waitFor(() => {
@@ -659,8 +677,11 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       `<h1 id="ov-p-0">${LONG_KEY}</h1><p id="ov-p-1">${LONG_VALUE}</p><table><tr><td>${LONG_ID}</td></tr></table>`,
     );
     const docx = await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 511 }} />);
-    expect(await screen.findByTestId('docx-outline-sidebar')).toHaveTextContent(LONG_KEY);
     expect(await screen.findByTestId('docx-content-article')).toHaveTextContent(LONG_VALUE);
+    fireEvent.click(await screen.findByTestId('docx-toc-toggle-btn'));
+    expect(await screen.findByTestId('docx-outline-sidebar')).toHaveTextContent(LONG_KEY);
+    fireEvent.click(screen.getByTestId('office-search-toggle-btn'));
+    expect(await screen.findByTestId('office-search-bar')).toBeInTheDocument();
     assertNoLayoutViolations();
     docx.unmount();
 
@@ -670,6 +691,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       format_ext: 'pptx',
       sheets: [],
       slide_count: 2,
+      canvas_width: 960,
+      canvas_height: 540,
       slides: [
         { slide_index: 0, title: `${LONG_KEY}${LONG_ID}` },
         { slide_index: 1, title: LONG_WORDS },
@@ -680,6 +703,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       title: LONG_KEY,
       html: `<h2 class="ov-slide-title">${LONG_KEY}</h2><p>${LONG_VALUE}</p>`,
       aspect_ratio: 16 / 9,
+      canvas_width: 960,
+      canvas_height: 540,
+      notes: `${LONG_KEY} ${LONG_VALUE}`,
     }));
     const pptx = await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 512 }} />);
     const slide = await screen.findByTestId('pptx-slide-stage');
@@ -687,6 +713,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       expect(slide).toHaveTextContent(LONG_KEY);
     });
     expect(screen.getByText(`${LONG_KEY}${LONG_ID}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pptx-notes-btn'));
+    expect(await screen.findByTestId('pptx-speaker-notes')).toHaveTextContent(LONG_VALUE);
     assertNoLayoutViolations();
     pptx.unmount();
 

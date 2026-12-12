@@ -1,0 +1,632 @@
+pub mod numfmt;
+pub mod xlsx_meta;
+
+use self::numfmt::{format_excel_serial_date, format_general_float, format_number_with_numfmt};
+use self::xlsx_meta::{SheetXmlMeta, WorkbookMeta};
+use crate::{
+    SheetCellStyle, SheetFormulaCell, SheetMeta, SheetRangeResponse, SheetSearchHit,
+    SheetSearchResponse,
+};
+use calamine::{open_workbook_auto_from_rs, Data, Range, Reader, Sheets};
+use omniview_core::{AppError, CancelToken, ReadSeek, ResourceHandle};
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex};
+
+const MAX_CACHED_SHEETS: usize = 4;
+
+pub struct ResourceReadSeek {
+    handle: Arc<dyn ResourceHandle>,
+    pos: u64,
+    inner: Option<BufReader<Box<dyn ReadSeek + Send>>>,
+}
+
+impl ResourceReadSeek {
+    fn new(handle: Arc<dyn ResourceHandle>) -> Self {
+        Self {
+            handle,
+            pos: 0,
+            inner: None,
+        }
+    }
+
+    fn ensure_reader(&mut self) -> io::Result<&mut BufReader<Box<dyn ReadSeek + Send>>> {
+        if self.inner.is_none() {
+            let mut raw = self
+                .handle
+                .open_seekable_reader()
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            if self.pos > 0 {
+                raw.seek(SeekFrom::Start(self.pos))?;
+            }
+            self.inner = Some(BufReader::new(raw));
+        }
+        Ok(self.inner.as_mut().expect("reader initialized"))
+    }
+}
+
+impl Clone for ResourceReadSeek {
+    fn clone(&self) -> Self {
+        Self {
+            handle: Arc::clone(&self.handle),
+            pos: self.pos,
+            inner: None,
+        }
+    }
+}
+
+impl Read for ResourceReadSeek {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let reader = self.ensure_reader()?;
+        let n = reader.read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for ResourceReadSeek {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let reader = self.ensure_reader()?;
+        let new_pos = reader.seek(pos)?;
+        self.pos = new_pos;
+        Ok(new_pos)
+    }
+}
+
+struct CachedSheetData {
+    range: Range<Data>,
+    formulas: Option<Range<String>>,
+    meta: SheetXmlMeta,
+}
+
+struct WorkbookState {
+    workbook: Sheets<ResourceReadSeek>,
+    sheet_names: Vec<String>,
+    cached_sheets: HashMap<usize, CachedSheetData>,
+    lru_order: VecDeque<usize>,
+}
+
+impl WorkbookState {
+    fn touch(&mut self, idx: usize) {
+        if let Some(pos) = self.lru_order.iter().position(|&x| x == idx) {
+            self.lru_order.remove(pos);
+        }
+        self.lru_order.push_back(idx);
+    }
+
+    fn insert_cached(&mut self, idx: usize, data: CachedSheetData) {
+        if !self.cached_sheets.contains_key(&idx) && self.cached_sheets.len() >= MAX_CACHED_SHEETS {
+            if let Some(oldest) = self.lru_order.pop_front() {
+                self.cached_sheets.remove(&oldest);
+            }
+        }
+        self.cached_sheets.insert(idx, data);
+        self.touch(idx);
+    }
+}
+
+pub struct SpreadsheetDoc {
+    resource: Arc<dyn ResourceHandle>,
+    state: Mutex<WorkbookState>,
+    initial_sheets: Vec<SheetMeta>,
+    wb_meta: WorkbookMeta,
+}
+
+impl SpreadsheetDoc {
+    pub fn open(resource: Arc<dyn ResourceHandle>) -> Result<Self, AppError> {
+        let mut workbook = open_workbook_auto_from_rs(ResourceReadSeek::new(Arc::clone(&resource)))
+            .map_err(|_| AppError::corrupted_document("failed to open spreadsheet workbook"))?;
+
+        let sheet_names = workbook.sheet_names();
+        if sheet_names.is_empty() {
+            return Err(AppError::corrupted_document("workbook has no sheets"));
+        }
+
+        let wb_meta = WorkbookMeta::load(resource.as_ref())?;
+
+        // Eagerly validate & measure sheet 0 so corrupted sheets fail before Recent Files entry.
+        let first_range = workbook
+            .worksheet_range(&sheet_names[0])
+            .map_err(|_| AppError::corrupted_document("failed to parse first worksheet"))?;
+        let first_formulas = workbook.worksheet_formula(&sheet_names[0]).ok();
+        let first_meta = wb_meta.load_sheet_meta(resource.as_ref(), &sheet_names[0]);
+        let (first_rows, first_cols) = range_total_bounds(&first_range);
+
+        let mut cached_sheets = HashMap::new();
+        cached_sheets.insert(
+            0,
+            CachedSheetData {
+                range: first_range,
+                formulas: first_formulas,
+                meta: first_meta,
+            },
+        );
+        let mut lru_order = VecDeque::new();
+        lru_order.push_back(0);
+
+        let initial_sheets = sheet_names
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| {
+                let hidden = wb_meta.sheets.get(name).is_some_and(|s| s.hidden);
+                if idx == 0 {
+                    SheetMeta {
+                        index: 0,
+                        name: name.clone(),
+                        row_count: first_rows,
+                        col_count: first_cols,
+                        hidden,
+                    }
+                } else {
+                    SheetMeta {
+                        index: idx,
+                        name: name.clone(),
+                        row_count: 0,
+                        col_count: 0,
+                        hidden,
+                    }
+                }
+            })
+            .collect();
+
+        Ok(Self {
+            resource,
+            state: Mutex::new(WorkbookState {
+                workbook,
+                sheet_names,
+                cached_sheets,
+                lru_order,
+            }),
+            initial_sheets,
+            wb_meta,
+        })
+    }
+
+    pub fn initial_sheets(&self) -> &[SheetMeta] {
+        &self.initial_sheets
+    }
+
+    fn ensure_sheet_loaded<'a>(
+        &self,
+        guard: &'a mut WorkbookState,
+        sheet_index: usize,
+    ) -> Result<(&'a str, &'a CachedSheetData), AppError> {
+        let name = guard.sheet_names.get(sheet_index).cloned().ok_or_else(|| {
+            AppError::internal(format!("sheet index {sheet_index} out of bounds"))
+        })?;
+
+        if !guard.cached_sheets.contains_key(&sheet_index) {
+            let range = guard
+                .workbook
+                .worksheet_range(&name)
+                .map_err(|_| AppError::corrupted_document("failed to parse worksheet"))?;
+            let formulas = guard.workbook.worksheet_formula(&name).ok();
+            let meta = self.wb_meta.load_sheet_meta(self.resource.as_ref(), &name);
+            guard.insert_cached(
+                sheet_index,
+                CachedSheetData {
+                    range,
+                    formulas,
+                    meta,
+                },
+            );
+        } else {
+            guard.touch(sheet_index);
+        }
+
+        let name_ref = guard.sheet_names[sheet_index].as_str();
+        let cached = guard
+            .cached_sheets
+            .get(&sheet_index)
+            .ok_or_else(|| AppError::internal("missing cached sheet"))?;
+        Ok((name_ref, cached))
+    }
+
+    pub fn read_range(
+        &self,
+        sheet_index: usize,
+        row_start: usize,
+        row_count: usize,
+        col_start: usize,
+        col_count: usize,
+    ) -> Result<SheetRangeResponse, AppError> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (name_ref, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+        let sheet_name = name_ref.to_string();
+
+        let (total_rows, total_cols) = range_total_bounds(&cached.range);
+        let row_end = (row_start.saturating_add(row_count)).min(total_rows);
+        let col_end = (col_start.saturating_add(col_count)).min(total_cols);
+
+        let mut rows = Vec::with_capacity(row_end.saturating_sub(row_start));
+        let mut cell_types = Vec::with_capacity(row_end.saturating_sub(row_start));
+        let mut cell_styles = Vec::with_capacity(row_end.saturating_sub(row_start));
+        let mut formulas = Vec::new();
+        let mut used_style_map: HashMap<usize, u16> = HashMap::from([(0usize, 0u16)]);
+        let mut local_styles: Vec<SheetCellStyle> =
+            vec![self.wb_meta.styles.first().cloned().unwrap_or_default()];
+
+        for r in row_start..row_end {
+            let mut row_cells = Vec::with_capacity(col_end.saturating_sub(col_start));
+            let mut row_types = Vec::with_capacity(col_end.saturating_sub(col_start));
+            let mut row_styles = Vec::with_capacity(col_end.saturating_sub(col_start));
+
+            for c in col_start..col_end {
+                let xf_idx = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
+                let global_style_idx = self.wb_meta.xf_to_style.get(xf_idx).copied().unwrap_or(0);
+                let local_style_idx = if let Some(&existing) = used_style_map.get(&global_style_idx)
+                {
+                    existing
+                } else {
+                    let next = u16::try_from(local_styles.len()).unwrap_or(0);
+                    if let Some(st) = self.wb_meta.styles.get(global_style_idx) {
+                        local_styles.push(st.clone());
+                        used_style_map.insert(global_style_idx, next);
+                        next
+                    } else {
+                        0
+                    }
+                };
+                row_styles.push(local_style_idx);
+
+                let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
+                let (text, kind) = match cached.range.get_value((r as u32, c as u32)) {
+                    Some(cell) => format_cell_with_meta(
+                        cell,
+                        num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
+                        num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
+                    ),
+                    None => (String::new(), 0u8),
+                };
+                row_cells.push(text);
+                row_types.push(kind);
+
+                if let Some(ref f_range) = cached.formulas {
+                    if let Some(f_str) = f_range.get_value((r as u32, c as u32)) {
+                        if !f_str.is_empty() {
+                            formulas.push(SheetFormulaCell {
+                                row: r,
+                                col: c,
+                                formula: if f_str.starts_with('=') {
+                                    f_str.clone()
+                                } else {
+                                    format!("={f_str}")
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+            rows.push(row_cells);
+            cell_types.push(row_types);
+            cell_styles.push(row_styles);
+        }
+
+        let col_widths: Vec<u16> = (col_start..col_end)
+            .map(|c| cached.meta.col_widths.get(&c).copied().unwrap_or(0))
+            .collect();
+        let row_heights: Vec<u16> = (row_start..row_end)
+            .map(|r| cached.meta.row_heights.get(&r).copied().unwrap_or(0))
+            .collect();
+
+        let merges = cached
+            .meta
+            .merges
+            .iter()
+            .filter(|m| {
+                let in_win_row = m.end_row >= row_start && m.start_row < row_end;
+                let in_win_col = m.end_col >= col_start && m.start_col < col_end;
+                let in_frozen_row = m.start_row < cached.meta.freeze_rows.max(1);
+                let in_frozen_col = m.start_col < cached.meta.freeze_cols;
+                (in_win_row || in_frozen_row) && (in_win_col || in_frozen_col)
+            })
+            .cloned()
+            .collect();
+
+        Ok(SheetRangeResponse {
+            sheet_index,
+            sheet_name,
+            total_rows,
+            total_cols,
+            row_start,
+            col_start,
+            rows,
+            cell_types,
+            cell_styles,
+            styles: local_styles,
+            formulas,
+            merges,
+            col_widths,
+            row_heights,
+            freeze_rows: cached.meta.freeze_rows,
+            freeze_cols: cached.meta.freeze_cols,
+        })
+    }
+
+    pub fn search_sheet(
+        &self,
+        sheet_index: usize,
+        query: &str,
+        case_sensitive: bool,
+        max_hits: usize,
+        cancel: &CancelToken,
+    ) -> Result<SheetSearchResponse, AppError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(SheetSearchResponse {
+                hits: Vec::new(),
+                total_hits: 0,
+                truncated: false,
+            });
+        }
+        let needle = if case_sensitive {
+            trimmed.to_string()
+        } else {
+            trimmed.to_lowercase()
+        };
+        let cap = max_hits.clamp(1, 2000);
+
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (_, cached) = self.ensure_sheet_loaded(&mut guard, sheet_index)?;
+        let (total_rows, total_cols) = range_total_bounds(&cached.range);
+
+        let mut hits = Vec::new();
+        let mut total_hits: u32 = 0;
+        let mut truncated = false;
+
+        for r in 0..total_rows {
+            if r % 256 == 0 && cancel.is_cancelled() {
+                return Err(AppError::internal("sheet search cancelled"));
+            }
+            for c in 0..total_cols {
+                let Some(cell) = cached.range.get_value((r as u32, c as u32)) else {
+                    continue;
+                };
+                if matches!(cell, Data::Empty) {
+                    continue;
+                }
+                let xf_idx = cached.meta.cell_xf.get(&(r, c)).copied().unwrap_or(0) as usize;
+                let num_fmt = self.wb_meta.xf_numfmts.get(xf_idx);
+                let (text, _) = format_cell_with_meta(
+                    cell,
+                    num_fmt.map(|nf| nf.num_fmt_id).unwrap_or(0),
+                    num_fmt.map(|nf| nf.format_code.as_str()).unwrap_or(""),
+                );
+                let hay = if case_sensitive {
+                    text.clone()
+                } else {
+                    text.to_lowercase()
+                };
+                if hay.contains(&needle) {
+                    total_hits = total_hits.saturating_add(1);
+                    if hits.len() < cap {
+                        hits.push(SheetSearchHit {
+                            row: r,
+                            col: c,
+                            value: text,
+                        });
+                    } else {
+                        truncated = true;
+                    }
+                }
+            }
+        }
+
+        Ok(SheetSearchResponse {
+            hits,
+            total_hits,
+            truncated,
+        })
+    }
+}
+
+fn range_total_bounds(range: &Range<Data>) -> (usize, usize) {
+    match range.end() {
+        Some((end_r, end_c)) => ((end_r as usize) + 1, (end_c as usize) + 1),
+        None => range.get_size(),
+    }
+}
+
+fn format_cell_with_meta(cell: &Data, num_fmt_id: u32, format_code: &str) -> (String, u8) {
+    match cell {
+        Data::Empty => (String::new(), 0),
+        Data::String(s) => (s.clone(), 1),
+        Data::Int(v) => {
+            if num_fmt_id == 0 && format_code.is_empty() {
+                (v.to_string(), 2)
+            } else {
+                (
+                    format_number_with_numfmt(*v as f64, format_code, num_fmt_id),
+                    2,
+                )
+            }
+        }
+        Data::Float(v) => {
+            let txt = if num_fmt_id == 0 && format_code.is_empty() {
+                format_general_float(*v)
+            } else {
+                format_number_with_numfmt(*v, format_code, num_fmt_id)
+            };
+            (txt, 2)
+        }
+        Data::Bool(b) => ((if *b { "TRUE" } else { "FALSE" }).to_string(), 3),
+        Data::DateTime(dt) => {
+            let txt = if num_fmt_id == 0 && format_code.is_empty() {
+                format_excel_serial_date(dt.as_f64())
+            } else {
+                format_number_with_numfmt(dt.as_f64(), format_code, num_fmt_id)
+            };
+            (txt, 4)
+        }
+        Data::DateTimeIso(s) | Data::DurationIso(s) => (s.clone(), 4),
+        Data::Error(e) => (format!("#{e:?}"), 5),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omniview_core::ResourceUri;
+    use std::io::{Cursor, Write};
+    use std::path::Path;
+
+    struct MemHandle {
+        uri: ResourceUri,
+        bytes: Vec<u8>,
+    }
+
+    impl ResourceHandle for MemHandle {
+        fn uri(&self) -> &ResourceUri {
+            &self.uri
+        }
+        fn try_local_path(&self) -> Option<&Path> {
+            None
+        }
+        fn size_bytes(&self) -> Option<u64> {
+            Some(self.bytes.len() as u64)
+        }
+        fn open_reader(&self) -> Result<Box<dyn Read + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+        fn open_seekable_reader(&self) -> Result<Box<dyn ReadSeek + Send>, AppError> {
+            Ok(Box::new(Cursor::new(self.bytes.clone())))
+        }
+    }
+
+    fn build_rich_xlsx() -> Arc<dyn ResourceHandle> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            let files: &[(&str, &[u8])] = &[
+                (
+                    "[Content_Types].xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+                ),
+                (
+                    "_rels/.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/workbook.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Finance" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "xl/styles.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <numFmts count="1"><numFmt numFmtId="164" formatCode="$#,##0.00"/></numFmts>
+  <fonts count="2">
+    <font><sz val="11"/></font>
+    <font><b/><sz val="12"/><color rgb="FFFFFFFF"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/></patternFill></fill>
+  </fills>
+  <borders count="1"><border/></borders>
+  <cellXfs count="3">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" applyFont="1" applyFill="1"/>
+    <xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/>
+  </cellXfs>
+</styleSheet>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" xSplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>
+  <cols><col min="1" max="1" width="24" customWidth="1"/></cols>
+  <sheetData>
+    <row r="1" ht="28" customHeight="1">
+      <c r="A1" s="1" t="inlineStr"><is><t>MergedBanner</t></is></c>
+      <c r="B1" s="1"/>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Revenue</t></is></c>
+      <c r="B2" s="2"><f>1000+234.5</f><v>1234.5</v></c>
+    </row>
+  </sheetData>
+  <mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>
+</worksheet>"#,
+                ),
+            ];
+            for (name, data) in files {
+                zw.start_file(*name, opts).expect("start");
+                zw.write_all(data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/rich.xlsx").expect("uri"),
+            bytes: cursor.into_inner(),
+        })
+    }
+
+    #[test]
+    fn reads_styles_merges_formulas_freeze_panes_and_searches_sheet() {
+        let doc = SpreadsheetDoc::open(build_rich_xlsx()).expect("open rich xlsx");
+        let resp = doc.read_range(0, 0, 10, 0, 10).expect("range");
+
+        assert_eq!(resp.freeze_rows, 1);
+        assert_eq!(resp.freeze_cols, 1);
+        assert_eq!(resp.merges.len(), 1);
+        assert_eq!(resp.merges[0].end_col, 1);
+        assert!(resp.col_widths[0] > 140);
+        assert!(resp.row_heights[0] > 26);
+
+        // Header style A1
+        let header_style_idx = resp.cell_styles[0][0] as usize;
+        assert!(resp.styles[header_style_idx].bold);
+        assert_eq!(
+            resp.styles[header_style_idx].bg_color.as_deref(),
+            Some("#1E3A8A")
+        );
+
+        // Currency formatted value + formula at B2
+        assert_eq!(resp.rows[1][1], "$1,234.50");
+        assert_eq!(resp.formulas.len(), 1);
+        assert_eq!(resp.formulas[0].formula, "=1000+234.5");
+
+        let search = doc
+            .search_sheet(0, "revenue", false, 50, &CancelToken::new())
+            .expect("search");
+        assert_eq!(search.total_hits, 1);
+        assert_eq!(search.hits[0].row, 1);
+        assert_eq!(search.hits[0].col, 0);
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(doc
+            .search_sheet(0, "revenue", false, 50, &cancelled)
+            .is_err());
+    }
+}

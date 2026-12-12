@@ -1,20 +1,35 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
+import { useAppStore } from '../../store/appStore';
 import type { ContentWidthMode, OfficeDocumentInfo } from '../../types/engine';
-import { IconExternalLink, IconSidebar } from '../Icons';
+import { printReaderArticle } from '../../utils/readerPrint';
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconExternalLink,
+  IconFitWidth,
+  IconPrint,
+  IconSearch,
+  IconWidthCentered,
+} from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
 import { rewriteOfficeMediaHtml } from './officeHelpers';
+
+const LONG_DOCX_HTML_CHARS = 256_000;
 
 export interface DocxReaderViewProps {
   docId: number;
   info: OfficeDocumentInfo;
   outlineOpen: boolean;
-  onToggleOutline: () => void;
+  onToggleOutline: (open?: boolean) => void;
   paragraphIndex: number;
   onSelectParagraph: (paragraphIndex: number) => void;
   docxWidthMode: ContentWidthMode;
   onCycleWidthMode: () => void;
+  docxZoom: number;
+  onZoomChange: (zoom: number) => void;
   onOpenWithDefaultApp: () => void;
 }
 
@@ -27,12 +42,27 @@ export function DocxReaderView({
   onSelectParagraph,
   docxWidthMode,
   onCycleWidthMode,
+  docxZoom,
+  onZoomChange,
   onOpenWithDefaultApp,
 }: DocxReaderViewProps) {
-  const { t } = useTranslation('common');
+  const { t, i18n } = useTranslation('common');
+  const tocSide = useAppStore((s) => s.tocSide);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const articleRef = useRef<HTMLElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const [rawHtml, setRawHtml] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
+  const [activePara, setActivePara] = useState<number>(paragraphIndex);
+
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [matchRanges, setMatchRanges] = useState<Range[]>([]);
+  const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,6 +90,8 @@ export function DocxReaderView({
     return rewriteOfficeMediaHtml(rawHtml, docId);
   }, [rawHtml, docId]);
 
+  const isLongDoc = (rawHtml?.length ?? 0) >= LONG_DOCX_HTML_CHARS;
+
   // Scroll to restored DOCX paragraph once formatted HTML is mounted
   useEffect(() => {
     if (!rawHtml || paragraphIndex <= 0) return;
@@ -69,6 +101,134 @@ export function DocxReaderView({
     }
   }, [rawHtml, paragraphIndex]);
 
+  // Clear CSS highlights on unmount
+  useEffect(() => {
+    return () => {
+      if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+        CSS.highlights.delete('ov-office-hit');
+        CSS.highlights.delete('ov-office-hit-active');
+      }
+    };
+  }, []);
+
+  // Recompute CSS Custom Highlights when query or article HTML changes
+  useEffect(() => {
+    const article = articleRef.current;
+    const q = searchQuery.trim().toLowerCase();
+    const clearHighlights = () => {
+      if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+        CSS.highlights.delete('ov-office-hit');
+        CSS.highlights.delete('ov-office-hit-active');
+      }
+    };
+    if (!searchOpen || !q || !article) {
+      clearHighlights();
+      setMatchRanges([]);
+      setActiveHitIdx(0);
+      return;
+    }
+
+    const ranges: Range[] = [];
+    const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+    let node: Node | null = walker.nextNode();
+    while (node && ranges.length < 2000) {
+      const txt = node.nodeValue ?? '';
+      if (txt) {
+        const lower = txt.toLowerCase();
+        let pos = 0;
+        while (pos <= lower.length - q.length && ranges.length < 2000) {
+          const found = lower.indexOf(q, pos);
+          if (found < 0) break;
+          const r = document.createRange();
+          r.setStart(node, found);
+          r.setEnd(node, found + q.length);
+          ranges.push(r);
+          pos = found + Math.max(1, q.length);
+        }
+      }
+      node = walker.nextNode();
+    }
+    setMatchRanges(ranges);
+    setActiveHitIdx(0);
+
+    if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined') {
+      if (ranges.length > 0) {
+        CSS.highlights.set('ov-office-hit', new Highlight(...ranges));
+        CSS.highlights.set('ov-office-hit-active', new Highlight(ranges[0]));
+      } else {
+        clearHighlights();
+      }
+    }
+  }, [searchOpen, searchQuery, docxHtmlWithMedia]);
+
+  const jumpToMatch = useCallback(
+    (nextIdx: number) => {
+      if (matchRanges.length === 0) return;
+      const wrapped = ((nextIdx % matchRanges.length) + matchRanges.length) % matchRanges.length;
+      setActiveHitIdx(wrapped);
+      const targetRange = matchRanges[wrapped];
+      if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined') {
+        CSS.highlights.set('ov-office-hit-active', new Highlight(targetRange));
+      }
+      const el =
+        targetRange.startContainer.nodeType === Node.TEXT_NODE
+          ? targetRange.startContainer.parentElement
+          : (targetRange.startContainer as HTMLElement);
+      el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    },
+    [matchRanges],
+  );
+
+  // Keyboard shortcuts: Ctrl+F search, Ctrl++/-/0 zoom
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return;
+      }
+      const activeTag = document.activeElement?.tagName.toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea') return;
+      if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        onZoomChange(Math.min(1.6, Math.round((docxZoom + 0.1) * 10) / 10));
+      } else if (mod && e.key === '-') {
+        e.preventDefault();
+        onZoomChange(Math.max(0.8, Math.round((docxZoom - 0.1) * 10) / 10));
+      } else if (mod && e.key === '0') {
+        e.preventDefault();
+        onZoomChange(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [docxZoom, onZoomChange]);
+
+  const closeToc = useCallback(() => {
+    onToggleOutline(false);
+    window.setTimeout(() => toggleRef.current?.focus(), 0);
+  }, [onToggleOutline]);
+
+  const hasOutline = info.docx_outline.length > 0;
+  const pageLayout = info.docx_page_layout;
+
+  const articleStyle = useMemo<React.CSSProperties>(() => {
+    const baseFontPx = 14 * docxZoom;
+    if (docxWidthMode === 'standard' && pageLayout) {
+      return {
+        fontSize: `${baseFontPx}px`,
+        maxWidth: `${Math.round(pageLayout.width_px)}px`,
+        paddingTop: `${Math.round(pageLayout.margin_top_px * 0.65)}px`,
+        paddingBottom: `${Math.round(pageLayout.margin_bottom_px * 0.65)}px`,
+        paddingInlineStart: `${Math.round(pageLayout.margin_left_px * 0.65)}px`,
+        paddingInlineEnd: `${Math.round(pageLayout.margin_right_px * 0.65)}px`,
+      };
+    }
+    return { fontSize: `${baseFontPx}px` };
+  }, [docxZoom, docxWidthMode, pageLayout]);
+
   const docxWidthClass =
     docxWidthMode === 'full'
       ? 'max-w-none'
@@ -76,42 +236,126 @@ export function DocxReaderView({
         ? 'max-w-5xl'
         : 'max-w-3xl';
 
+  const zoomPct = new Intl.NumberFormat(i18n.language).format(Math.round(docxZoom * 100));
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {outlineOpen && (
-          <aside
-            data-testid="docx-outline-sidebar"
-            className="w-60 shrink-0 overflow-auto border-e border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-3 text-xs"
+      {searchOpen && (
+        <div
+          data-testid="office-search-bar"
+          className="ov-searchbar flex shrink-0 items-center gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-xs"
+        >
+          <IconSearch size={13} className="shrink-0 text-[var(--ov-muted)]" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                jumpToMatch(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setSearchOpen(false);
+              }
+            }}
+            placeholder={t('text_viewer.search_placeholder')}
+            className="ov-input min-w-0 flex-1 rounded px-2 py-1 text-xs"
+          />
+          <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
+            {matchRanges.length > 0 ? `${activeHitIdx + 1} / ${matchRanges.length}` : '0'}
+          </span>
+          <button
+            type="button"
+            disabled={matchRanges.length === 0}
+            onClick={() => jumpToMatch(activeHitIdx - 1)}
+            className="ov-btn-ghost disabled:opacity-40"
           >
-            {info.docx_outline.length === 0 ? (
-              <p className="text-[var(--ov-muted)]">{t('office_viewer.empty_outline')}</p>
-            ) : (
-              <ul className="flex flex-col gap-0.5">
-                {info.docx_outline.map((item) => (
-                  <li key={`${item.paragraph_index}-${item.title}`}>
+            {t('text_viewer.search_prev')}
+          </button>
+          <button
+            type="button"
+            disabled={matchRanges.length === 0}
+            onClick={() => jumpToMatch(activeHitIdx + 1)}
+            className="ov-btn-ghost disabled:opacity-40"
+          >
+            {t('text_viewer.search_next')}
+          </button>
+          <button
+            type="button"
+            aria-label={t('text_viewer.search_close')}
+            onClick={() => setSearchOpen(false)}
+            className="ov-btn-ghost"
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      )}
+
+      <div
+        ref={stageRef}
+        className="ov-md-stage relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+        data-side={tocSide}
+        data-open={outlineOpen && hasOutline}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && panelRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeToc();
+          }
+        }}
+      >
+        {hasOutline && (
+          <button
+            ref={toggleRef}
+            type="button"
+            data-testid="docx-toc-toggle-btn"
+            className="ov-md-toc-handle"
+            aria-expanded={outlineOpen}
+            aria-label={t('office_viewer.outline_toggle')}
+            title={t('office_viewer.outline_toggle')}
+            onClick={() => onToggleOutline()}
+          >
+            {(tocSide === 'left') !== outlineOpen ? <IconChevronRight /> : <IconChevronLeft />}
+          </button>
+        )}
+
+        {outlineOpen && hasOutline && (
+          <aside
+            ref={panelRef}
+            data-testid="docx-outline-sidebar"
+            className="ov-md-toc-panel flex min-h-0 shrink-0 flex-col overflow-auto bg-[var(--ov-bg)] p-3 text-xs"
+          >
+            <ul className="flex flex-col gap-0.5 pt-5">
+              {info.docx_outline.map((item) => {
+                const isCurrent = item.paragraph_index === activePara;
+                return (
+                  <li key={`${item.paragraph_index}-${item.title}`} className="ov-md-toc-item">
                     <button
                       type="button"
+                      aria-current={isCurrent ? 'location' : undefined}
                       onClick={() => {
+                        setActivePara(item.paragraph_index);
                         onSelectParagraph(item.paragraph_index);
-                        const target = stageRef.current?.querySelector(
+                        const target = scrollRef.current?.querySelector(
                           `#ov-p-${item.paragraph_index}`,
                         );
                         target?.scrollIntoView?.({ behavior: 'smooth' });
                       }}
                       style={{ paddingInlineStart: `${Math.max(1, item.level) * 8}px` }}
-                      className="w-full rounded py-1 pe-2 text-start text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]"
+                      className="ov-md-toc-entry w-full rounded py-1 pe-2 text-start transition-colors"
                     >
                       {item.title}
                     </button>
                   </li>
-                ))}
-              </ul>
-            )}
+                );
+              })}
+            </ul>
           </aside>
         )}
 
-        <div ref={stageRef} className="min-h-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6">
+        <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--ov-surface)] p-6">
           {loadFailed ? (
             <div className="flex min-h-full items-center-safe justify-center-safe p-6 text-sm text-[var(--ov-muted)]">
               {t('office_viewer.docx_load_failed')}
@@ -122,8 +366,11 @@ export function DocxReaderView({
             </div>
           ) : (
             <article
+              ref={articleRef}
               data-testid="docx-content-article"
-              className={`ov-office-doc mx-auto ${docxWidthClass} overflow-x-auto rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 text-sm shadow-sm`}
+              data-ov-print-root=""
+              style={articleStyle}
+              className={`ov-office-doc mx-auto ${docxWidthClass}${isLongDoc ? ' ov-office-long' : ''} overflow-x-auto rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 shadow-sm`}
               dangerouslySetInnerHTML={{ __html: docxHtmlWithMedia }}
             />
           )}
@@ -133,34 +380,54 @@ export function DocxReaderView({
       <ViewerMenuControls>
         <button
           type="button"
-          onClick={onToggleOutline}
-          className={`ov-btn-ghost ${outlineOpen ? 'ov-btn-ghost-active' : ''}`}
+          data-testid="docx-width-btn"
+          onClick={onCycleWidthMode}
+          aria-label={t(`text_viewer.md_width_${docxWidthMode}`)}
+          title={t(`text_viewer.md_width_${docxWidthMode}`)}
+          className={`ov-btn-ghost ov-md-tool ${docxWidthMode !== 'standard' ? 'ov-btn-ghost-active' : ''}`}
         >
-          <IconSidebar size={13} />
-          <span>{t('office_viewer.outline_toggle')}</span>
+          {docxWidthMode === 'full' ? <IconFitWidth size={14} /> : <IconWidthCentered size={14} />}
         </button>
         <button
           type="button"
-          data-testid="docx-width-btn"
-          onClick={onCycleWidthMode}
-          className={`ov-btn-ghost ${docxWidthMode !== 'standard' ? 'ov-btn-ghost-active' : ''}`}
+          data-testid="office-search-toggle-btn"
+          onClick={() => {
+            setSearchOpen((prev) => {
+              const next = !prev;
+              if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+              return next;
+            });
+          }}
+          aria-label={t('text_viewer.search_toggle')}
+          title={t('text_viewer.search_toggle')}
+          className={`ov-btn-ghost ov-md-tool ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
         >
-          {t(`text_viewer.md_width_${docxWidthMode}`)}
+          <IconSearch size={14} />
+        </button>
+        <button
+          type="button"
+          data-testid="office-print-btn"
+          onClick={() => printReaderArticle('office')}
+          aria-label={t('office_viewer.print_doc')}
+          title={t('office_viewer.print_doc')}
+          className="ov-btn-ghost ov-md-tool"
+        >
+          <IconPrint size={14} />
         </button>
         <button
           type="button"
           data-testid="office-open-default-btn"
           onClick={onOpenWithDefaultApp}
-          title={t('office_viewer.open_default_app')}
           aria-label={t('office_viewer.open_default_app')}
-          className="ov-btn-ghost"
+          title={t('office_viewer.open_default_app')}
+          className="ov-btn-ghost ov-md-tool"
         >
-          <IconExternalLink size={13} />
-          <span>{t('office_viewer.open_default_app')}</span>
+          <IconExternalLink size={14} />
         </button>
       </ViewerMenuControls>
 
       <ViewerStatusItems>
+        <span className="ov-num font-mono text-[11px]">{zoomPct}%</span>
         {info.has_complex_elements && (
           <span data-testid="office-complex-notice" className="text-[11px]">
             {t('office_viewer.complex_notice')}

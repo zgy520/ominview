@@ -849,7 +849,12 @@
     "legacy_title": "旧バイナリ形式 (.{ext}) は軽量プレビュー対象外です",
     "legacy_desc": "起動速度と軽量性を保つため、旧形式の .doc / .ppt は今後の拡張プラグインで対応予定です。.docx / .pptx / .pdf 形式に変換してご利用ください。",
     "open_default_app": "既定のアプリで開く",
-    "docx_load_failed": "整形済みドキュメントを読み込めませんでした"
+    "docx_load_failed": "整形済みドキュメントを読み込めませんでした",
+    "print_doc": "ドキュメントを印刷",
+    "selection_stats": "{count} セル · 合計 {sum} · 平均 {avg}",
+    "slide_list": "スライド一覧",
+    "speaker_notes": "発表者ノート",
+    "present_mode": "プレゼンモード"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",

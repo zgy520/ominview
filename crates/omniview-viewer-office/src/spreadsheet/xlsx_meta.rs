@@ -1,0 +1,573 @@
+use crate::archive::{
+    normalize_ooxml_target, read_zip_text_limited, validate_zip_archive, MAX_SINGLE_ENTRY_BYTES,
+    MAX_TEXT_ENTRY_BYTES,
+};
+use crate::docx::styles::{attr_local, child_named, ThemeData};
+use crate::{BoxedReadSeek, SheetCellStyle, SheetMergeRange};
+use omniview_core::AppError;
+use omniview_core::ResourceHandle;
+use roxmltree::{Document, Node};
+use std::collections::HashMap;
+use std::io::BufReader;
+use zip::ZipArchive;
+
+const FULL_CELL_STYLE_XML_LIMIT: usize = 8 * 1024 * 1024;
+const MAX_STYLED_CELLS: usize = 250_000;
+
+#[derive(Debug, Clone)]
+pub struct XfNumFmt {
+    pub num_fmt_id: u32,
+    pub format_code: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SheetInfoEntry {
+    pub path: String,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkbookMeta {
+    pub sheets: HashMap<String, SheetInfoEntry>,
+    pub styles: Vec<SheetCellStyle>,
+    pub xf_to_style: Vec<usize>,
+    pub xf_numfmts: Vec<XfNumFmt>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SheetXmlMeta {
+    pub merges: Vec<SheetMergeRange>,
+    pub col_widths: HashMap<usize, u16>,
+    pub row_heights: HashMap<usize, u16>,
+    pub freeze_rows: usize,
+    pub freeze_cols: usize,
+    pub cell_xf: HashMap<(usize, usize), u16>,
+}
+
+impl WorkbookMeta {
+    pub fn load(resource: &dyn ResourceHandle) -> Result<Self, AppError> {
+        let Ok(reader) = resource.open_seekable_reader() else {
+            return Ok(Self::default());
+        };
+        let Ok(mut archive) = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))) else {
+            return Ok(Self::default());
+        };
+        if validate_zip_archive(&mut archive).is_err() {
+            return Ok(Self::default());
+        }
+
+        let sheets = parse_workbook_sheets(&mut archive);
+        let theme = load_xl_theme(&mut archive);
+        let (styles, xf_to_style, xf_numfmts) = parse_styles(&mut archive, &theme);
+
+        Ok(Self {
+            sheets,
+            styles,
+            xf_to_style,
+            xf_numfmts,
+        })
+    }
+
+    pub fn load_sheet_meta(&self, resource: &dyn ResourceHandle, sheet_name: &str) -> SheetXmlMeta {
+        let Some(entry) = self.sheets.get(sheet_name) else {
+            return SheetXmlMeta::default();
+        };
+        let Ok(reader) = resource.open_seekable_reader() else {
+            return SheetXmlMeta::default();
+        };
+        let Ok(mut archive) = ZipArchive::new(BufReader::new(BoxedReadSeek(reader))) else {
+            return SheetXmlMeta::default();
+        };
+        let Ok(xml) = read_zip_text_limited(&mut archive, &entry.path, MAX_SINGLE_ENTRY_BYTES)
+        else {
+            return SheetXmlMeta::default();
+        };
+        parse_sheet_xml_meta(&xml)
+    }
+}
+
+fn load_xl_theme<R: std::io::Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> ThemeData {
+    let Ok(xml) = read_zip_text_limited(archive, "xl/theme/theme1.xml", MAX_TEXT_ENTRY_BYTES)
+    else {
+        return ThemeData::default();
+    };
+    ThemeData::parse(&xml)
+}
+
+fn parse_workbook_sheets<R: std::io::Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+) -> HashMap<String, SheetInfoEntry> {
+    let mut map = HashMap::new();
+    let Ok(wb_xml) = read_zip_text_limited(archive, "xl/workbook.xml", MAX_TEXT_ENTRY_BYTES) else {
+        return map;
+    };
+    let Ok(wb_doc) = Document::parse(&wb_xml) else {
+        return map;
+    };
+
+    let mut rels = HashMap::new();
+    if let Ok(rels_xml) =
+        read_zip_text_limited(archive, "xl/_rels/workbook.xml.rels", MAX_TEXT_ENTRY_BYTES)
+    {
+        if let Ok(rels_doc) = Document::parse(&rels_xml) {
+            for rel in rels_doc
+                .descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "Relationship")
+            {
+                if let (Some(id), Some(target)) = (rel.attribute("Id"), rel.attribute("Target")) {
+                    if let Some(norm) = normalize_ooxml_target("xl", target) {
+                        rels.insert(id.to_string(), norm);
+                    }
+                }
+            }
+        }
+    }
+
+    for sh in wb_doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "sheet")
+    {
+        let Some(name) = attr_local(sh, "name") else {
+            continue;
+        };
+        let hidden = matches!(attr_local(sh, "state"), Some("hidden") | Some("veryHidden"));
+        if let Some(rid) = attr_local(sh, "id") {
+            if let Some(path) = rels.get(rid) {
+                map.insert(
+                    name.to_string(),
+                    SheetInfoEntry {
+                        path: path.clone(),
+                        hidden,
+                    },
+                );
+            }
+        }
+    }
+    map
+}
+
+fn parse_styles<R: std::io::Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    theme: &ThemeData,
+) -> (Vec<SheetCellStyle>, Vec<usize>, Vec<XfNumFmt>) {
+    let default_style = SheetCellStyle::default();
+    let Ok(xml) = read_zip_text_limited(archive, "xl/styles.xml", MAX_TEXT_ENTRY_BYTES) else {
+        return (vec![default_style], Vec::new(), Vec::new());
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return (vec![default_style], Vec::new(), Vec::new());
+    };
+
+    let mut num_fmts: HashMap<u32, String> = HashMap::new();
+    if let Some(nfs) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "numFmts")
+    {
+        for nf in nfs
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "numFmt")
+        {
+            if let (Some(id), Some(code)) = (
+                attr_local(nf, "numFmtId").and_then(|s| s.parse::<u32>().ok()),
+                attr_local(nf, "formatCode"),
+            ) {
+                num_fmts.insert(id, code.to_string());
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FontDef {
+        bold: bool,
+        italic: bool,
+        color: Option<String>,
+        size: Option<u8>,
+    }
+    let mut fonts = Vec::new();
+    if let Some(fs) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "fonts")
+    {
+        for f in fs
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "font")
+        {
+            let bold = child_named(f, "b").is_some_and(|n| attr_local(n, "val") != Some("0"));
+            let italic = child_named(f, "i").is_some_and(|n| attr_local(n, "val") != Some("0"));
+            let color = child_named(f, "color").and_then(|c| resolve_xl_color(c, theme));
+            let size = child_named(f, "sz")
+                .and_then(|s| attr_local(s, "val"))
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|pt| pt.round().clamp(8.0, 36.0) as u8);
+            fonts.push(FontDef {
+                bold,
+                italic,
+                color,
+                size,
+            });
+        }
+    }
+
+    let mut fills: Vec<Option<String>> = Vec::new();
+    if let Some(fls) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "fills")
+    {
+        for fl in fls
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "fill")
+        {
+            let mut bg = None;
+            if let Some(pf) = child_named(fl, "patternFill") {
+                if attr_local(pf, "patternType") == Some("solid") {
+                    bg = child_named(pf, "fgColor").and_then(|c| resolve_xl_color(c, theme));
+                }
+            }
+            fills.push(bg);
+        }
+    }
+
+    let mut borders: Vec<u8> = Vec::new();
+    if let Some(bds) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "borders")
+    {
+        for bd in bds
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "border")
+        {
+            let mut mask = 0u8;
+            if child_named(bd, "top").is_some_and(|s| attr_local(s, "style").is_some()) {
+                mask |= 1;
+            }
+            if child_named(bd, "right").is_some_and(|s| attr_local(s, "style").is_some()) {
+                mask |= 2;
+            }
+            if child_named(bd, "bottom").is_some_and(|s| attr_local(s, "style").is_some()) {
+                mask |= 4;
+            }
+            if child_named(bd, "left").is_some_and(|s| attr_local(s, "style").is_some()) {
+                mask |= 8;
+            }
+            borders.push(mask);
+        }
+    }
+
+    let mut styles = vec![default_style];
+    let mut xf_to_style = Vec::new();
+    let mut xf_numfmts = Vec::new();
+
+    if let Some(xfs) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "cellXfs")
+    {
+        for xf in xfs
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "xf")
+        {
+            let num_fmt_id = attr_local(xf, "numFmtId")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            let format_code = num_fmts.get(&num_fmt_id).cloned().unwrap_or_default();
+            xf_numfmts.push(XfNumFmt {
+                num_fmt_id,
+                format_code,
+            });
+
+            let font_id = attr_local(xf, "fontId")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let fill_id = attr_local(xf, "fillId")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let border_id = attr_local(xf, "borderId")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+
+            let f = fonts.get(font_id).cloned().unwrap_or_default();
+            let bg = fills.get(fill_id).cloned().flatten();
+            let bmask = borders.get(border_id).copied().unwrap_or(0);
+            let align_node = child_named(xf, "alignment");
+            let align = align_node
+                .and_then(|a| attr_local(a, "horizontal"))
+                .map(|h| match h {
+                    "center" | "centerContinuous" => "center".to_string(),
+                    "right" => "right".to_string(),
+                    _ => "left".to_string(),
+                });
+            let valign = align_node
+                .and_then(|a| attr_local(a, "vertical"))
+                .map(|v| match v {
+                    "top" => "top".to_string(),
+                    "bottom" => "bottom".to_string(),
+                    _ => "middle".to_string(),
+                });
+            let wrap = align_node
+                .and_then(|a| attr_local(a, "wrapText"))
+                .is_some_and(|w| w == "1" || w.eq_ignore_ascii_case("true"));
+
+            let style = SheetCellStyle {
+                bold: f.bold,
+                italic: f.italic,
+                color: f.color,
+                bg_color: bg,
+                align,
+                valign,
+                wrap,
+                border_mask: bmask,
+                font_size: f.size,
+            };
+
+            let style_idx = if let Some(pos) = styles.iter().position(|s| s == &style) {
+                pos
+            } else {
+                styles.push(style);
+                styles.len() - 1
+            };
+            xf_to_style.push(style_idx);
+        }
+    }
+
+    (styles, xf_to_style, xf_numfmts)
+}
+
+fn resolve_xl_color(node: Node<'_, '_>, theme: &ThemeData) -> Option<String> {
+    if let Some(rgb) = attr_local(node, "rgb") {
+        let clean = rgb.trim().trim_start_matches('#');
+        if clean.len() == 8 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+            let alpha = u8::from_str_radix(&clean[0..2], 16).unwrap_or(255);
+            if alpha > 0 {
+                return Some(format!("#{}", clean[2..].to_ascii_uppercase()));
+            }
+        } else if clean.len() == 6 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(format!("#{}", clean.to_ascii_uppercase()));
+        }
+    }
+    if let Some(theme_idx) = attr_local(node, "theme").and_then(|s| s.parse::<usize>().ok()) {
+        // OOXML spreadsheet theme index order: 0=lt1, 1=dk1, 2=lt2, 3=dk2, 4..9=accent1..6
+        let slot = match theme_idx {
+            0 => "lt1",
+            1 => "dk1",
+            2 => "lt2",
+            3 => "dk2",
+            4 => "accent1",
+            5 => "accent2",
+            6 => "accent3",
+            7 => "accent4",
+            8 => "accent5",
+            9 => "accent6",
+            _ => return None,
+        };
+        if let Some(base) = theme.colors.get(slot) {
+            if let Some(tint) = attr_local(node, "tint").and_then(|s| s.parse::<f64>().ok()) {
+                return Some(apply_xl_tint(base, tint));
+            }
+            return Some(base.clone());
+        }
+    }
+    None
+}
+
+fn apply_xl_tint(hex: &str, tint: f64) -> String {
+    let Some(clean) = hex.strip_prefix('#') else {
+        return hex.to_string();
+    };
+    if clean.len() != 6 {
+        return hex.to_string();
+    }
+    let r = f64::from(u8::from_str_radix(&clean[0..2], 16).unwrap_or(0));
+    let g = f64::from(u8::from_str_radix(&clean[2..4], 16).unwrap_or(0));
+    let b = f64::from(u8::from_str_radix(&clean[4..6], 16).unwrap_or(0));
+    let adj = |c: f64| -> u8 {
+        let res = if tint < 0.0 {
+            c * (1.0 + tint)
+        } else {
+            c + (255.0 - c) * tint
+        };
+        res.round().clamp(0.0, 255.0) as u8
+    };
+    format!("#{:02X}{:02X}{:02X}", adj(r), adj(g), adj(b))
+}
+
+fn parse_sheet_xml_meta(xml: &str) -> SheetXmlMeta {
+    let mut meta = SheetXmlMeta::default();
+    if xml.len() > FULL_CELL_STYLE_XML_LIMIT {
+        // Fast path for massive sheets (e.g., 100k rows): extract only header/footer meta tags
+        extract_tag_slice_meta(xml, &mut meta);
+        return meta;
+    }
+
+    let Ok(doc) = Document::parse(xml) else {
+        return meta;
+    };
+
+    if let Some(pane) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "pane")
+    {
+        if matches!(
+            attr_local(pane, "state"),
+            Some("frozen") | Some("frozenSplit")
+        ) {
+            meta.freeze_cols = attr_local(pane, "xSplit")
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|v| v.round().max(0.0) as usize)
+                .unwrap_or(0);
+            meta.freeze_rows = attr_local(pane, "ySplit")
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|v| v.round().max(0.0) as usize)
+                .unwrap_or(0);
+        }
+    }
+
+    for col in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "col")
+    {
+        let min_c = attr_local(col, "min")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(1)
+            .saturating_sub(1);
+        let max_c = attr_local(col, "max")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(min_c + 1)
+            .saturating_sub(1);
+        let hidden = attr_local(col, "hidden").is_some_and(|v| v == "1" || v == "true");
+        let px = if hidden {
+            16
+        } else if let Some(w) = attr_local(col, "width").and_then(|s| s.parse::<f64>().ok()) {
+            ((w * 7.5) + 12.0).round().clamp(48.0, 480.0) as u16
+        } else {
+            0
+        };
+        if px > 0 {
+            for idx in min_c..=max_c.min(min_c + 256) {
+                meta.col_widths.insert(idx, px);
+            }
+        }
+    }
+
+    for mc in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "mergeCell")
+    {
+        if let Some(ref_str) = attr_local(mc, "ref") {
+            if let Some(range) = parse_a1_range(ref_str) {
+                meta.merges.push(range);
+            }
+        }
+    }
+
+    for row in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "row")
+    {
+        let row_idx = attr_local(row, "r")
+            .and_then(|s| s.parse::<usize>().ok())
+            .map(|r| r.saturating_sub(1));
+        if let Some(r) = row_idx {
+            if let Some(ht) = attr_local(row, "ht").and_then(|s| s.parse::<f64>().ok()) {
+                let px = (ht * 96.0 / 72.0).round().clamp(18.0, 240.0) as u16;
+                meta.row_heights.insert(r, px);
+            }
+        }
+        if meta.cell_xf.len() >= MAX_STYLED_CELLS {
+            continue;
+        }
+        for c in row
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "c")
+        {
+            let Some(xf) = attr_local(c, "s").and_then(|s| s.parse::<u16>().ok()) else {
+                continue;
+            };
+            if xf == 0 {
+                continue;
+            }
+            if let Some((r, col)) = attr_local(c, "r").and_then(parse_a1_cell) {
+                meta.cell_xf.insert((r, col), xf);
+            }
+        }
+    }
+
+    meta
+}
+
+fn extract_tag_slice_meta(xml: &str, meta: &mut SheetXmlMeta) {
+    // Parse small prefix before <sheetData> (sheetViews, cols) if present
+    if let Some(sd_idx) = xml.find("<sheetData") {
+        let prefix = format!("{}</worksheet>", &xml[..sd_idx]);
+        if let Ok(doc) = Document::parse(&prefix) {
+            if let Some(pane) = doc
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == "pane")
+            {
+                if matches!(
+                    attr_local(pane, "state"),
+                    Some("frozen") | Some("frozenSplit")
+                ) {
+                    meta.freeze_cols = attr_local(pane, "xSplit")
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .map(|v| v.round().max(0.0) as usize)
+                        .unwrap_or(0);
+                    meta.freeze_rows = attr_local(pane, "ySplit")
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .map(|v| v.round().max(0.0) as usize)
+                        .unwrap_or(0);
+                }
+            }
+        }
+    }
+    // Parse <mergeCells>...</mergeCells> suffix if present
+    if let Some(start) = xml.find("<mergeCells") {
+        if let Some(rel_end) = xml[start..].find("</mergeCells>") {
+            let frag = &xml[start..start + rel_end + "</mergeCells>".len()];
+            if let Ok(doc) = Document::parse(frag) {
+                for mc in doc
+                    .descendants()
+                    .filter(|n| n.is_element() && n.tag_name().name() == "mergeCell")
+                {
+                    if let Some(ref_str) = attr_local(mc, "ref") {
+                        if let Some(range) = parse_a1_range(ref_str) {
+                            meta.merges.push(range);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_a1_cell(cell_ref: &str) -> Option<(usize, usize)> {
+    let mut col: usize = 0;
+    let mut row_start = 0;
+    for (idx, b) in cell_ref.bytes().enumerate() {
+        if b.is_ascii_alphabetic() {
+            let up = b.to_ascii_uppercase();
+            col = col * 26 + usize::from(up - b'A') + 1;
+            row_start = idx + 1;
+        } else {
+            break;
+        }
+    }
+    if col == 0 || row_start == 0 || row_start >= cell_ref.len() {
+        return None;
+    }
+    let row = cell_ref[row_start..].parse::<usize>().ok()?;
+    if row == 0 {
+        return None;
+    }
+    Some((row - 1, col - 1))
+}
+
+fn parse_a1_range(range_ref: &str) -> Option<SheetMergeRange> {
+    let (start_s, end_s) = range_ref.split_once(':')?;
+    let (sr, sc) = parse_a1_cell(start_s.trim())?;
+    let (er, ec) = parse_a1_cell(end_s.trim())?;
+    Some(SheetMergeRange {
+        start_row: sr.min(er),
+        start_col: sc.min(ec),
+        end_row: sr.max(er),
+        end_col: sc.max(ec),
+    })
+}

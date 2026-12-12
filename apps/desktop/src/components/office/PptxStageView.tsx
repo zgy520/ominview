@@ -1,7 +1,17 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { OfficeDocumentInfo, PptxSlideContent } from '../../types/engine';
-import { IconExternalLink } from '../Icons';
+import { engineClient } from '../../services/engineClient';
+import { useAppStore } from '../../store/appStore';
+import type { OfficeDocumentInfo, PptxSearchHit, PptxSlideContent } from '../../types/engine';
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconExternalLink,
+  IconFitPage,
+  IconPresentation,
+  IconSearch,
+} from '../Icons';
 import { ViewerMenuControls, ViewerStatusItems } from '../ShellSlots';
 import { rewriteOfficeMediaHtml } from './officeHelpers';
 
@@ -27,46 +37,288 @@ export function PptxStageView({
   onOpenWithDefaultApp,
 }: PptxStageViewProps) {
   const { t, i18n } = useTranslation('common');
+  const tocSide = useAppStore((s) => s.tocSide);
+  const stageViewportRef = useRef<HTMLDivElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [navOpen, setNavOpen] = useState<boolean>(info.slide_count > 1);
+  const [notesOpen, setNotesOpen] = useState<boolean>(false);
+  const [presenting, setPresenting] = useState<boolean>(false);
+  const [zoomFactor, setZoomFactor] = useState<number>(1);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 800, h: 520 });
+
+  // Search state
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchHits, setSearchHits] = useState<PptxSearchHit[]>([]);
+  const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
+
+  const canvasW = activeSlide?.canvas_width || info.canvas_width || 960;
+  const canvasH = activeSlide?.canvas_height || info.canvas_height || 540;
+
+  useEffect(() => {
+    const el = stageViewportRef.current;
+    if (!el) return;
+    const update = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setViewportSize({ w: el.clientWidth, h: el.clientHeight });
+      }
+    };
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, []);
+
+  // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, Esc exit presentation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return;
+      }
+      if (e.key === 'F5') {
+        e.preventDefault();
+        setPresenting(true);
+        return;
+      }
+      if (presenting) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setPresenting(false);
+        } else if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          onNextSlide();
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          onSelectSlide(0);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          onSelectSlide(Math.max(0, info.slide_count - 1));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [presenting, onNextSlide, onSelectSlide, info.slide_count]);
+
+  const runSearch = useCallback(
+    async (queryText: string) => {
+      const q = queryText.trim();
+      if (!q) {
+        setSearchHits([]);
+        setActiveHitIdx(0);
+        return;
+      }
+      const res = await engineClient.officeSearchPptx(docId, q, false, 200);
+      setSearchHits(res.hits);
+      setActiveHitIdx(0);
+      if (res.hits.length > 0) {
+        onSelectSlide(res.hits[0].slide_index);
+      }
+    },
+    [docId, onSelectSlide],
+  );
+
+  const jumpHit = useCallback(
+    (nextIdx: number) => {
+      if (searchHits.length === 0) return;
+      const wrapped = ((nextIdx % searchHits.length) + searchHits.length) % searchHits.length;
+      setActiveHitIdx(wrapped);
+      onSelectSlide(searchHits[wrapped].slide_index);
+    },
+    [searchHits, onSelectSlide],
+  );
 
   const slideHtmlWithMedia = useMemo(() => {
     if (!activeSlide?.html) return '';
     return rewriteOfficeMediaHtml(activeSlide.html, docId);
   }, [activeSlide?.html, docId]);
 
+  const fitScale = useMemo(() => {
+    const availW = Math.max(240, viewportSize.w - 48);
+    const availH = Math.max(180, viewportSize.h - 48);
+    const base = Math.min(availW / canvasW, availH / canvasH);
+    return Math.max(0.25, Math.min(2.5, base * zoomFactor));
+  }, [viewportSize.w, viewportSize.h, canvasW, canvasH, zoomFactor]);
+
+  const presentScale = useMemo(() => {
+    const winW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const winH = typeof window !== 'undefined' ? window.innerHeight : 720;
+    return Math.max(0.3, Math.min((winW - 32) / canvasW, (winH - 32) / canvasH));
+  }, [canvasW, canvasH]);
+
   const totalSlidesFmt = new Intl.NumberFormat(i18n.language).format(info.slide_count);
   const currentSlideFmt = new Intl.NumberFormat(i18n.language).format(slideIndex + 1);
+  const hasMultipleSlides = info.slide_count > 1;
+  const hasNotes = Boolean(activeSlide?.notes && activeSlide.notes.trim().length > 0);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="w-52 shrink-0 overflow-auto border-e border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-2.5 text-xs">
-          <ul className="flex flex-col gap-1">
-            {info.slides.map((s) => (
-              <li key={s.slide_index}>
-                <button
-                  type="button"
-                  onClick={() => onSelectSlide(s.slide_index)}
-                  className={`w-full rounded px-2.5 py-2 text-start transition-colors ${
-                    s.slide_index === slideIndex
-                      ? 'bg-[var(--ov-surface)] font-medium text-[var(--ov-fg)]'
-                      : 'text-[var(--ov-muted)] hover:bg-[var(--ov-surface)] hover:text-[var(--ov-fg)]'
-                  }`}
-                >
-                  <div className="ov-num text-[10px] text-[var(--ov-muted)]">{s.slide_index + 1}</div>
-                  <div className="truncate">{s.title}</div>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </aside>
-
-        <div className="flex min-h-0 flex-1 items-center-safe justify-center-safe overflow-auto bg-[var(--ov-surface)] p-6">
-          <div
-            data-testid="pptx-slide-stage"
-            style={{ aspectRatio: String(info.aspect_ratio || 16 / 9) }}
-            className="ov-office-slide flex w-full max-w-4xl flex-col justify-center-safe overflow-auto rounded-sm border border-[var(--ov-border-subtle)] bg-[var(--ov-bg)] p-8 shadow-md"
-            dangerouslySetInnerHTML={{ __html: slideHtmlWithMedia }}
+      {searchOpen && (
+        <div
+          data-testid="office-search-bar"
+          className="flex shrink-0 items-center gap-2 border-b border-[var(--ov-border-subtle)] bg-[var(--ov-chrome)] px-3 py-1.5 text-xs"
+        >
+          <IconSearch size={13} className="shrink-0 text-[var(--ov-muted)]" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (searchHits.length > 0 && searchQuery.trim() !== '') {
+                  jumpHit(e.shiftKey ? activeHitIdx - 1 : activeHitIdx + 1);
+                } else {
+                  void runSearch(searchQuery);
+                }
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setSearchOpen(false);
+              }
+            }}
+            placeholder={t('text_viewer.search_placeholder')}
+            className="ov-input min-w-0 flex-1 rounded px-2 py-1 text-xs"
           />
+          <button
+            type="button"
+            onClick={() => void runSearch(searchQuery)}
+            className="ov-btn-ghost"
+          >
+            {t('text_viewer.search_toggle')}
+          </button>
+          <span className="ov-num shrink-0 text-[11px] text-[var(--ov-muted)]">
+            {searchHits.length > 0 ? `${activeHitIdx + 1} / ${searchHits.length}` : '0'}
+          </span>
+          <button
+            type="button"
+            disabled={searchHits.length === 0}
+            onClick={() => jumpHit(activeHitIdx - 1)}
+            className="ov-btn-ghost disabled:opacity-40"
+          >
+            {t('text_viewer.search_prev')}
+          </button>
+          <button
+            type="button"
+            disabled={searchHits.length === 0}
+            onClick={() => jumpHit(activeHitIdx + 1)}
+            className="ov-btn-ghost disabled:opacity-40"
+          >
+            {t('text_viewer.search_next')}
+          </button>
+          <button
+            type="button"
+            aria-label={t('text_viewer.search_close')}
+            onClick={() => setSearchOpen(false)}
+            className="ov-btn-ghost"
+          >
+            <IconClose size={12} />
+          </button>
+        </div>
+      )}
+
+      <div
+        className="ov-md-stage relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+        data-side={tocSide}
+        data-open={navOpen && hasMultipleSlides}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && panelRef.current && navOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            setNavOpen(false);
+            window.setTimeout(() => toggleRef.current?.focus(), 0);
+          }
+        }}
+      >
+        {hasMultipleSlides && (
+          <button
+            ref={toggleRef}
+            type="button"
+            data-testid="pptx-nav-toggle-btn"
+            className="ov-md-toc-handle"
+            aria-expanded={navOpen}
+            aria-label={t('office_viewer.slide_list')}
+            title={t('office_viewer.slide_list')}
+            onClick={() => setNavOpen((v) => !v)}
+          >
+            {(tocSide === 'left') !== navOpen ? <IconChevronRight /> : <IconChevronLeft />}
+          </button>
+        )}
+
+        {navOpen && hasMultipleSlides && (
+          <aside
+            ref={panelRef}
+            data-testid="pptx-slide-sidebar"
+            className="ov-md-toc-panel flex min-h-0 shrink-0 flex-col overflow-auto bg-[var(--ov-bg)] p-2.5 text-xs"
+          >
+            <ul className="flex flex-col gap-1 pt-5">
+              {info.slides.map((s) => (
+                <li key={s.slide_index} className="ov-md-toc-item">
+                  <button
+                    type="button"
+                    aria-current={s.slide_index === slideIndex ? 'location' : undefined}
+                    onClick={() => onSelectSlide(s.slide_index)}
+                    className={`ov-md-toc-entry w-full rounded px-2.5 py-2 text-start transition-colors ${
+                      s.slide_index === slideIndex ? 'bg-[var(--ov-surface)] font-medium text-[var(--ov-fg)]' : ''
+                    }`}
+                  >
+                    <div className="ov-num text-[10px] text-[var(--ov-muted)]">{s.slide_index + 1}</div>
+                    <div className="truncate">{s.title}</div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div
+            ref={stageViewportRef}
+            className="flex min-h-0 flex-1 items-center-safe justify-center-safe overflow-auto bg-[var(--ov-surface)] p-6"
+          >
+            <div
+              style={{
+                width: `${Math.round(canvasW * fitScale)}px`,
+                height: `${Math.round(canvasH * fitScale)}px`,
+              }}
+              className="relative shrink-0 overflow-hidden rounded-sm border border-[var(--ov-border-subtle)] bg-white shadow-md"
+            >
+              <div
+                data-testid="pptx-slide-stage"
+                style={{
+                  width: `${canvasW}px`,
+                  height: `${canvasH}px`,
+                  transform: `scale(${fitScale})`,
+                  transformOrigin: 'top left',
+                }}
+                className="ov-office-slide ov-office-slide-canvas relative overflow-hidden bg-white text-neutral-900"
+                dangerouslySetInnerHTML={{ __html: slideHtmlWithMedia }}
+              />
+            </div>
+          </div>
+
+          {notesOpen && hasNotes && (
+            <div
+              data-testid="pptx-speaker-notes"
+              className="max-h-36 shrink-0 overflow-auto border-t border-[var(--ov-border)] bg-[var(--ov-bg)] px-4 py-2.5 text-xs text-[var(--ov-fg)]"
+            >
+              <div className="mb-1 text-[11px] font-semibold text-[var(--ov-muted)]">
+                {t('office_viewer.speaker_notes')}
+              </div>
+              <p className="whitespace-pre-wrap leading-relaxed">{activeSlide?.notes}</p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -91,14 +343,58 @@ export function PptxStageView({
         </div>
         <button
           type="button"
+          onClick={() => setZoomFactor(1)}
+          aria-label={t('viewport_fit.fit_page')}
+          title={t('viewport_fit.fit_page')}
+          className={`ov-btn-ghost ov-md-tool ${zoomFactor === 1 ? 'ov-btn-ghost-active' : ''}`}
+        >
+          <IconFitPage size={14} />
+        </button>
+        {hasNotes && (
+          <button
+            type="button"
+            data-testid="pptx-notes-btn"
+            onClick={() => setNotesOpen((v) => !v)}
+            className={`ov-btn-ghost ${notesOpen ? 'ov-btn-ghost-active' : ''}`}
+          >
+            {t('office_viewer.speaker_notes')}
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="pptx-present-btn"
+          onClick={() => setPresenting(true)}
+          aria-label={t('office_viewer.present_mode')}
+          title={t('office_viewer.present_mode')}
+          className="ov-btn-ghost ov-md-tool"
+        >
+          <IconPresentation size={14} />
+        </button>
+        <button
+          type="button"
+          data-testid="office-search-toggle-btn"
+          onClick={() => {
+            setSearchOpen((prev) => {
+              const next = !prev;
+              if (next) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+              return next;
+            });
+          }}
+          aria-label={t('text_viewer.search_toggle')}
+          title={t('text_viewer.search_toggle')}
+          className={`ov-btn-ghost ov-md-tool ${searchOpen ? 'ov-btn-ghost-active' : ''}`}
+        >
+          <IconSearch size={14} />
+        </button>
+        <button
+          type="button"
           data-testid="office-open-default-btn"
           onClick={onOpenWithDefaultApp}
           title={t('office_viewer.open_default_app')}
           aria-label={t('office_viewer.open_default_app')}
-          className="ov-btn-ghost"
+          className="ov-btn-ghost ov-md-tool"
         >
-          <IconExternalLink size={13} />
-          <span>{t('office_viewer.open_default_app')}</span>
+          <IconExternalLink size={14} />
         </button>
       </ViewerMenuControls>
 
@@ -115,6 +411,48 @@ export function PptxStageView({
           </span>
         )}
       </ViewerStatusItems>
+
+      {presenting && (
+        <div
+          data-testid="pptx-presentation-overlay"
+          onClick={onNextSlide}
+          className="fixed inset-0 z-50 flex items-center-safe justify-center-safe overflow-auto bg-black p-4"
+        >
+          <div
+            style={{
+              width: `${Math.round(canvasW * presentScale)}px`,
+              height: `${Math.round(canvasH * presentScale)}px`,
+            }}
+            className="relative shrink-0 overflow-hidden bg-white shadow-2xl"
+          >
+            <div
+              style={{
+                width: `${canvasW}px`,
+                height: `${canvasH}px`,
+                transform: `scale(${presentScale})`,
+                transformOrigin: 'top left',
+              }}
+              className="ov-office-slide ov-office-slide-canvas relative overflow-hidden bg-white text-neutral-900"
+              dangerouslySetInnerHTML={{ __html: slideHtmlWithMedia }}
+            />
+          </div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="fixed bottom-4 end-4 flex items-center gap-2 rounded-full bg-black/70 px-3 py-1 text-xs text-white"
+          >
+            <span className="ov-num font-mono">
+              {currentSlideFmt} / {totalSlidesFmt}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPresenting(false)}
+              className="rounded px-1.5 py-0.5 hover:bg-white/20"
+            >
+              Esc
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

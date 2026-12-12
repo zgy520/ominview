@@ -1,10 +1,13 @@
 use crate::docx::DocxDoc;
 use crate::pptx::PptxDoc;
 use crate::spreadsheet::SpreadsheetDoc;
-use crate::{OfficeDocumentInfo, OfficeKind, PptxSlideContent, SheetRangeResponse};
+use crate::{
+    OfficeDocumentInfo, OfficeKind, PptxSearchResponse, PptxSlideContent, SheetRangeResponse,
+    SheetSearchResponse,
+};
 use omniview_core::{
-    AppError, AssetPayload, AssetProvider, DocumentCapabilities, DocumentMetadata, DocumentSession,
-    InvokeContext, OutlineNode, ResourceHandle, TextChunk,
+    AppError, AssetPayload, AssetProvider, CancelToken, DocumentCapabilities, DocumentMetadata,
+    DocumentSession, InvokeContext, OutlineNode, ResourceHandle, TextChunk,
 };
 use serde::Deserialize;
 use std::io::Read;
@@ -43,7 +46,6 @@ impl OfficeViewerSession {
             "docx" => OfficeBackend::Docx(DocxDoc::open(Arc::clone(&resource))?),
             "pptx" => OfficeBackend::Pptx(PptxDoc::open(Arc::clone(&resource))?),
             "doc" | "ppt" => {
-                // Verify header isn't empty/garbage; accept valid OLE2 or warn cleanly
                 let mut reader = resource.open_reader()?;
                 let mut hdr = [0u8; 8];
                 let n = reader
@@ -68,7 +70,7 @@ impl OfficeViewerSession {
         match &self.backend {
             OfficeBackend::Spreadsheet(_) => DocumentCapabilities {
                 read: true,
-                search: false,
+                search: true,
                 outline: false,
                 text_extract: true,
                 edit: false,
@@ -76,7 +78,7 @@ impl OfficeViewerSession {
             },
             OfficeBackend::Docx(d) => DocumentCapabilities {
                 read: true,
-                search: false,
+                search: true,
                 outline: !d.outline.is_empty(),
                 text_extract: true,
                 edit: false,
@@ -84,7 +86,7 @@ impl OfficeViewerSession {
             },
             OfficeBackend::Pptx(_) => DocumentCapabilities {
                 read: true,
-                search: false,
+                search: true,
                 outline: true,
                 text_extract: true,
                 edit: false,
@@ -110,9 +112,12 @@ impl OfficeViewerSession {
                 has_complex_elements: false,
                 sheets: s.initial_sheets().to_vec(),
                 docx_outline: Vec::new(),
+                docx_page_layout: None,
                 slide_count: 0,
                 slides: Vec::new(),
                 aspect_ratio: 16.0 / 9.0,
+                canvas_width: 960.0,
+                canvas_height: 540.0,
             },
             OfficeBackend::Docx(d) => OfficeDocumentInfo {
                 kind: OfficeKind::Docx,
@@ -121,9 +126,12 @@ impl OfficeViewerSession {
                 has_complex_elements: d.has_complex_elements,
                 sheets: Vec::new(),
                 docx_outline: d.outline.clone(),
+                docx_page_layout: d.page_layout.clone(),
                 slide_count: 0,
                 slides: Vec::new(),
                 aspect_ratio: 16.0 / 9.0,
+                canvas_width: 960.0,
+                canvas_height: 540.0,
             },
             OfficeBackend::Pptx(p) => OfficeDocumentInfo {
                 kind: OfficeKind::Pptx,
@@ -132,9 +140,12 @@ impl OfficeViewerSession {
                 has_complex_elements: p.has_complex_elements,
                 sheets: Vec::new(),
                 docx_outline: Vec::new(),
-                slide_count: p.slides.len() as u32,
+                docx_page_layout: None,
+                slide_count: p.slide_count(),
                 slides: p.summaries.clone(),
                 aspect_ratio: p.aspect_ratio,
+                canvas_width: p.canvas_width,
+                canvas_height: p.canvas_height,
             },
             OfficeBackend::LegacyUnsupported => OfficeDocumentInfo {
                 kind: OfficeKind::LegacyUnsupported,
@@ -143,9 +154,12 @@ impl OfficeViewerSession {
                 has_complex_elements: true,
                 sheets: Vec::new(),
                 docx_outline: Vec::new(),
+                docx_page_layout: None,
                 slide_count: 0,
                 slides: Vec::new(),
                 aspect_ratio: 16.0 / 9.0,
+                canvas_width: 960.0,
+                canvas_height: 540.0,
             },
         }
     }
@@ -168,11 +182,40 @@ impl OfficeViewerSession {
 
     pub fn get_slide(&self, slide_index: u32) -> Result<PptxSlideContent, AppError> {
         match &self.backend {
-            OfficeBackend::Pptx(p) => p
-                .slides
-                .get(slide_index as usize)
-                .cloned()
-                .ok_or_else(|| AppError::internal(format!("slide {slide_index} out of bounds"))),
+            OfficeBackend::Pptx(p) => p.get_slide(slide_index),
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
+    pub fn search_sheet(
+        &self,
+        args: SheetSearchArgs,
+        cancel: &CancelToken,
+    ) -> Result<SheetSearchResponse, AppError> {
+        match &self.backend {
+            OfficeBackend::Spreadsheet(s) => s.search_sheet(
+                args.sheet_index,
+                &args.query,
+                args.case_sensitive,
+                args.max_hits.unwrap_or(500),
+                cancel,
+            ),
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
+    pub fn search_pptx(
+        &self,
+        args: PptxSearchArgs,
+        cancel: &CancelToken,
+    ) -> Result<PptxSearchResponse, AppError> {
+        match &self.backend {
+            OfficeBackend::Pptx(p) => p.search_pptx(
+                &args.query,
+                args.case_sensitive,
+                args.max_hits.unwrap_or(200),
+                cancel,
+            ),
             _ => Err(AppError::unsupported_format()),
         }
     }
@@ -192,6 +235,22 @@ impl OfficeViewerSession {
 
     pub fn get_slide_args(&self, args: GetSlideArgs) -> Result<PptxSlideContent, AppError> {
         self.get_slide(args.slide_index)
+    }
+
+    pub fn search_sheet_args(
+        &self,
+        args: SheetSearchArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<SheetSearchResponse, AppError> {
+        self.search_sheet(args, &ctx.cancel)
+    }
+
+    pub fn search_pptx_args(
+        &self,
+        args: PptxSearchArgs,
+        ctx: &InvokeContext<'_>,
+    ) -> Result<PptxSearchResponse, AppError> {
+        self.search_pptx(args, &ctx.cancel)
     }
 
     pub fn read_docx_html(&self) -> Result<Arc<[u8]>, AppError> {
@@ -260,6 +319,33 @@ impl GetSlideArgs {
     pub const ACTION: &'static str = "office.get_slide";
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetSearchArgs {
+    pub sheet_index: usize,
+    pub query: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    pub max_hits: Option<usize>,
+}
+
+impl SheetSearchArgs {
+    pub const ACTION: &'static str = "office.search_sheet";
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PptxSearchArgs {
+    pub query: String,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    pub max_hits: Option<usize>,
+}
+
+impl PptxSearchArgs {
+    pub const ACTION: &'static str = "office.search_pptx";
+}
+
 impl DocumentSession for OfficeViewerSession {
     fn viewer_kind(&self) -> &'static str {
         "office"
@@ -288,7 +374,7 @@ impl DocumentSession for OfficeViewerSession {
                 })
                 .collect()),
             OfficeBackend::Pptx(p) => Ok(p
-                .slides
+                .summaries
                 .iter()
                 .map(|slide| OutlineNode {
                     title: slide.title.clone(),
@@ -310,7 +396,7 @@ impl DocumentSession for OfficeViewerSession {
         self: Arc<Self>,
         action: &str,
         payload: serde_json::Value,
-        _ctx: &InvokeContext<'_>,
+        ctx: &InvokeContext<'_>,
     ) -> Result<serde_json::Value, AppError> {
         let to_json = |val: Result<serde_json::Value, serde_json::Error>| {
             val.map_err(|e| AppError::internal(format!("serialize office response: {e}")))
@@ -326,6 +412,16 @@ impl DocumentSession for OfficeViewerSession {
                 let args: GetSlideArgs = serde_json::from_value(payload)
                     .map_err(|e| AppError::internal(format!("invalid office.get_slide: {e}")))?;
                 to_json(serde_json::to_value(self.get_slide_args(args)?))
+            }
+            SheetSearchArgs::ACTION => {
+                let args: SheetSearchArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid office.search_sheet: {e}")))?;
+                to_json(serde_json::to_value(self.search_sheet_args(args, ctx)?))
+            }
+            PptxSearchArgs::ACTION => {
+                let args: PptxSearchArgs = serde_json::from_value(payload)
+                    .map_err(|e| AppError::internal(format!("invalid office.search_pptx: {e}")))?;
+                to_json(serde_json::to_value(self.search_pptx_args(args, ctx)?))
             }
             _ => Err(AppError::unsupported_action("office", action)),
         }
@@ -441,7 +537,7 @@ mod tests {
         assert_eq!(mime, "image/png");
         assert!(png.starts_with(b"\x89PNG"));
 
-        // 3. PPTX slides & embedded media
+        // 3. PPTX slides & embedded media (registered lazily when get_slide runs)
         let pptx_bytes = std::fs::read(dir.join("slides_sample.pptx")).expect("read pptx");
         let pptx_handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
             uri: ResourceUri::parse("file:///D:/offices/slides_sample.pptx").expect("uri"),

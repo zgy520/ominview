@@ -31,8 +31,10 @@ use omniview_viewer_image::{
     LIST_SIBLINGS_ACTION as IMAGE_LIST_SIBLINGS_ACTION,
 };
 use omniview_viewer_office::{
-    DocxOutlineItem, GetSlideArgs, OfficeDocumentInfo, OfficeKind, OfficeViewerSession,
-    PptxSlideContent, PptxSlideSummary, SheetMeta, SheetRangeArgs, SheetRangeResponse,
+    DocxOutlineItem, DocxPageLayout, GetSlideArgs, OfficeDocumentInfo, OfficeKind,
+    OfficeViewerSession, PptxSearchArgs, PptxSearchHit, PptxSearchResponse, PptxSlideContent,
+    PptxSlideSummary, SheetCellStyle, SheetFormulaCell, SheetMergeRange, SheetMeta, SheetRangeArgs,
+    SheetRangeResponse, SheetSearchArgs, SheetSearchHit, SheetSearchResponse,
     GET_INFO_ACTION as OFFICE_GET_INFO_ACTION,
 };
 use omniview_viewer_pdf::{
@@ -133,6 +135,14 @@ fn office_action<P: TS, R: TS>(
     cfg: &Config,
     name: &str,
     _handler: fn(&OfficeViewerSession, P) -> Result<R, AppError>,
+) -> String {
+    action_entry::<P, R>(cfg, name)
+}
+
+fn office_action_ctx<P: TS, R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&OfficeViewerSession, P, &omniview_core::InvokeContext<'_>) -> Result<R, AppError>,
 ) -> String {
     action_entry::<P, R>(cfg, name)
 }
@@ -492,11 +502,15 @@ fn samples() -> Value {
                 name: "Summary".into(),
                 row_count: 3,
                 col_count: 2,
+                hidden: false,
             }],
             docx_outline: Vec::new(),
+            docx_page_layout: None,
             slide_count: 0,
             slides: Vec::new(),
             aspect_ratio: 16.0 / 9.0,
+            canvas_width: 960.0,
+            canvas_height: 540.0,
         },
         OfficeDocumentInfo {
             kind: OfficeKind::Docx,
@@ -509,9 +523,20 @@ fn samples() -> Value {
                 level: 1,
                 paragraph_index: 0,
             }],
+            docx_page_layout: Some(DocxPageLayout {
+                width_px: 794.0,
+                height_px: 1123.0,
+                margin_top_px: 96.0,
+                margin_right_px: 96.0,
+                margin_bottom_px: 96.0,
+                margin_left_px: 96.0,
+                landscape: false,
+            }),
             slide_count: 0,
             slides: Vec::new(),
             aspect_ratio: 16.0 / 9.0,
+            canvas_width: 960.0,
+            canvas_height: 540.0,
         },
         OfficeDocumentInfo {
             kind: OfficeKind::Pptx,
@@ -520,12 +545,15 @@ fn samples() -> Value {
             has_complex_elements: false,
             sheets: Vec::new(),
             docx_outline: Vec::new(),
+            docx_page_layout: None,
             slide_count: 1,
             slides: vec![PptxSlideSummary {
                 slide_index: 0,
                 title: "Cover".into(),
             }],
             aspect_ratio: 16.0 / 9.0,
+            canvas_width: 960.0,
+            canvas_height: 540.0,
         },
         OfficeDocumentInfo {
             kind: OfficeKind::LegacyUnsupported,
@@ -534,9 +562,12 @@ fn samples() -> Value {
             has_complex_elements: true,
             sheets: Vec::new(),
             docx_outline: Vec::new(),
+            docx_page_layout: None,
             slide_count: 0,
             slides: Vec::new(),
             aspect_ratio: 16.0 / 9.0,
+            canvas_width: 960.0,
+            canvas_height: 540.0,
         },
     ];
     let office_sheet_range = SheetRangeResponse {
@@ -550,12 +581,24 @@ fn samples() -> Value {
             vec!["Item".into(), "Value".into()],
             vec!["总额".into(), "".into()],
         ],
+        cell_types: vec![vec![1, 1], vec![1, 0]],
+        cell_styles: vec![vec![0, 0], vec![0, 0]],
+        styles: vec![SheetCellStyle::default()],
+        formulas: Vec::new(),
+        merges: Vec::new(),
+        col_widths: vec![0, 0],
+        row_heights: vec![0, 0],
+        freeze_rows: 0,
+        freeze_cols: 0,
     };
     let office_slide = PptxSlideContent {
         slide_index: 0,
         title: "Cover".into(),
         html: "<h2>Cover</h2><p>Slide body</p>".into(),
         aspect_ratio: 16.0 / 9.0,
+        canvas_width: 960.0,
+        canvas_height: 540.0,
+        notes: None,
     };
     let epub_info = EpubBookInfo {
         title: "Sample Book".into(),
@@ -1124,13 +1167,23 @@ fn outputs() -> BTreeMap<&'static str, String> {
     let office_types = [
         declaration::<OfficeKind>(&cfg),
         declaration::<SheetMeta>(&cfg),
+        declaration::<SheetCellStyle>(&cfg),
+        declaration::<SheetMergeRange>(&cfg),
+        declaration::<SheetFormulaCell>(&cfg),
         declaration::<SheetRangeResponse>(&cfg),
+        declaration::<SheetSearchHit>(&cfg),
+        declaration::<SheetSearchResponse>(&cfg),
         declaration::<DocxOutlineItem>(&cfg),
+        declaration::<DocxPageLayout>(&cfg),
         declaration::<PptxSlideSummary>(&cfg),
         declaration::<PptxSlideContent>(&cfg),
+        declaration::<PptxSearchHit>(&cfg),
+        declaration::<PptxSearchResponse>(&cfg),
         declaration::<OfficeDocumentInfo>(&cfg),
         declaration::<SheetRangeArgs>(&cfg),
         declaration::<GetSlideArgs>(&cfg),
+        declaration::<SheetSearchArgs>(&cfg),
+        declaration::<PptxSearchArgs>(&cfg),
     ]
     .concat();
     let office_actions = [
@@ -1144,6 +1197,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
             &cfg,
             GetSlideArgs::ACTION,
             OfficeViewerSession::get_slide_args,
+        ),
+        office_action_ctx(
+            &cfg,
+            SheetSearchArgs::ACTION,
+            OfficeViewerSession::search_sheet_args,
+        ),
+        office_action_ctx(
+            &cfg,
+            PptxSearchArgs::ACTION,
+            OfficeViewerSession::search_pptx_args,
         ),
     ]
     .concat();
@@ -2455,13 +2518,25 @@ mod tests {
             has_complex_elements: true,
             sheets: Vec::new(),
             docx_outline: Vec::new(),
+            docx_page_layout: None,
             slide_count: 0,
             slides: Vec::new(),
             aspect_ratio: 16.0 / 9.0,
+            canvas_width: 960.0,
+            canvas_height: 540.0,
         };
         let info_json = serde_json::to_value(&info).unwrap();
         assert_eq!(info_json["kind"], "legacy_unsupported");
         assert!(info_json.get("docx_html").is_none());
+
+        let ss_args: SheetSearchArgs =
+            serde_json::from_value(json!({ "sheet_index": 0, "query": "total" })).unwrap();
+        assert!(!ss_args.case_sensitive);
+        assert!(ss_args.max_hits.is_none());
+
+        let ps_args: PptxSearchArgs =
+            serde_json::from_value(json!({ "query": "deck", "case_sensitive": true })).unwrap();
+        assert!(ps_args.case_sensitive);
     }
 
     #[test]

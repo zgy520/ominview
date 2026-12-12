@@ -849,7 +849,12 @@
     "legacy_title": "구형 바이너리 형식(.{ext})은 선택형 고화질 플러그인에서 지원 예정입니다",
     "legacy_desc": "초경량 설치와 빠른 실행을 위해 구형 .doc / .ppt 형식은 향후 선택형 플러그인으로 제공됩니다. .docx / .pptx / .pdf로 저장해 바로 열어보세요.",
     "open_default_app": "기본 앱으로 열기",
-    "docx_load_failed": "서식 문서를 불러오지 못했습니다"
+    "docx_load_failed": "서식 문서를 불러오지 못했습니다",
+    "print_doc": "문서 인쇄",
+    "selection_stats": "{count}개 셀 · 합계 {sum} · 평균 {avg}",
+    "slide_list": "슬라이드 목록",
+    "speaker_notes": "발표자 노트",
+    "present_mode": "프레젠테이션 모드"
   },
   "palette": {
     "button_label": "명령 팔레트 (Ctrl+K)",

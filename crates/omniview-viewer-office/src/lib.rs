@@ -10,7 +10,10 @@ pub mod session;
 pub mod spreadsheet;
 
 pub use provider::OfficeViewerProvider;
-pub use session::{GetSlideArgs, OfficeViewerSession, SheetRangeArgs, GET_INFO_ACTION};
+pub use session::{
+    GetSlideArgs, OfficeViewerSession, PptxSearchArgs, SheetRangeArgs, SheetSearchArgs,
+    GET_INFO_ACTION,
+};
 
 pub(crate) struct BoxedReadSeek(pub(crate) Box<dyn ReadSeek + Send>);
 
@@ -43,6 +46,39 @@ pub struct SheetMeta {
     pub name: String,
     pub row_count: usize,
     pub col_count: usize,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetCellStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub color: Option<String>,
+    pub bg_color: Option<String>,
+    pub align: Option<String>,
+    pub valign: Option<String>,
+    pub wrap: bool,
+    pub border_mask: u8,
+    pub font_size: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetMergeRange {
+    pub start_row: usize,
+    pub start_col: usize,
+    pub end_row: usize,
+    pub end_col: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetFormulaCell {
+    pub row: usize,
+    pub col: usize,
+    pub formula: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +91,40 @@ pub struct SheetRangeResponse {
     pub row_start: usize,
     pub col_start: usize,
     pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub cell_types: Vec<Vec<u8>>,
+    #[serde(default)]
+    pub cell_styles: Vec<Vec<u16>>,
+    #[serde(default)]
+    pub styles: Vec<SheetCellStyle>,
+    #[serde(default)]
+    pub formulas: Vec<SheetFormulaCell>,
+    #[serde(default)]
+    pub merges: Vec<SheetMergeRange>,
+    #[serde(default)]
+    pub col_widths: Vec<u16>,
+    #[serde(default)]
+    pub row_heights: Vec<u16>,
+    #[serde(default)]
+    pub freeze_rows: usize,
+    #[serde(default)]
+    pub freeze_cols: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetSearchHit {
+    pub row: usize,
+    pub col: usize,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct SheetSearchResponse {
+    pub hits: Vec<SheetSearchHit>,
+    pub total_hits: u32,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +133,18 @@ pub struct DocxOutlineItem {
     pub title: String,
     pub level: u16,
     pub paragraph_index: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct DocxPageLayout {
+    pub width_px: f64,
+    pub height_px: f64,
+    pub margin_top_px: f64,
+    pub margin_right_px: f64,
+    pub margin_bottom_px: f64,
+    pub margin_left_px: f64,
+    pub landscape: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +161,25 @@ pub struct PptxSlideContent {
     pub title: String,
     pub html: String,
     pub aspect_ratio: f64,
+    pub canvas_width: f64,
+    pub canvas_height: f64,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PptxSearchHit {
+    pub slide_index: u32,
+    pub title: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+pub struct PptxSearchResponse {
+    pub hits: Vec<PptxSearchHit>,
+    pub total_hits: u32,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,7 +191,10 @@ pub struct OfficeDocumentInfo {
     pub has_complex_elements: bool,
     pub sheets: Vec<SheetMeta>,
     pub docx_outline: Vec<DocxOutlineItem>,
+    pub docx_page_layout: Option<DocxPageLayout>,
     pub slide_count: u32,
     pub slides: Vec<PptxSlideSummary>,
     pub aspect_ratio: f64,
+    pub canvas_width: f64,
+    pub canvas_height: f64,
 }

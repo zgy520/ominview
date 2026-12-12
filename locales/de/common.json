@@ -849,7 +849,12 @@
     "legacy_title": "Altes Binärformat (.{ext}) erfordert optionales High-Fidelity-Plugin",
     "legacy_desc": "Um das Basispaket klein zu halten, werden ältere .doc- / .ppt-Dateien über ein künftiges optionales Plugin unterstützt. Speichern Sie als .docx / .pptx / .pdf.",
     "open_default_app": "In Standard-App öffnen",
-    "docx_load_failed": "Formatiertes Dokument konnte nicht geladen werden"
+    "docx_load_failed": "Formatiertes Dokument konnte nicht geladen werden",
+    "print_doc": "Dokument drucken",
+    "selection_stats": "{count} Zellen · Summe {sum} · Mittel {avg}",
+    "slide_list": "Folienliste",
+    "speaker_notes": "Vortragsnotizen",
+    "present_mode": "Präsentationsmodus"
   },
   "palette": {
     "button_label": "Befehle (Ctrl+K)",

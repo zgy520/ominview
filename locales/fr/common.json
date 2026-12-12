@@ -849,7 +849,12 @@
     "legacy_title": "Le format binaire ancien (.{ext}) requiert un module haute fidélité optionnel",
     "legacy_desc": "Pour garder l'application légère, les anciens formats .doc / .ppt seront gérés par un module optionnel. Convertissez en .docx / .pptx / .pdf pour un aperçu immédiat.",
     "open_default_app": "Ouvrir dans l'app par défaut",
-    "docx_load_failed": "Impossible de charger le document mis en forme"
+    "docx_load_failed": "Impossible de charger le document mis en forme",
+    "print_doc": "Imprimer le document",
+    "selection_stats": "{count} cellules · Somme {sum} · Moy. {avg}",
+    "slide_list": "Liste des diapositives",
+    "speaker_notes": "Notes du présentateur",
+    "present_mode": "Mode présentation"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",

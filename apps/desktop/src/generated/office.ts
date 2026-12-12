@@ -2,24 +2,46 @@
 
 export type OfficeKind = "spreadsheet" | "docx" | "pptx" | "legacy_unsupported";
 
-export type SheetMeta = { index: number, name: string, row_count: number, col_count: number, };
+export type SheetMeta = { index: number, name: string, row_count: number, col_count: number, hidden: boolean, };
 
-export type SheetRangeResponse = { sheet_index: number, sheet_name: string, total_rows: number, total_cols: number, row_start: number, col_start: number, rows: Array<Array<string>>, };
+export type SheetCellStyle = { bold: boolean, italic: boolean, color: string | null, bg_color: string | null, align: string | null, valign: string | null, wrap: boolean, border_mask: number, font_size: number | null, };
+
+export type SheetMergeRange = { start_row: number, start_col: number, end_row: number, end_col: number, };
+
+export type SheetFormulaCell = { row: number, col: number, formula: string, };
+
+export type SheetRangeResponse = { sheet_index: number, sheet_name: string, total_rows: number, total_cols: number, row_start: number, col_start: number, rows: Array<Array<string>>, cell_types: Array<Array<number>>, cell_styles: Array<Array<number>>, styles: Array<SheetCellStyle>, formulas: Array<SheetFormulaCell>, merges: Array<SheetMergeRange>, col_widths: Array<number>, row_heights: Array<number>, freeze_rows: number, freeze_cols: number, };
+
+export type SheetSearchHit = { row: number, col: number, value: string, };
+
+export type SheetSearchResponse = { hits: Array<SheetSearchHit>, total_hits: number, truncated: boolean, };
 
 export type DocxOutlineItem = { title: string, level: number, paragraph_index: number, };
 
+export type DocxPageLayout = { width_px: number, height_px: number, margin_top_px: number, margin_right_px: number, margin_bottom_px: number, margin_left_px: number, landscape: boolean, };
+
 export type PptxSlideSummary = { slide_index: number, title: string, };
 
-export type PptxSlideContent = { slide_index: number, title: string, html: string, aspect_ratio: number, };
+export type PptxSlideContent = { slide_index: number, title: string, html: string, aspect_ratio: number, canvas_width: number, canvas_height: number, notes: string | null, };
 
-export type OfficeDocumentInfo = { kind: OfficeKind, title: string, format_ext: string, has_complex_elements: boolean, sheets: Array<SheetMeta>, docx_outline: Array<DocxOutlineItem>, slide_count: number, slides: Array<PptxSlideSummary>, aspect_ratio: number, };
+export type PptxSearchHit = { slide_index: number, title: string, snippet: string, };
+
+export type PptxSearchResponse = { hits: Array<PptxSearchHit>, total_hits: number, truncated: boolean, };
+
+export type OfficeDocumentInfo = { kind: OfficeKind, title: string, format_ext: string, has_complex_elements: boolean, sheets: Array<SheetMeta>, docx_outline: Array<DocxOutlineItem>, docx_page_layout: DocxPageLayout | null, slide_count: number, slides: Array<PptxSlideSummary>, aspect_ratio: number, canvas_width: number, canvas_height: number, };
 
 export type SheetRangeArgs = { sheet_index: number, row_start: number, row_count: number, col_start: number, col_count: number, };
 
 export type GetSlideArgs = { slide_index: number, };
 
+export type SheetSearchArgs = { sheet_index: number, query: string, case_sensitive: boolean, max_hits: number | null, };
+
+export type PptxSearchArgs = { query: string, case_sensitive: boolean, max_hits: number | null, };
+
 export type OfficeActionMap = {
   "office.get_info": { request: null; response: OfficeDocumentInfo };
   "office.sheet_range": { request: SheetRangeArgs; response: SheetRangeResponse };
   "office.get_slide": { request: GetSlideArgs; response: PptxSlideContent };
+  "office.search_sheet": { request: SheetSearchArgs; response: SheetSearchResponse };
+  "office.search_pptx": { request: PptxSearchArgs; response: PptxSearchResponse };
 };

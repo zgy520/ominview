@@ -42,8 +42,8 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     expect(info.format_ext).toBe('xlsx');
     expect(info.has_complex_elements).toBe(false);
     expect(info.sheets).toEqual([
-      { index: 0, name: 'Summary', row_count: 3, col_count: 4 },
-      { index: 1, name: 'Metrics', row_count: 0, col_count: 0 },
+      { index: 0, name: 'Summary', row_count: 3, col_count: 4, hidden: false },
+      { index: 1, name: 'Metrics', row_count: 0, col_count: 0, hidden: false },
     ]);
 
     const r0 = await officeClient.officeSheetRange(doc.doc_id, 0, 0, 10, 0, 10);
@@ -73,6 +73,11 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
 
     const beyond = await officeClient.officeSheetRange(doc.doc_id, 0, 50, 10, 0, 10);
     expect(beyond.rows).toEqual([]);
+
+    const sheetSearch = await officeClient.officeSearchSheet(doc.doc_id, 0, '财务', false, 10);
+    expect(sheetSearch.hits).toEqual([
+      { row: 1, col: 0, value: '财务概览' },
+    ]);
 
     const r1 = await officeClient.officeSheetRange(doc.doc_id, 1, 0, 10, 0, 10);
     expect(r1.sheet_name).toBe('Metrics');
@@ -165,6 +170,12 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     const slide1 = await officeClient.officeGetSlide(doc.doc_id, 1);
     expect(slide1.title).toBe('Slide 2');
     expect(slide1.html).toContain('Second slide body');
+    expect(slide1.canvas_width).toBeGreaterThan(0);
+    expect(slide1.canvas_height).toBeGreaterThan(0);
+
+    const pptxSearch = await officeClient.officeSearchPptx(doc.doc_id, 'Second slide', false, 10);
+    expect(pptxSearch.hits.length).toBe(1);
+    expect(pptxSearch.hits[0].slide_index).toBe(1);
 
     await expect(officeClient.officeGetSlide(doc.doc_id, 99)).rejects.toMatchObject({
       code: 'INTERNAL_ERROR',

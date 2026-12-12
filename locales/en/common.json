@@ -849,7 +849,12 @@
     "legacy_title": "Legacy binary format (.{ext}) requires optional high-fidelity plugin",
     "legacy_desc": "To keep the core installer tiny and fast, legacy binary .doc / .ppt formats are deferred to an upcoming optional plugin. Save as .docx / .pptx / .pdf for instant preview.",
     "open_default_app": "Open in Default App",
-    "docx_load_failed": "Failed to load formatted document"
+    "docx_load_failed": "Failed to load formatted document",
+    "print_doc": "Print Document",
+    "selection_stats": "{count} cells · Sum {sum} · Avg {avg}",
+    "slide_list": "Slide List",
+    "speaker_notes": "Speaker Notes",
+    "present_mode": "Presentation Mode"
   },
   "palette": {
     "button_label": "Commands (Ctrl+K)",

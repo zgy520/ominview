@@ -37,7 +37,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     tab.last_anchor?.kind === 'office_paragraph' ? tab.last_anchor.paragraph_index : 0;
 
   const [info, setInfo] = useState<OfficeDocumentInfo | null>(null);
-  const [outlineOpen, setOutlineOpen] = useState<boolean>(saved?.outlineOpen ?? true);
+  const [outlineOpen, setOutlineOpen] = useState<boolean>(saved?.outlineOpen ?? false);
   const [paragraphIndex, setParagraphIndex] = useState<number>(
     saved?.paragraphIndex ?? initialAnchorPara,
   );
@@ -51,6 +51,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     if (saved?.docxWidthMode) return saved.docxWidthMode;
     return useAppStore.getState().defaultFitMode === 'fit_width' ? 'full' : 'standard';
   });
+  const [docxZoom, setDocxZoom] = useState<number>(saved?.docxZoom ?? 1);
 
   const latestRef = useRef({
     sheetIndex,
@@ -61,6 +62,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     outlineOpen,
     paragraphIndex,
     docxWidthMode,
+    docxZoom,
     info: null as OfficeDocumentInfo | null,
   });
   latestRef.current = {
@@ -72,6 +74,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     outlineOpen,
     paragraphIndex,
     docxWidthMode,
+    docxZoom,
     info,
   };
 
@@ -111,6 +114,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
       outlineOpen: s.outlineOpen,
       paragraphIndex: s.paragraphIndex,
       docxWidthMode: s.docxWidthMode,
+      docxZoom: s.docxZoom,
     };
     store.setViewerState(docId, viewSnapshot as unknown as Record<string, unknown>);
 
@@ -158,7 +162,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     };
   }, [tab.doc_id, persistOfficeState]);
 
-  // Register unified Viewport Fit controller for DOCX only (spreadsheets stay horizontally scrollable)
+  // Register unified Viewport Fit controller for DOCX only
   useEffect(() => {
     if (info?.kind !== 'docx') return;
     return registerViewportFitController(tab.doc_id, {
@@ -191,6 +195,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
     slideIndex,
     outlineOpen,
     paragraphIndex,
+    docxWidthMode,
+    docxZoom,
     persistOfficeState,
   ]);
 
@@ -210,6 +216,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
   useEffect(() => {
     if (!info || info.kind !== 'pptx') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const activeTag = document.activeElement?.tagName.toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea') return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         setSlideIndex((prev) => Math.min(Math.max(0, info.slide_count - 1), prev + 1));
       } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
@@ -269,7 +277,7 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
         docId={tab.doc_id}
         info={info}
         outlineOpen={outlineOpen}
-        onToggleOutline={() => setOutlineOpen((o) => !o)}
+        onToggleOutline={(open) => setOutlineOpen((o) => (open !== undefined ? open : !o))}
         paragraphIndex={paragraphIndex}
         onSelectParagraph={setParagraphIndex}
         docxWidthMode={docxWidthMode}
@@ -278,6 +286,8 @@ export function OfficeViewer({ tab }: OfficeViewerProps) {
             m === 'standard' ? 'wide' : m === 'wide' ? 'full' : 'standard',
           )
         }
+        docxZoom={docxZoom}
+        onZoomChange={setDocxZoom}
         onOpenWithDefaultApp={handleOpenWithDefaultApp}
       />
     );

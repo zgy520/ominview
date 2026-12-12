@@ -373,13 +373,17 @@ export const samples = {
   "officeInfos": [
     {
       "aspect_ratio": 1.7777777777777777,
+      "canvas_height": 540.0,
+      "canvas_width": 960.0,
       "docx_outline": [],
+      "docx_page_layout": null,
       "format_ext": "xlsx",
       "has_complex_elements": false,
       "kind": "spreadsheet",
       "sheets": [
         {
           "col_count": 2,
+          "hidden": false,
           "index": 0,
           "name": "Summary",
           "row_count": 3
@@ -391,6 +395,8 @@ export const samples = {
     },
     {
       "aspect_ratio": 1.7777777777777777,
+      "canvas_height": 540.0,
+      "canvas_width": 960.0,
       "docx_outline": [
         {
           "level": 1,
@@ -398,6 +404,15 @@ export const samples = {
           "title": "概览"
         }
       ],
+      "docx_page_layout": {
+        "height_px": 1123.0,
+        "landscape": false,
+        "margin_bottom_px": 96.0,
+        "margin_left_px": 96.0,
+        "margin_right_px": 96.0,
+        "margin_top_px": 96.0,
+        "width_px": 794.0
+      },
       "format_ext": "docx",
       "has_complex_elements": true,
       "kind": "docx",
@@ -408,7 +423,10 @@ export const samples = {
     },
     {
       "aspect_ratio": 1.7777777777777777,
+      "canvas_height": 540.0,
+      "canvas_width": 960.0,
       "docx_outline": [],
+      "docx_page_layout": null,
       "format_ext": "pptx",
       "has_complex_elements": false,
       "kind": "pptx",
@@ -424,7 +442,10 @@ export const samples = {
     },
     {
       "aspect_ratio": 1.7777777777777777,
+      "canvas_height": 540.0,
+      "canvas_width": 960.0,
       "docx_outline": [],
+      "docx_page_layout": null,
       "format_ext": "doc",
       "has_complex_elements": true,
       "kind": "legacy_unsupported",
@@ -435,7 +456,39 @@ export const samples = {
     }
   ],
   "officeSheetRange": {
+    "cell_styles": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "cell_types": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        0
+      ]
+    ],
     "col_start": 0,
+    "col_widths": [
+      0,
+      0
+    ],
+    "formulas": [],
+    "freeze_cols": 0,
+    "freeze_rows": 0,
+    "merges": [],
+    "row_heights": [
+      0,
+      0
+    ],
     "row_start": 0,
     "rows": [
       [
@@ -449,12 +502,28 @@ export const samples = {
     ],
     "sheet_index": 0,
     "sheet_name": "Summary",
+    "styles": [
+      {
+        "align": null,
+        "bg_color": null,
+        "bold": false,
+        "border_mask": 0,
+        "color": null,
+        "font_size": null,
+        "italic": false,
+        "valign": null,
+        "wrap": false
+      }
+    ],
     "total_cols": 2,
     "total_rows": 3
   },
   "officeSlide": {
     "aspect_ratio": 1.7777777777777777,
+    "canvas_height": 540.0,
+    "canvas_width": 960.0,
     "html": "<h2>Cover</h2><p>Slide body</p>",
+    "notes": null,
     "slide_index": 0,
     "title": "Cover"
   },

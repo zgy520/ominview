@@ -1,7 +1,9 @@
 import type {
   OfficeDocumentInfo,
+  PptxSearchResponse,
   PptxSlideContent,
   SheetRangeResponse,
+  SheetSearchResponse,
 } from '../types/office';
 import { buildOfficeDocxHtmlUrl } from './assets';
 import { invokeDocumentAction } from './contractClient';
@@ -56,5 +58,45 @@ export const officeClient = {
     return invokeDocumentAction(docId, 'office.get_slide', {
       slide_index: slideIndex,
     });
+  },
+
+  async officeSearchSheet(
+    docId: number,
+    sheetIndex: number,
+    query: string,
+    caseSensitive = false,
+    maxHits = 500,
+    requestId = 0,
+  ): Promise<SheetSearchResponse> {
+    return invokeDocumentAction(
+      docId,
+      'office.search_sheet',
+      {
+        sheet_index: sheetIndex,
+        query,
+        case_sensitive: caseSensitive,
+        max_hits: maxHits,
+      },
+      requestId,
+    );
+  },
+
+  async officeSearchPptx(
+    docId: number,
+    query: string,
+    caseSensitive = false,
+    maxHits = 200,
+    requestId = 0,
+  ): Promise<PptxSearchResponse> {
+    return invokeDocumentAction(
+      docId,
+      'office.search_pptx',
+      {
+        query,
+        case_sensitive: caseSensitive,
+        max_hits: maxHits,
+      },
+      requestId,
+    );
   },
 };

@@ -1659,7 +1659,100 @@ fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() 
     );
     engine.doc_close(legacy_doc.doc_id).expect("close legacy");
 
-    // 7. Reopen workbook on fresh engine -> SpreadsheetCell restored
+    // 7. Rich Office fixtures: XLSX styles/merges/formulas/freeze/hidden + DOCX layout/tables/notes + PPTX SVG/notes + searches
+    let rich_xlsx = office_dir.join("workbook_rich.xlsx");
+    if rich_xlsx.is_file() {
+        let rich_xlsx_uri = uri_from_local_path(&rich_xlsx).expect("rich xlsx uri");
+        let r_doc = engine
+            .doc_open(rich_xlsx_uri.as_str())
+            .expect("open rich xlsx");
+        let r_info = engine
+            .office_get_info(r_doc.doc_id)
+            .expect("rich xlsx info");
+        assert_eq!(r_info.sheets.len(), 2);
+        assert!(!r_info.sheets[0].hidden);
+        assert!(r_info.sheets[1].hidden);
+
+        let range = engine
+            .office_sheet_range(r_doc.doc_id, 0, 0, 10, 0, 4)
+            .expect("rich sheet range");
+        assert_eq!(range.freeze_rows, 2);
+        assert_eq!(range.freeze_cols, 1);
+        assert!(!range.merges.is_empty());
+        assert!(!range.styles.is_empty());
+        assert!(range.formulas.iter().any(|f| f.formula.contains("SUM(")));
+
+        let search_val = engine
+            .doc_invoke(
+                r_doc.doc_id,
+                "office.search_sheet",
+                serde_json::json!({ "sheet_index": 0, "query": "APAC", "limit": 10 }),
+                0,
+            )
+            .expect("search_sheet");
+        let hits = search_val["hits"].as_array().expect("hits array");
+        assert!(!hits.is_empty());
+        engine.doc_close(r_doc.doc_id).expect("close rich xlsx");
+    }
+
+    let rich_docx = office_dir.join("document_rich.docx");
+    if rich_docx.is_file() {
+        let rich_docx_uri = uri_from_local_path(&rich_docx).expect("rich docx uri");
+        let d_doc = engine
+            .doc_open(rich_docx_uri.as_str())
+            .expect("open rich docx");
+        let d_info = engine
+            .office_get_info(d_doc.doc_id)
+            .expect("rich docx info");
+        assert!(d_info.docx_page_layout.is_some());
+        assert!(d_info.docx_outline.len() >= 2);
+        let d_asset = engine
+            .read_asset_uri(&format!("/office/{}/docx-html", d_doc.doc_id), None)
+            .expect("rich docx asset route")
+            .expect("rich docx html bytes");
+        let d_html = std::str::from_utf8(&d_asset.bytes).expect("utf8 rich docx");
+        assert!(d_html.contains("colspan="));
+        assert!(d_html.contains("rowspan="));
+        assert!(d_html.contains("<ol>"));
+        assert!(d_html.contains("ov-docx-header"));
+        assert!(d_html.contains("ov-docx-footer"));
+        assert!(d_html.contains("ov-docx-footnotes"));
+        assert!(d_html.contains("Inserted revision."));
+        assert!(!d_html.contains("Deleted old wording"));
+        engine.doc_close(d_doc.doc_id).expect("close rich docx");
+    }
+
+    let rich_pptx = office_dir.join("slides_rich.pptx");
+    if rich_pptx.is_file() {
+        let rich_pptx_uri = uri_from_local_path(&rich_pptx).expect("rich pptx uri");
+        let p_doc = engine
+            .doc_open(rich_pptx_uri.as_str())
+            .expect("open rich pptx");
+        let p_info = engine
+            .office_get_info(p_doc.doc_id)
+            .expect("rich pptx info");
+        assert!(p_info.canvas_width > 0.0 && p_info.canvas_height > 0.0);
+        let slide0 = engine
+            .office_get_slide(p_doc.doc_id, 0)
+            .expect("rich slide 0");
+        assert!(slide0.notes.as_deref().unwrap_or("").contains("15MB"));
+        assert!(slide0.html.contains("<svg"));
+
+        let pptx_search = engine
+            .doc_invoke(
+                p_doc.doc_id,
+                "office.search_pptx",
+                serde_json::json!({ "query": "Search Target", "limit": 10 }),
+                0,
+            )
+            .expect("search_pptx");
+        let hits = pptx_search["hits"].as_array().expect("pptx hits");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["slide_index"], 1);
+        engine.doc_close(p_doc.doc_id).expect("close rich pptx");
+    }
+
+    // 8. Reopen workbook on fresh engine -> SpreadsheetCell restored
     drop(engine);
     let engine2 = new_engine(host, sink).expect("reinit");
     let reopened = engine2.doc_open(xlsx_uri.as_str()).expect("reopen xlsx");
@@ -2190,5 +2283,82 @@ fn polymorphic_session_dispatches_capabilities_text_stream_and_rejects_wrong_dow
     assert_eq!(bm.preview, None);
     assert!(!bm.stale);
 
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore]
+fn bench_office_rich_and_100k_latency() {
+    let office_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .join("tests")
+        .join(".generated")
+        .join("offices");
+    assert!(office_dir.exists(), "generate bench fixtures first");
+
+    let root = std::env::temp_dir().join(format!("omniview_office_bench_{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("create bench root");
+    let host = Arc::new(TestHost { root: root.clone() });
+    let sink = Arc::new(CaptureSink {
+        events: Mutex::new(Vec::new()),
+    });
+    let engine = new_engine(host, sink).expect("engine");
+
+    let t0 = Instant::now();
+    let docx_uri = uri_from_local_path(&office_dir.join("document_rich.docx")).expect("docx uri");
+    let docx_doc = engine.doc_open(docx_uri.as_str()).expect("open rich docx");
+    let docx_open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let t1 = Instant::now();
+    let _ = engine.office_get_info(docx_doc.doc_id).expect("docx info");
+    let _ = engine
+        .read_asset_uri(&format!("/office/{}/docx-html", docx_doc.doc_id), None)
+        .expect("docx html");
+    let docx_render_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    engine.doc_close(docx_doc.doc_id).expect("close docx");
+
+    let t2 = Instant::now();
+    let pptx_uri = uri_from_local_path(&office_dir.join("slides_rich.pptx")).expect("pptx uri");
+    let pptx_doc = engine.doc_open(pptx_uri.as_str()).expect("open rich pptx");
+    let pptx_open_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    let t3 = Instant::now();
+    let _ = engine.office_get_info(pptx_doc.doc_id).expect("pptx info");
+    let _ = engine
+        .office_get_slide(pptx_doc.doc_id, 0)
+        .expect("slide 0");
+    let _ = engine
+        .office_get_slide(pptx_doc.doc_id, 1)
+        .expect("slide 1");
+    let pptx_slides_ms = t3.elapsed().as_secs_f64() * 1000.0;
+    engine.doc_close(pptx_doc.doc_id).expect("close pptx");
+
+    let large_xlsx = office_dir.join("large_100k.xlsx");
+    let (xlsx_100k_open_ms, xlsx_100k_tail_ms) = if large_xlsx.is_file() {
+        let t4 = Instant::now();
+        let xl_uri = uri_from_local_path(&large_xlsx).expect("100k uri");
+        let xl_doc = engine.doc_open(xl_uri.as_str()).expect("open 100k xlsx");
+        let _ = engine.office_get_info(xl_doc.doc_id).expect("100k info");
+        let open_ms = t4.elapsed().as_secs_f64() * 1000.0;
+        let t5 = Instant::now();
+        let _ = engine
+            .office_sheet_range(xl_doc.doc_id, 0, 99_936, 64, 0, 6)
+            .expect("100k tail");
+        let tail_ms = t5.elapsed().as_secs_f64() * 1000.0;
+        engine.doc_close(xl_doc.doc_id).expect("close 100k");
+        (open_ms, tail_ms)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let report = serde_json::json!({
+        "docx_open_ms": (docx_open_ms * 100.0).round() / 100.0,
+        "docx_render_ms": (docx_render_ms * 100.0).round() / 100.0,
+        "pptx_open_ms": (pptx_open_ms * 100.0).round() / 100.0,
+        "pptx_slides_ms": (pptx_slides_ms * 100.0).round() / 100.0,
+        "xlsx_100k_open_ms": (xlsx_100k_open_ms * 100.0).round() / 100.0,
+        "xlsx_100k_tail_ms": (xlsx_100k_tail_ms * 100.0).round() / 100.0,
+    });
+    println!("OV_OFFICE_BENCH_JSON={report}");
     let _ = fs::remove_dir_all(&root);
 }

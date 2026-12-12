@@ -1,9 +1,11 @@
 use crate::BoxedReadSeek;
+use ammonia::Builder;
 use omniview_core::{AppError, ResourceHandle};
 use roxmltree::{Document, Node};
-use std::collections::{HashMap, VecDeque};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Seek};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use zip::ZipArchive;
 
 pub const MAX_ZIP_ENTRIES: usize = 20_000;
@@ -405,7 +407,7 @@ impl MediaLruCache {
 
 pub struct LazyMediaStore {
     resource: Arc<dyn ResourceHandle>,
-    media_paths: HashMap<String, String>,
+    media_paths: RwLock<HashMap<String, String>>,
     cache: Mutex<MediaLruCache>,
 }
 
@@ -427,8 +429,18 @@ impl LazyMediaStore {
     ) -> Self {
         Self {
             resource,
-            media_paths,
+            media_paths: RwLock::new(media_paths),
             cache: Mutex::new(MediaLruCache::new(max_bytes, max_items)),
+        }
+    }
+
+    pub fn register_media_paths(&self, paths: HashMap<String, String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut guard = self.media_paths.write().unwrap_or_else(|p| p.into_inner());
+        for (k, v) in paths {
+            guard.entry(k).or_insert(v);
         }
     }
 
@@ -440,17 +452,21 @@ impl LazyMediaStore {
             }
         }
 
-        let archive_path = self
-            .media_paths
-            .get(media_id)
-            .ok_or_else(|| AppError::file_not_found(media_id))?;
+        let archive_path = {
+            let guard = self.media_paths.read().unwrap_or_else(|p| p.into_inner());
+            guard
+                .get(media_id)
+                .cloned()
+                .ok_or_else(|| AppError::file_not_found(media_id))?
+        };
 
         let reader = self.resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid office zip archive"))?;
 
-        let raw_bytes = read_zip_bytes_limited(&mut archive, archive_path, MAX_SINGLE_ENTRY_BYTES)?;
-        let mime = guess_media_mime(archive_path);
+        let raw_bytes =
+            read_zip_bytes_limited(&mut archive, &archive_path, MAX_SINGLE_ENTRY_BYTES)?;
+        let mime = guess_media_mime(&archive_path);
         let final_bytes = if mime == "image/svg+xml" {
             sanitize_svg_bytes(&raw_bytes)
                 .ok_or_else(|| AppError::corrupted_document("unsafe or malformed svg media"))?
@@ -465,6 +481,399 @@ impl LazyMediaStore {
         }
         Ok((shared, mime))
     }
+}
+
+fn is_allowed_inline_css_prop(prop: &str) -> bool {
+    matches!(
+        prop,
+        "color"
+            | "background-color"
+            | "background"
+            | "font-size"
+            | "font-weight"
+            | "font-style"
+            | "font-family"
+            | "text-decoration"
+            | "text-align"
+            | "text-indent"
+            | "line-height"
+            | "vertical-align"
+            | "list-style-type"
+            | "white-space"
+            | "letter-spacing"
+            | "margin"
+            | "margin-top"
+            | "margin-bottom"
+            | "margin-left"
+            | "margin-right"
+            | "margin-inline-start"
+            | "margin-inline-end"
+            | "padding"
+            | "padding-top"
+            | "padding-bottom"
+            | "padding-left"
+            | "padding-right"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "width"
+            | "min-width"
+            | "max-width"
+            | "height"
+            | "min-height"
+            | "max-height"
+            | "box-sizing"
+            | "border"
+            | "border-top"
+            | "border-bottom"
+            | "border-left"
+            | "border-right"
+            | "border-color"
+            | "border-style"
+            | "border-width"
+            | "border-radius"
+            | "opacity"
+            | "overflow"
+            | "position"
+            | "left"
+            | "top"
+            | "right"
+            | "bottom"
+            | "transform"
+            | "transform-origin"
+            | "display"
+            | "flex-direction"
+            | "justify-content"
+            | "align-items"
+            | "z-index"
+            | "table-layout"
+            | "border-collapse"
+    )
+}
+
+fn is_safe_css_value(prop: &str, val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed.len() > 300 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("url(")
+        || lower.contains("expression")
+        || lower.contains("javascript:")
+        || lower.contains("vbscript:")
+        || lower.contains("data:")
+        || lower.contains("@import")
+        || lower.contains("behavior:")
+        || lower.contains("-moz-binding")
+        || lower.contains("/*")
+        || lower.contains("*/")
+        || trimmed.contains(['{', '}', ';', '<', '>', '\\', '?'])
+    {
+        return false;
+    }
+    if prop == "position" {
+        return matches!(lower.as_str(), "absolute" | "relative");
+    }
+    if prop == "background" {
+        return lower.starts_with('#')
+            || lower.starts_with("rgb(")
+            || lower.starts_with("rgba(")
+            || lower.starts_with("linear-gradient(")
+            || matches!(lower.as_str(), "transparent" | "none");
+    }
+    true
+}
+
+pub(crate) fn sanitize_inline_css(raw: &str) -> String {
+    let mut kept = Vec::new();
+    for decl in raw.split(';') {
+        let trimmed = decl.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((prop_raw, val_raw)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let prop = prop_raw.trim().to_ascii_lowercase();
+        let val = val_raw.trim();
+        if is_allowed_inline_css_prop(&prop) && is_safe_css_value(&prop, val) {
+            kept.push(format!("{prop}:{val}"));
+        }
+    }
+    kept.join(";")
+}
+
+fn office_style_filter<'a>(
+    _element: &str,
+    attribute: &str,
+    value: &'a str,
+) -> Option<Cow<'a, str>> {
+    if attribute == "style" {
+        let clean = sanitize_inline_css(value);
+        if clean.is_empty() {
+            None
+        } else {
+            Some(Cow::Owned(clean))
+        }
+    } else {
+        Some(Cow::Borrowed(value))
+    }
+}
+
+pub(crate) fn sanitize_office_html(raw: &str) -> String {
+    let tags: HashSet<&'static str> = HashSet::from([
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "div",
+        "span",
+        "strong",
+        "em",
+        "u",
+        "s",
+        "sub",
+        "sup",
+        "blockquote",
+        "hr",
+        "pre",
+        "code",
+        "ul",
+        "ol",
+        "li",
+        "table",
+        "colgroup",
+        "col",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "th",
+        "td",
+        "img",
+        "br",
+        "a",
+        "section",
+        "header",
+        "footer",
+        "figure",
+        "figcaption",
+    ]);
+    let style_props: HashSet<&'static str> = HashSet::from([
+        "color",
+        "background-color",
+        "background",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "font-family",
+        "text-decoration",
+        "text-align",
+        "text-indent",
+        "line-height",
+        "vertical-align",
+        "list-style-type",
+        "white-space",
+        "letter-spacing",
+        "margin",
+        "margin-top",
+        "margin-bottom",
+        "margin-left",
+        "margin-right",
+        "margin-inline-start",
+        "margin-inline-end",
+        "padding",
+        "padding-top",
+        "padding-bottom",
+        "padding-left",
+        "padding-right",
+        "padding-inline-start",
+        "padding-inline-end",
+        "width",
+        "min-width",
+        "max-width",
+        "height",
+        "min-height",
+        "max-height",
+        "box-sizing",
+        "border",
+        "border-top",
+        "border-bottom",
+        "border-left",
+        "border-right",
+        "border-color",
+        "border-style",
+        "border-width",
+        "border-radius",
+        "opacity",
+        "overflow",
+        "table-layout",
+        "border-collapse",
+    ]);
+    Builder::new()
+        .tags(tags)
+        .add_generic_attributes(&["id", "class", "style"])
+        .filter_style_properties(style_props)
+        .add_tag_attributes("img", &["data-ov-media", "alt", "width"])
+        .add_tag_attributes("a", &["href"])
+        .add_tag_attributes("td", &["colspan", "rowspan"])
+        .add_tag_attributes("th", &["colspan", "rowspan"])
+        .add_tag_attributes("ol", &["start"])
+        .link_rel(Some("noopener noreferrer"))
+        .attribute_filter(office_style_filter)
+        .clean(raw)
+        .to_string()
+}
+
+pub(crate) fn sanitize_slide_html(raw: &str) -> String {
+    let tags: HashSet<&'static str> = HashSet::from([
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "p",
+        "div",
+        "span",
+        "strong",
+        "em",
+        "u",
+        "s",
+        "sub",
+        "sup",
+        "ul",
+        "ol",
+        "li",
+        "table",
+        "colgroup",
+        "col",
+        "thead",
+        "tbody",
+        "tr",
+        "th",
+        "td",
+        "img",
+        "br",
+        "a",
+        "svg",
+        "g",
+        "defs",
+        "lineargradient",
+        "radialgradient",
+        "stop",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+    ]);
+    let style_props: HashSet<&'static str> = HashSet::from([
+        "color",
+        "background-color",
+        "background",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "font-family",
+        "text-decoration",
+        "text-align",
+        "text-indent",
+        "line-height",
+        "vertical-align",
+        "list-style-type",
+        "margin",
+        "margin-top",
+        "margin-bottom",
+        "margin-inline-start",
+        "margin-inline-end",
+        "padding",
+        "padding-top",
+        "padding-bottom",
+        "padding-left",
+        "padding-right",
+        "width",
+        "height",
+        "box-sizing",
+        "border",
+        "border-top",
+        "border-bottom",
+        "border-left",
+        "border-right",
+        "border-radius",
+        "opacity",
+        "overflow",
+        "position",
+        "left",
+        "top",
+        "transform",
+        "transform-origin",
+        "display",
+        "flex-direction",
+        "justify-content",
+        "align-items",
+        "z-index",
+        "table-layout",
+        "border-collapse",
+    ]);
+    let svg_attrs = &[
+        "viewbox",
+        "width",
+        "height",
+        "x",
+        "y",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "d",
+        "points",
+        "fill",
+        "fill-opacity",
+        "stroke",
+        "stroke-width",
+        "stroke-dasharray",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "opacity",
+        "offset",
+        "stop-color",
+        "stop-opacity",
+        "preserveaspectratio",
+        "gradientunits",
+        "transform",
+    ];
+    Builder::new()
+        .tags(tags)
+        .add_generic_attributes(&["id", "class", "style"])
+        .filter_style_properties(style_props)
+        .add_tag_attributes("img", &["data-ov-media", "alt"])
+        .add_tag_attributes("a", &["href"])
+        .add_tag_attributes("td", &["colspan", "rowspan"])
+        .add_tag_attributes("th", &["colspan", "rowspan"])
+        .add_tag_attributes("svg", svg_attrs)
+        .add_tag_attributes("g", svg_attrs)
+        .add_tag_attributes("lineargradient", svg_attrs)
+        .add_tag_attributes("radialgradient", svg_attrs)
+        .add_tag_attributes("stop", svg_attrs)
+        .add_tag_attributes("path", svg_attrs)
+        .add_tag_attributes("rect", svg_attrs)
+        .add_tag_attributes("circle", svg_attrs)
+        .add_tag_attributes("ellipse", svg_attrs)
+        .add_tag_attributes("line", svg_attrs)
+        .add_tag_attributes("polyline", svg_attrs)
+        .add_tag_attributes("polygon", svg_attrs)
+        .link_rel(Some("noopener noreferrer"))
+        .attribute_filter(office_style_filter)
+        .clean(raw)
+        .to_string()
 }
 
 #[cfg(test)]
@@ -605,5 +1014,29 @@ mod tests {
         let svg_str = std::str::from_utf8(&svg_bytes).unwrap();
         assert!(!svg_str.contains("<script"));
         assert!(svg_str.contains("<circle"));
+    }
+
+    #[test]
+    fn sanitizes_office_and_slide_html_styles_and_vectors() {
+        let doc_html = sanitize_office_html(
+            r##"<p style="color:#1d4ed8;background-image:url(https://evil.test/x);position:fixed">Hello<script>alert(1)</script></p><a href="#ov-fn-1">1</a>"##,
+        );
+        assert!(doc_html.contains("color:#1d4ed8"));
+        assert!(!doc_html.contains("url("));
+        assert!(!doc_html.contains("position:fixed"));
+        assert!(!doc_html.contains("<script>"));
+        assert!(doc_html.contains("href=\"#ov-fn-1\""));
+
+        let slide_html = sanitize_slide_html(
+            r##"<div style="position:absolute;left:10px;top:20px;width:200px;height:100px;background:linear-gradient(180deg,#fff,#ddd)"><svg viewBox="0 0 200 100" width="200" height="100"><rect x="0" y="0" width="200" height="100" rx="8" fill="#2563eb" stroke="#1e40af" stroke-width="2"/></svg></div>"##,
+        );
+        assert!(
+            slide_html.contains("position:absolute") || slide_html.contains("position: absolute"),
+            "got: {slide_html}"
+        );
+        assert!(slide_html.contains("linear-gradient"), "got: {slide_html}");
+        assert!(slide_html.contains("<svg"), "got: {slide_html}");
+        assert!(slide_html.contains("<rect"), "got: {slide_html}");
+        assert!(slide_html.contains("#2563eb"), "got: {slide_html}");
     }
 }
