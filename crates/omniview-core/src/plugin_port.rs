@@ -24,6 +24,7 @@ impl IsolationMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct PluginStatus {
     pub plugin_id: String,
     pub installed: bool,

@@ -65,14 +65,14 @@ export const systemClient = {
   },
 
   async pluginStatus(pluginId: string): Promise<PluginStatus> {
-    return invoke<PluginStatus>('plugin_status', { pluginId });
+    return invokeCoreCommand(CORE_COMMANDS.pluginStatus, { pluginId });
   },
 
   async pluginInstall(
     pluginId: string,
     localSourceUri: string | null = null,
   ): Promise<PluginStatus> {
-    return invoke<PluginStatus>('plugin_install', { pluginId, localSourceUri });
+    return invokeCoreCommand(CORE_COMMANDS.pluginInstall, { pluginId, localSourceUri });
   },
 
   async entitlementStatus(): Promise<EntitlementStatus> {

@@ -1,6 +1,8 @@
 //! Shared document command arguments. The shell and contract runner use the same thin adapters.
 use super::{DocBookmarkItem, OmniViewEngine, ProviderInvokeArgs};
-use omniview_core::{AnchorCoordinate, AppError, EntitlementStatus, RecentFileSummary};
+use omniview_core::{
+    AnchorCoordinate, AppError, EntitlementStatus, PluginStatus, RecentFileSummary,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -129,6 +131,28 @@ pub const ENTITLEMENT_STATUS_COMMAND: &str = "entitlement_status";
 pub const ENTITLEMENT_CLEAR_TOKEN_COMMAND: &str = "entitlement_clear_token";
 pub const AD_SLOT_CONFIG_COMMAND: &str = "ad_slot_config";
 
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginStatusArgs {
+    pub plugin_id: String,
+}
+impl PluginStatusArgs {
+    pub const COMMAND: &'static str = "plugin_status";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInstallArgs {
+    pub plugin_id: String,
+    #[cfg_attr(feature = "ipc-contract", ts(optional = nullable))]
+    pub local_source_uri: Option<String>,
+}
+impl PluginInstallArgs {
+    pub const COMMAND: &'static str = "plugin_install";
+}
+
 impl OmniViewEngine {
     pub fn doc_close_args(&self, args: DocCloseArgs) -> Result<(), AppError> {
         self.doc_close(args.doc_id)
@@ -202,5 +226,13 @@ impl OmniViewEngine {
         args: EntitlementApplyTokenArgs,
     ) -> Result<EntitlementStatus, AppError> {
         self.entitlement_apply_token(&args.token_json)
+    }
+
+    pub fn plugin_status_args(&self, args: PluginStatusArgs) -> PluginStatus {
+        self.plugin_status(&args.plugin_id)
+    }
+
+    pub fn plugin_install_args(&self, args: PluginInstallArgs) -> Result<PluginStatus, AppError> {
+        self.plugin_install(&args.plugin_id, args.local_source_uri.as_deref())
     }
 }

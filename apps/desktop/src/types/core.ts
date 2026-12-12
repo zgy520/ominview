@@ -18,6 +18,8 @@ export type {
   DocBookmarkItem,
   EntitlementStatus,
   EntitlementTier,
+  PluginPolicy,
+  PluginStatus,
   RecentFileSummary,
 } from '../generated/core';
 
@@ -33,16 +35,6 @@ export interface AppErrorPayload {
   code: string;
   params: Record<string, unknown>;
   recoverable: boolean;
-}
-
-export interface PluginStatus {
-  plugin_id: string;
-  installed: boolean;
-  version: string | null;
-  abi_version: number | null;
-  policy: 'dynamic_download' | 'static_bundled' | 'host_native_bridge';
-  entry_ready: boolean;
-  sha256: string | null;
 }
 
 export type { EngineEvent as EngineEventPayload } from '../generated/core';

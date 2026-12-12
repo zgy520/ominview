@@ -8,14 +8,16 @@ use insights::extension::{
 use omniview_core::{
     AdSlotConfig, AnchorCoordinate, AppError, CancelToken, DocumentCapabilities, DocumentMetadata,
     EngineEvent, EntitlementStatus, EntitlementTier, ErrorCode, EventSink, FormFactor,
-    PlatformHost, PlatformKind, PluginPolicy, RecentFileSummary, ResourceUri, VfsProvider,
+    PlatformHost, PlatformKind, PluginPolicy, PluginStatus, RecentFileSummary, ResourceUri,
+    VfsProvider,
 };
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
-    DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, OmniViewEngine, PrefsGetArgs, PrefsSetArgs,
-    ProviderInvokeArgs, RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
-    ENTITLEMENT_STATUS_COMMAND,
+    DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, OmniViewEngine, PluginInstallArgs,
+    PluginStatusArgs, PrefsGetArgs, PrefsSetArgs, ProviderInvokeArgs, RequestCancelArgs,
+    AD_SLOT_CONFIG_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND, ENTITLEMENT_STATUS_COMMAND,
+    PDFIUM_PLUGIN_ID,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -689,6 +691,26 @@ fn samples() -> Value {
             consent_required: true,
             payload_ready: false,
         },
+        "pluginStatuses": [
+            PluginStatus {
+                plugin_id: PDFIUM_PLUGIN_ID.into(),
+                installed: true,
+                version: Some("chromium/8193".into()),
+                abi_version: Some(1),
+                policy: PluginPolicy::DynamicDownload,
+                entry_ready: true,
+                sha256: Some("c77f05e64e9f096bf2f1259cb0223510463c895232e4aa4eca210a4f5c972341".into()),
+            },
+            PluginStatus {
+                plugin_id: "omniview.viewer.uninstalled".into(),
+                installed: false,
+                version: None,
+                abi_version: None,
+                policy: PluginPolicy::StaticBundled,
+                entry_ready: false,
+                sha256: None,
+            },
+        ],
         "recentFiles": [
             RecentFileSummary { file_id: "known".into(), display_name: "中文.txt".into(), local_uri: "file:///contract/known.txt".into(), mime_or_ext: "txt".into(), file_size: Some(0), last_opened_at: 1_700_000_000 },
             RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
@@ -750,6 +772,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<EntitlementTier>(&cfg),
         declaration::<EntitlementStatus>(&cfg),
         declaration::<AdSlotConfig>(&cfg),
+        declaration::<PluginPolicy>(&cfg),
+        declaration::<PluginStatus>(&cfg),
         declaration::<DocCloseArgs>(&cfg),
         declaration::<DocSaveReadingStateArgs>(&cfg),
         declaration::<DocListRecentArgs>(&cfg),
@@ -761,6 +785,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<PrefsGetArgs>(&cfg),
         declaration::<PrefsSetArgs>(&cfg),
         declaration::<EntitlementApplyTokenArgs>(&cfg),
+        declaration::<PluginStatusArgs>(&cfg),
+        declaration::<PluginInstallArgs>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -819,6 +845,16 @@ fn outputs() -> BTreeMap<&'static str, String> {
             OmniViewEngine::entitlement_clear_token,
         ),
         core_noarg_infallible(&cfg, AD_SLOT_CONFIG_COMMAND, OmniViewEngine::ad_slot_config),
+        core_notification(
+            &cfg,
+            PluginStatusArgs::COMMAND,
+            OmniViewEngine::plugin_status_args,
+        ),
+        core_command(
+            &cfg,
+            PluginInstallArgs::COMMAND,
+            OmniViewEngine::plugin_install_args,
+        ),
     ]
     .concat();
     let command_names = [
@@ -839,6 +875,8 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("entitlementApplyToken", EntitlementApplyTokenArgs::COMMAND),
         ("entitlementClearToken", ENTITLEMENT_CLEAR_TOKEN_COMMAND),
         ("adSlotConfig", AD_SLOT_CONFIG_COMMAND),
+        ("pluginStatus", PluginStatusArgs::COMMAND),
+        ("pluginInstall", PluginInstallArgs::COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -1146,7 +1184,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let epub = format!("{HEADER}{epub_types}export type EpubActionMap = {{\n{epub_actions}}};\n");
-    let fixtures = format!("{HEADER}import type {{ AdSlotConfig, DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, EntitlementStatus, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\nimport type {{ EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse }} from './epub';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  epubInfo: EpubBookInfo;\n  epubChapterMeta: EpubChapterMeta;\n  epubResolvedLocation: EpubResolvedLocation;\n  epubSearch: EpubSearchResponse;\n  entitlementStatuses: EntitlementStatus[];\n  adSlotConfig: AdSlotConfig;\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let fixtures = format!("{HEADER}import type {{ AdSlotConfig, DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, EntitlementStatus, PluginStatus, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\nimport type {{ EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse }} from './epub';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  epubInfo: EpubBookInfo;\n  epubChapterMeta: EpubChapterMeta;\n  epubResolvedLocation: EpubResolvedLocation;\n  epubSearch: EpubSearchResponse;\n  entitlementStatuses: EntitlementStatus[];\n  adSlotConfig: AdSlotConfig;\n  pluginStatuses: PluginStatus[];\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
@@ -1325,6 +1363,18 @@ fn dispatch(
                 "byteLen": payload.bytes.len(),
             }))
         }
+        "contract.emit_plugin_events" => {
+            sink.emit(EngineEvent::PluginDownloadProgress {
+                plugin_id: PDFIUM_PLUGIN_ID.into(),
+                received_bytes: 512,
+                total_bytes: Some(1024),
+            });
+            sink.emit(EngineEvent::PluginCrashed {
+                plugin_id: PDFIUM_PLUGIN_ID.into(),
+                doc_id: 9,
+            });
+            Ok(Value::Null)
+        }
         RequestCancelArgs::COMMAND => {
             engine.request_cancel_args(serde_json::from_value(args).map_err(invalid)?);
             Ok(Value::Null)
@@ -1406,6 +1456,14 @@ fn dispatch(
             serde_json::to_value(engine.entitlement_clear_token()?).map_err(invalid)
         }
         AD_SLOT_CONFIG_COMMAND => serde_json::to_value(engine.ad_slot_config()).map_err(invalid),
+        PluginStatusArgs::COMMAND => serde_json::to_value(
+            engine.plugin_status_args(serde_json::from_value(args).map_err(invalid)?),
+        )
+        .map_err(invalid),
+        PluginInstallArgs::COMMAND => serde_json::to_value(
+            engine.plugin_install_args(serde_json::from_value(args).map_err(invalid)?)?,
+        )
+        .map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }
@@ -2065,6 +2123,23 @@ fn serve() -> Result<(), Box<dyn Error>> {
         "entitlementGraceToken".into(),
         json!(r#"{"sub": "contract-qa", "tier": "pro_ai_addon", "issued_at": 1700000000, "expires_at": 1700000001, "grace_until": 4102444800, "features": ["ai_summary"], "signature": "1cc1f03cdde4f9e500efd5c905d4565695fc6f0dd170237ba2228893bf0e3e167ff97901f1ae74a99bea99e2e26e5b372a0b9d87e3a4d5dbe7e9b93c4de9c90a"}"#),
     );
+    let bad_plugin_path = sandbox.0.join("corrupted-plugin.dll");
+    fs::write(&bad_plugin_path, b"not-a-verified-plugin-binary")?;
+    fixtures.insert(
+        "pluginBadSourceUri".into(),
+        json!(omniview_vfs::uri_from_local_path(&bad_plugin_path)?),
+    );
+    if let Some(res_dir) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .map(|root| root.join("apps/desktop/src-tauri/resources/pdfium.dll"))
+        .filter(|p| p.is_file())
+    {
+        fixtures.insert(
+            "pdfiumDllUri".into(),
+            json!(omniview_vfs::uri_from_local_path(&res_dir)?),
+        );
+    }
     let sink = Arc::new(Sink::default());
     let mut engine = Some(omniview_wiring::create_desktop_engine(
         host.clone(),
@@ -2404,5 +2479,38 @@ mod tests {
             offline_grace_active: true,
         };
         assert_eq!(serde_json::to_value(&ent).unwrap()["tier"], "pro_ai_addon");
+    }
+
+    #[test]
+    fn plugin_contracts_match_serde() {
+        let st_args: PluginStatusArgs =
+            serde_json::from_value(json!({"pluginId": PDFIUM_PLUGIN_ID})).unwrap();
+        assert_eq!(st_args.plugin_id, PDFIUM_PLUGIN_ID);
+        assert!(serde_json::from_value::<PluginStatusArgs>(json!({"plugin_id": "x"})).is_err());
+
+        let omitted: PluginInstallArgs =
+            serde_json::from_value(json!({"pluginId": PDFIUM_PLUGIN_ID})).unwrap();
+        assert!(omitted.local_source_uri.is_none());
+        let explicit_null: PluginInstallArgs = serde_json::from_value(json!({
+            "pluginId": PDFIUM_PLUGIN_ID,
+            "localSourceUri": null
+        }))
+        .unwrap();
+        assert!(explicit_null.local_source_uri.is_none());
+
+        let st = PluginStatus {
+            plugin_id: PDFIUM_PLUGIN_ID.into(),
+            installed: false,
+            version: None,
+            abi_version: None,
+            policy: PluginPolicy::HostNativeBridge,
+            entry_ready: false,
+            sha256: None,
+        };
+        let st_json = serde_json::to_value(&st).unwrap();
+        assert_eq!(st_json["policy"], "host_native_bridge");
+        assert_eq!(st_json["version"], Value::Null);
+        assert_eq!(st_json["abi_version"], Value::Null);
+        assert_eq!(st_json["sha256"], Value::Null);
     }
 }

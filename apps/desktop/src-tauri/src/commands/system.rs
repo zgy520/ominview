@@ -2,7 +2,10 @@ use crate::shell::{launch_external_url, launch_reveal_in_file_manager};
 use crate::state::{release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL};
 use crate::tray::{self, TrayLabels};
 use omniview_core::{AdSlotConfig, AppError, EntitlementStatus};
-use omniview_engine::{EntitlementApplyTokenArgs, PluginStatus, PrefsGetArgs, PrefsSetArgs};
+use omniview_engine::{
+    EntitlementApplyTokenArgs, PluginInstallArgs, PluginStatus, PluginStatusArgs, PrefsGetArgs,
+    PrefsSetArgs,
+};
 use omniview_vfs::uri_from_local_path;
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -12,7 +15,10 @@ pub(crate) async fn plugin_status(
     state: State<'_, AppState>,
     plugin_id: String,
 ) -> Result<PluginStatus, AppError> {
-    spawn_engine(&state, move |engine| Ok(engine.plugin_status(&plugin_id))).await
+    spawn_engine(&state, move |engine| {
+        Ok(engine.plugin_status_args(PluginStatusArgs { plugin_id }))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -22,7 +28,10 @@ pub(crate) async fn plugin_install(
     local_source_uri: Option<String>,
 ) -> Result<PluginStatus, AppError> {
     spawn_engine(&state, move |engine| {
-        engine.plugin_install(&plugin_id, local_source_uri.as_deref())
+        engine.plugin_install_args(PluginInstallArgs {
+            plugin_id,
+            local_source_uri,
+        })
     })
     .await
 }

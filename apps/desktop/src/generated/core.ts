@@ -32,6 +32,10 @@ export type EntitlementStatus = { tier: EntitlementTier, offline_grace_active: b
 
 export type AdSlotConfig = { enabled: boolean, delay_ms: number, consent_required: boolean, payload_ready: boolean, };
 
+export type PluginPolicy = "dynamic_download" | "static_bundled" | "host_native_bridge";
+
+export type PluginStatus = { plugin_id: string, installed: boolean, version: string | null, abi_version: number | null, policy: PluginPolicy, entry_ready: boolean, sha256: string | null, };
+
 export type DocCloseArgs = { docId: number, };
 
 export type DocSaveReadingStateArgs = { docId: number, anchor?: AnchorCoordinate | null, zoomScale: number, viewState?: JsonValue | null, };
@@ -54,6 +58,10 @@ export type PrefsSetArgs = { key: string, value: JsonValue, };
 
 export type EntitlementApplyTokenArgs = { tokenJson: string, };
 
+export type PluginStatusArgs = { pluginId: string, };
+
+export type PluginInstallArgs = { pluginId: string, localSourceUri?: string | null, };
+
 export type CoreCommandMap = {
   "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
   "doc_close": { request: DocCloseArgs; response: null };
@@ -70,6 +78,8 @@ export type CoreCommandMap = {
   "entitlement_apply_token": { request: EntitlementApplyTokenArgs; response: EntitlementStatus };
   "entitlement_clear_token": { request: undefined; response: EntitlementStatus };
   "ad_slot_config": { request: undefined; response: AdSlotConfig };
+  "plugin_status": { request: PluginStatusArgs; response: PluginStatus };
+  "plugin_install": { request: PluginInstallArgs; response: PluginStatus };
 };
 export const CORE_COMMANDS = {
   docOpen: "doc_open",
@@ -89,4 +99,6 @@ export const CORE_COMMANDS = {
   entitlementApplyToken: "entitlement_apply_token",
   entitlementClearToken: "entitlement_clear_token",
   adSlotConfig: "ad_slot_config",
+  pluginStatus: "plugin_status",
+  pluginInstall: "plugin_install",
 } as const;

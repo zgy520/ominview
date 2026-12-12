@@ -9,6 +9,7 @@ import type {
   DocOpenResponse,
   EntitlementStatus,
   JsonValue,
+  PluginStatus,
   RecentFileSummary,
 } from '../../generated/core';
 import type { ImageDocumentInfo, ImageExifMetadata, ImageSiblingItem } from '../../generated/image';
@@ -409,4 +410,35 @@ export function checkSystemAndEntitlementContractTypes(
   const missingPayloadReady: AdSlotConfig = { ...adSlot, payload_ready: undefined };
   void prefWritten; void entStatus; void entApplied; void entCleared; void adConfig;
   void unsafePref; void badTier; void missingPayloadReady;
+}
+
+export function checkPluginContractTypes(status: PluginStatus): void {
+  const st: Promise<PluginStatus> = invokeCoreCommand('plugin_status', {
+    pluginId: 'omniview.viewer.pdfium',
+  });
+  const installedOmitted: Promise<PluginStatus> = invokeCoreCommand('plugin_install', {
+    pluginId: 'omniview.viewer.pdfium',
+  });
+  const installedNull: Promise<PluginStatus> = invokeCoreCommand('plugin_install', {
+    pluginId: 'omniview.viewer.pdfium',
+    localSourceUri: null,
+  });
+  const installedUri: Promise<PluginStatus> = invokeCoreCommand('plugin_install', {
+    pluginId: 'omniview.viewer.pdfium',
+    localSourceUri: 'file:///D:/plugins/pdfium.dll',
+  });
+  // @ts-expect-error plugin_status uses camelCase pluginId field
+  invokeCoreCommand('plugin_status', { plugin_id: 'omniview.viewer.pdfium' });
+  // @ts-expect-error plugin_install uses camelCase localSourceUri field
+  invokeCoreCommand('plugin_install', { pluginId: 'x', local_source_uri: null });
+  // @ts-expect-error version is nullable but always serialized in PluginStatus
+  const missingVersion: PluginStatus = { ...status, version: undefined };
+  // @ts-expect-error abi_version is nullable but always serialized in PluginStatus
+  const missingAbi: PluginStatus = { ...status, abi_version: undefined };
+  // @ts-expect-error sha256 is nullable but always serialized in PluginStatus
+  const missingSha: PluginStatus = { ...status, sha256: undefined };
+  // @ts-expect-error PluginPolicy is a closed generated union
+  const badPolicy: PluginStatus = { ...status, policy: 'remote_eval' };
+  void st; void installedOmitted; void installedNull; void installedUri;
+  void missingVersion; void missingAbi; void missingSha; void badPolicy;
 }
