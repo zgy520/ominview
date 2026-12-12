@@ -98,7 +98,12 @@ pub(crate) fn open_attachment_in_dir(
     let payload =
         engine.read_doc_asset(args.doc_id, &format!("attachment/{}", args.index), None, 0)?;
     let (safe_name, bytes) = decode_attachment_payload(&payload.bytes)?;
-    let dir = base_temp_dir.join(format!("doc-{}-att-{}", args.doc_id, args.index));
+    let dir = base_temp_dir.join(format!(
+        "pid-{}-doc-{}-att-{}",
+        std::process::id(),
+        args.doc_id,
+        args.index
+    ));
     std::fs::create_dir_all(&dir)
         .map_err(|e| AppError::internal(format!("create attachment temp dir: {e}")))?;
     let target = dir.join(&safe_name);
@@ -106,6 +111,34 @@ pub(crate) fn open_attachment_in_dir(
         .map_err(|e| AppError::internal(format!("write temp attachment: {e}")))?;
     let uri = uri_from_local_path(&target)?;
     Ok((dir, uri.as_str().to_string()))
+}
+
+pub(crate) fn sweep_stale_attachment_dirs(base_temp_dir: &Path, current_pid: u32) {
+    let Ok(entries) = std::fs::read_dir(base_temp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(ToString::to_string) else {
+            continue;
+        };
+        let is_stale = if name.starts_with("doc-") {
+            true
+        } else if let Some(rest) = name.strip_prefix("pid-") {
+            rest.split('-')
+                .next()
+                .and_then(|pid_str| pid_str.parse::<u32>().ok())
+                .is_some_and(|pid| pid != current_pid)
+        } else {
+            false
+        };
+        if is_stale {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
 }
 
 pub(crate) fn record_attachment_temp_dir(
@@ -146,7 +179,10 @@ where
     let title = info["title"].as_str().unwrap_or("Document").to_string();
     let page_count = info["page_count"].as_u64().unwrap_or(0) as u32;
     let doc_id = args.doc_id;
-    let mut render_page = |p_idx: u32, max_dim: u32, _cancel: &CancelToken| {
+    let mut render_page = |p_idx: u32, max_dim: u32, cancel: &CancelToken| {
+        if cancel.is_cancelled() {
+            return Err(AppError::internal("print cancelled"));
+        }
         let asset = engine.read_doc_asset(
             doc_id,
             &format!("print/page/{p_idx}"),
@@ -275,5 +311,32 @@ mod tests {
         truncated_bgra.extend_from_slice(&2u32.to_le_bytes());
         truncated_bgra.extend_from_slice(&[0u8; 12]);
         assert!(decode_print_page_payload(&truncated_bgra).is_err());
+    }
+
+    #[test]
+    fn sweeps_legacy_and_stale_pid_attachment_temp_dirs_only() {
+        let root = std::env::temp_dir().join(format!(
+            "omniview-att-sweep-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let legacy = root.join("doc-1-att-0");
+        let stale = root.join("pid-999999-doc-2-att-0");
+        let current = root.join("pid-4242-doc-3-att-1");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(legacy.join("old.txt"), b"x").unwrap();
+        std::fs::write(stale.join("stale.txt"), b"y").unwrap();
+        std::fs::write(current.join("live.txt"), b"z").unwrap();
+
+        sweep_stale_attachment_dirs(&root, 4242);
+
+        assert!(!legacy.exists());
+        assert!(!stale.exists());
+        assert!(current.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

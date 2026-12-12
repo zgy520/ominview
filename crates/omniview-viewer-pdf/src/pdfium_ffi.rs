@@ -1,4 +1,5 @@
 use crate::link_repair::RawExtractedLink;
+use crate::pdfium_guards::{AnnotGuard, BitmapGuard, PageGuard, TextPageGuard};
 use crate::scheduler::{PdfiumScheduler, RenderPriority};
 use crate::session::{
     PdfAttachmentItem, PdfContentBox, PdfDocumentMetadata, PdfLinkTarget, PdfOutlineItem,
@@ -208,16 +209,16 @@ struct FsRectF {
 }
 
 type FpdfDocument = *mut c_void;
-type FpdfPage = *mut c_void;
-type FpdfBitmap = *mut c_void;
-type FpdfTextPage = *mut c_void;
+pub(crate) type FpdfPage = *mut c_void;
+pub(crate) type FpdfBitmap = *mut c_void;
+pub(crate) type FpdfTextPage = *mut c_void;
 type FpdfSchHandle = *mut c_void;
 type FpdfBookmark = *mut c_void;
 type FpdfDest = *mut c_void;
 type FpdfAction = *mut c_void;
 type FpdfLink = *mut c_void;
-type FpdfFormHandle = *mut c_void;
-type FpdfAnnotation = *mut c_void;
+pub(crate) type FpdfFormHandle = *mut c_void;
+pub(crate) type FpdfAnnotation = *mut c_void;
 type FpdfAttachment = *mut c_void;
 
 const FPDF_ANNOT_TEXT: c_int = 1;
@@ -954,6 +955,16 @@ impl PdfiumDoc {
                         unsafe { after_load(page, self.form_handle) };
                     }
                 }
+                let _page_guard = PageGuard::with_form(
+                    page,
+                    a.close_page,
+                    if form_active {
+                        a.form_on_before_close_page
+                    } else {
+                        None
+                    },
+                    self.form_handle,
+                );
 
                 let w_pt = unsafe { (a.get_page_width_f)(page) }.max(1.0);
                 let h_pt = unsafe { (a.get_page_height_f)(page) }.max(1.0);
@@ -963,14 +974,9 @@ impl PdfiumDoc {
 
                 let bmp = unsafe { (a.bitmap_create)(bmp_w as c_int, bmp_h as c_int, 1) };
                 if bmp.is_null() {
-                    if form_active {
-                        if let Some(before_close) = a.form_on_before_close_page {
-                            unsafe { before_close(page, self.form_handle) };
-                        }
-                    }
-                    unsafe { (a.close_page)(page) };
                     return Err(AppError::internal("FPDFBitmap_Create failed for print"));
                 }
+                let _bmp_guard = BitmapGuard::new(bmp, a.bitmap_destroy);
 
                 unsafe {
                     (a.bitmap_fill_rect)(bmp, 0, 0, bmp_w as c_int, bmp_h as c_int, 0xFFFF_FFFF);
@@ -1012,14 +1018,6 @@ impl PdfiumDoc {
                         bgra[y * row_len..(y + 1) * row_len].copy_from_slice(src);
                     }
                 }
-
-                unsafe { (a.bitmap_destroy)(bmp) };
-                if form_active {
-                    if let Some(before_close) = a.form_on_before_close_page {
-                        unsafe { before_close(page, self.form_handle) };
-                    }
-                }
-                unsafe { (a.close_page)(page) };
 
                 Ok(PdfRenderedPrintPage {
                     width: bmp_w,
@@ -1063,12 +1061,13 @@ impl PdfiumDoc {
                 if page.is_null() {
                     return Err(AppError::invalid_uri(&format!("pdf page={page_index}")));
                 }
+                let _page_guard = PageGuard::new(page, a.close_page);
 
                 let w_pt = unsafe { (a.get_page_width_f)(page) }.max(1.0);
                 let h_pt = unsafe { (a.get_page_height_f)(page) }.max(1.0);
                 let mut links = Vec::new();
                 let mut start_pos: c_int = 0;
-                let mut text_page: FpdfTextPage = std::ptr::null_mut();
+                let mut text_page_guard: Option<TextPageGuard> = None;
                 let mut text_loaded = false;
                 let mut u16_buf: Vec<u16> = Vec::new();
                 let mut dest_cache = DestPageCache::new(&[]);
@@ -1097,13 +1096,16 @@ impl PdfiumDoc {
 
                     let label_text = if matches!(target, PdfLinkTarget::InternalPage { .. }) {
                         if !text_loaded {
-                            text_page = unsafe { (a.text_load_page)(page) };
+                            let tp = unsafe { (a.text_load_page)(page) };
+                            if !tp.is_null() {
+                                text_page_guard = Some(TextPageGuard::new(tp, a.text_close_page));
+                            }
                             text_loaded = true;
                         }
-                        if !text_page.is_null() {
+                        if let Some(ref tp_guard) = text_page_guard {
                             read_bounded_link_text(
                                 a,
-                                text_page,
+                                tp_guard.as_ptr(),
                                 f64::from(left_pt) - 1.0,
                                 f64::from(top_pt) + 1.0,
                                 f64::from(right_pt) + 1.0,
@@ -1149,10 +1151,6 @@ impl PdfiumDoc {
                 }
 
                 dest_cache.close_all(a);
-                if !text_page.is_null() {
-                    unsafe { (a.text_close_page)(text_page) };
-                }
-                unsafe { (a.close_page)(page) };
                 Ok(links)
             },
             &self.api,
@@ -1193,6 +1191,7 @@ impl PdfiumDoc {
                 if page.is_null() {
                     return Err(AppError::invalid_uri(&format!("pdf page={page_index}")));
                 }
+                let _page_guard = PageGuard::new(page, a.close_page);
                 let w_pt = f64::from(unsafe { (a.get_page_width_f)(page) }.max(1.0));
                 let h_pt = f64::from(unsafe { (a.get_page_height_f)(page) }.max(1.0));
                 let count = unsafe { get_count(page) }.clamp(0, 500);
@@ -1206,24 +1205,24 @@ impl PdfiumDoc {
                     if annot.is_null() {
                         continue;
                     }
-                    let subtype = unsafe { get_subtype(annot) };
+                    let annot_guard = AnnotGuard::new(annot, close_annot);
+                    let subtype = unsafe { get_subtype(annot_guard.as_ptr()) };
                     if subtype == FPDF_ANNOT_LINK
                         || subtype == FPDF_ANNOT_WIDGET
                         || subtype == FPDF_ANNOT_POPUP
                     {
-                        unsafe { close_annot(annot) };
                         continue;
                     }
-                    let contents = read_annot_string(get_str, annot, c"Contents");
-                    let Some(contents) = contents else {
-                        unsafe { close_annot(annot) };
+                    let Some(contents) =
+                        read_annot_string(get_str, annot_guard.as_ptr(), c"Contents")
+                    else {
                         continue;
                     };
                     let mut rect = FsRectF::default();
-                    let has_rect = unsafe { get_rect(annot, &mut rect) } != 0;
-                    let author = read_annot_string(get_str, annot, c"T");
-                    let modified_date = read_annot_string(get_str, annot, c"M");
-                    unsafe { close_annot(annot) };
+                    let has_rect = unsafe { get_rect(annot_guard.as_ptr(), &mut rect) } != 0;
+                    let author = read_annot_string(get_str, annot_guard.as_ptr(), c"T");
+                    let modified_date = read_annot_string(get_str, annot_guard.as_ptr(), c"M");
+                    drop(annot_guard);
 
                     if !has_rect {
                         continue;
@@ -1262,7 +1261,6 @@ impl PdfiumDoc {
                     });
                 }
 
-                unsafe { (a.close_page)(page) };
                 Ok(out)
             },
             &self.api,
@@ -1347,6 +1345,16 @@ impl PdfiumDoc {
                         unsafe { after_load(page, self.form_handle) };
                     }
                 }
+                let _page_guard = PageGuard::with_form(
+                    page,
+                    a.close_page,
+                    if form_active {
+                        a.form_on_before_close_page
+                    } else {
+                        None
+                    },
+                    self.form_handle,
+                );
 
                 let raw_w_pt = unsafe { (a.get_page_width_f)(page) }.max(1.0);
                 let raw_h_pt = unsafe { (a.get_page_height_f)(page) }.max(1.0);
@@ -1411,14 +1419,9 @@ impl PdfiumDoc {
 
                 let bmp = unsafe { (a.bitmap_create)(bmp_w as c_int, bmp_h as c_int, 1) };
                 if bmp.is_null() {
-                    if form_active {
-                        if let Some(before_close) = a.form_on_before_close_page {
-                            unsafe { before_close(page, self.form_handle) };
-                        }
-                    }
-                    unsafe { (a.close_page)(page) };
                     return Err(AppError::internal("FPDFBitmap_Create failed"));
                 }
+                let _bmp_guard = BitmapGuard::new(bmp, a.bitmap_destroy);
 
                 unsafe {
                     (a.bitmap_fill_rect)(bmp, 0, 0, bmp_w as c_int, bmp_h as c_int, 0xFFFF_FFFF);
@@ -1471,15 +1474,6 @@ impl PdfiumDoc {
                     bgra_out.resize(row_bgra_len * (bmp_h as usize), 255);
                 }
 
-                unsafe {
-                    (a.bitmap_destroy)(bmp);
-                    if form_active {
-                        if let Some(before_close) = a.form_on_before_close_page {
-                            before_close(page, self.form_handle);
-                        }
-                    }
-                    (a.close_page)(page);
-                }
                 Ok((bmp_w, bmp_h, bgra_out))
             },
             &self.api,
@@ -1560,14 +1554,9 @@ impl PdfiumDoc {
 
                 let bmp = unsafe { (a.bitmap_create)(bmp_w as c_int, bmp_h as c_int, 1) };
                 if bmp.is_null() {
-                    if form_active {
-                        if let Some(before_close) = a.form_on_before_close_page {
-                            unsafe { before_close(page, self.form_handle) };
-                        }
-                    }
-                    unsafe { (a.close_page)(page) };
                     return Ok(PdfContentBox::full());
                 }
+                let _bmp_guard = BitmapGuard::new(bmp, a.bitmap_destroy);
 
                 unsafe {
                     (a.bitmap_fill_rect)(bmp, 0, 0, bmp_w as c_int, bmp_h as c_int, 0xFFFF_FFFF);
@@ -1637,16 +1626,6 @@ impl PdfiumDoc {
                     }
                 }
 
-                unsafe {
-                    (a.bitmap_destroy)(bmp);
-                    if form_active {
-                        if let Some(before_close) = a.form_on_before_close_page {
-                            before_close(page, self.form_handle);
-                        }
-                    }
-                    (a.close_page)(page);
-                }
-
                 if !found || max_x <= min_x || max_y <= min_y {
                     return Ok(PdfContentBox::full());
                 }
@@ -1692,14 +1671,15 @@ impl PdfiumDoc {
                 if page.is_null() {
                     return Err(AppError::invalid_uri(&format!("pdf page={page_index}")));
                 }
+                let _page_guard = PageGuard::new(page, a.close_page);
                 let w_pt = f64::from(unsafe { (a.get_page_width_f)(page) }.max(1.0));
                 let h_pt = f64::from(unsafe { (a.get_page_height_f)(page) }.max(1.0));
                 let angle_deg = page_intrinsic_rotation_deg(a, page);
                 let text_page = unsafe { (a.text_load_page)(page) };
                 if text_page.is_null() {
-                    unsafe { (a.close_page)(page) };
                     return Ok(Vec::new());
                 }
+                let _text_guard = TextPageGuard::new(text_page, a.text_close_page);
 
                 let char_count = unsafe { (a.text_count_chars)(text_page) };
                 let spans = if char_count > 0 {
@@ -1730,10 +1710,6 @@ impl PdfiumDoc {
                     Vec::new()
                 };
 
-                unsafe {
-                    (a.text_close_page)(text_page);
-                    (a.close_page)(page);
-                }
                 Ok(spans)
             },
             &self.api,
@@ -1781,10 +1757,12 @@ impl PdfiumDoc {
                     if page.is_null() {
                         return Ok(found);
                     }
+                    let _page_guard = PageGuard::new(page, a.close_page);
                     let w_pt = f64::from(unsafe { (a.get_page_width_f)(page) }.max(1.0));
                     let h_pt = f64::from(unsafe { (a.get_page_height_f)(page) }.max(1.0));
                     let text_page = unsafe { (a.text_load_page)(page) };
                     if !text_page.is_null() {
+                        let _text_guard = TextPageGuard::new(text_page, a.text_close_page);
                         let sch =
                             unsafe { (a.text_find_start)(text_page, query_u16.as_ptr(), flags, 0) };
                         if !sch.is_null() {
@@ -1822,9 +1800,7 @@ impl PdfiumDoc {
                             }
                             unsafe { (a.text_find_close)(sch) };
                         }
-                        unsafe { (a.text_close_page)(text_page) };
                     }
-                    unsafe { (a.close_page)(page) };
                     Ok(found)
                 },
                 &self.api,
@@ -1935,10 +1911,12 @@ impl PdfiumDoc {
                     if page.is_null() {
                         return Ok((found, 0));
                     }
+                    let _page_guard = PageGuard::new(page, a.close_page);
                     let w_pt = f64::from(unsafe { (a.get_page_width_f)(page) }.max(1.0));
                     let h_pt = f64::from(unsafe { (a.get_page_height_f)(page) }.max(1.0));
                     let text_page = unsafe { (a.text_load_page)(page) };
                     if !text_page.is_null() {
+                        let _text_guard = TextPageGuard::new(text_page, a.text_close_page);
                         let total_chars = unsafe { (a.text_count_chars)(text_page) }.max(0);
                         char_count = total_chars as usize;
                         let sch =
@@ -1996,9 +1974,7 @@ impl PdfiumDoc {
                             }
                             unsafe { (a.text_find_close)(sch) };
                         }
-                        unsafe { (a.text_close_page)(text_page) };
                     }
-                    unsafe { (a.close_page)(page) };
                     Ok((found, char_count))
                 },
                 &self.api,
@@ -2142,6 +2118,35 @@ fn read_attachment_string(api: &PdfiumApi, att: FpdfAttachment, key_nul: &[u8]) 
     }
 }
 
+fn is_windows_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub(crate) fn sanitize_attachment_filename(raw: &str, index: u32) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
     let cleaned: String = base
@@ -2158,6 +2163,8 @@ pub(crate) fn sanitize_attachment_filename(raw: &str, index: u32) -> String {
     let trimmed = cleaned.trim_matches(['.', ' ']);
     if trimmed.is_empty() {
         format!("attachment-{}.bin", index + 1)
+    } else if is_windows_reserved_device_name(trimmed) {
+        format!("_{trimmed}").chars().take(160).collect()
     } else {
         trimmed.chars().take(160).collect()
     }
@@ -3180,5 +3187,22 @@ mod tests {
         assert_eq!(trim_unpaired_surrogates(&units[2..]), &[0x0042]);
         // Intact surrogate pair stays untouched.
         assert_eq!(trim_unpaired_surrogates(&units), &units);
+    }
+
+    #[test]
+    fn prefixes_windows_reserved_device_names_in_attachments() {
+        assert_eq!(sanitize_attachment_filename("CON", 0), "_CON");
+        assert_eq!(sanitize_attachment_filename("con.txt", 0), "_con.txt");
+        assert_eq!(sanitize_attachment_filename("NUL.pdf", 0), "_NUL.pdf");
+        assert_eq!(sanitize_attachment_filename("com1.csv", 0), "_com1.csv");
+        assert_eq!(sanitize_attachment_filename("LPT9", 0), "_LPT9");
+        assert_eq!(
+            sanitize_attachment_filename("../../evil\\aux.pdf", 0),
+            "_aux.pdf"
+        );
+        assert_eq!(
+            sanitize_attachment_filename("console.txt", 0),
+            "console.txt"
+        );
     }
 }

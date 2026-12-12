@@ -9,12 +9,25 @@ fn empty_404() -> Response<Vec<u8>> {
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+fn is_internal_only_asset_path(path: &str) -> bool {
+    let trimmed = path.trim_start_matches('/');
+    let mut segs = trimmed.split('/');
+    matches!(
+        (segs.next(), segs.next(), segs.next()),
+        (Some("pdf"), Some(doc_id), Some("print" | "attachment")) if !doc_id.is_empty()
+    )
+}
+
 pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
     let path = request.uri().path().to_string();
+    if is_internal_only_asset_path(&path) {
+        responder.respond(empty_404());
+        return;
+    }
     let query = request.uri().query().map(ToString::to_string);
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
@@ -143,7 +156,18 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::{epub_cache_control, parse_byte_range};
+    use super::{epub_cache_control, is_internal_only_asset_path, parse_byte_range};
+
+    #[test]
+    fn blocks_internal_pdf_print_and_attachment_protocol_routes() {
+        assert!(is_internal_only_asset_path("/pdf/1/print/page/0"));
+        assert!(is_internal_only_asset_path("/pdf/1/attachment/0"));
+        assert!(is_internal_only_asset_path("pdf/42/attachment/2"));
+
+        assert!(!is_internal_only_asset_path("/pdf/1/page/0"));
+        assert!(!is_internal_only_asset_path("/image/1/full"));
+        assert!(!is_internal_only_asset_path("/pdf//attachment/0"));
+    }
 
     #[test]
     fn never_caches_chapter_parts() {

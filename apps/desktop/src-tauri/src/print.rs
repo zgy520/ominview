@@ -43,6 +43,51 @@ pub fn compute_fit_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (i32,
     (x, y, out_w, out_h)
 }
 
+/// Returns true when a source page has opposite orientation to the printer paper and rotating 90° improves fit.
+pub fn should_auto_rotate_for_paper(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> bool {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return false;
+    }
+    let long = u64::from(src_w.max(src_h));
+    let short = u64::from(src_w.min(src_h));
+    if long * 20 <= short * 21 {
+        return false;
+    }
+    let dst_long = u64::from(dst_w.max(dst_h));
+    let dst_short = u64::from(dst_w.min(dst_h));
+    if dst_long * 20 <= dst_short * 21 {
+        return false;
+    }
+    (src_w > src_h) != (dst_w > dst_h)
+}
+
+/// Rotates a top-down BGRA raster buffer 90 degrees clockwise.
+pub fn rotate_bgra_90_cw(page: &PrintRasterPage) -> PrintRasterPage {
+    let expected = (page.width as usize)
+        .checked_mul(page.height as usize)
+        .and_then(|px| px.checked_mul(4));
+    if page.width == 0 || page.height == 0 || expected != Some(page.bgra.len()) {
+        return page.clone();
+    }
+    let src_w = page.width as usize;
+    let src_h = page.height as usize;
+    let dst_w = src_h;
+    let mut out = vec![0u8; page.bgra.len()];
+    for y in 0..src_h {
+        let dst_x = src_h - 1 - y;
+        for x in 0..src_w {
+            let src_off = (y * src_w + x) * 4;
+            let dst_off = (x * dst_w + dst_x) * 4;
+            out[dst_off..dst_off + 4].copy_from_slice(&page.bgra[src_off..src_off + 4]);
+        }
+    }
+    PrintRasterPage {
+        width: page.height,
+        height: page.width,
+        bgra: out,
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn show_print_dialog_and_print<F>(
     doc_title: &str,
@@ -85,7 +130,10 @@ where
 
 #[cfg(target_os = "windows")]
 mod win32 {
-    use super::{compute_fit_rect, PdfPrintResult, PrintRasterPage};
+    use super::{
+        compute_fit_rect, rotate_bgra_90_cw, should_auto_rotate_for_paper, PdfPrintResult,
+        PrintRasterPage,
+    };
     use omniview_core::{AppError, CancelToken};
     use std::ffi::c_void;
 
@@ -295,13 +343,24 @@ mod win32 {
 
         for _copy in 0..copies {
             for p_idx in start_idx..=end_idx_inclusive {
-                let rendered = match render_page(p_idx, render_max_dim, &cancel) {
+                if cancel.is_cancelled() {
+                    unsafe { AbortDoc(guard.hdc) };
+                    return Err(AppError::internal("print cancelled"));
+                }
+                let mut rendered = match render_page(p_idx, render_max_dim, &cancel) {
                     Ok(r) => r,
                     Err(e) => {
                         unsafe { AbortDoc(guard.hdc) };
                         return Err(e);
                     }
                 };
+                if cancel.is_cancelled() {
+                    unsafe { AbortDoc(guard.hdc) };
+                    return Err(AppError::internal("print cancelled"));
+                }
+                if should_auto_rotate_for_paper(rendered.width, rendered.height, phys_w, phys_h) {
+                    rendered = rotate_bgra_90_cw(&rendered);
+                }
                 if unsafe { StartPage(guard.hdc) } <= 0 {
                     unsafe { AbortDoc(guard.hdc) };
                     return Err(AppError::internal("Windows StartPage failed"));
@@ -381,5 +440,36 @@ mod tests {
         // Landscape page into portrait printer area -> centered vertically
         let (x2, y2, w2, h2) = compute_fit_rect(800, 400, 800, 1200);
         assert_eq!((x2, y2, w2, h2), (0, 400, 800, 400));
+    }
+
+    #[test]
+    fn detects_opposite_orientation_and_rotates_bgra_90_cw_cleanly() {
+        assert!(should_auto_rotate_for_paper(1200, 800, 800, 1200));
+        assert!(should_auto_rotate_for_paper(800, 1200, 1200, 800));
+        assert!(!should_auto_rotate_for_paper(800, 1200, 800, 1200));
+        assert!(!should_auto_rotate_for_paper(1000, 1000, 800, 1200));
+        assert!(!should_auto_rotate_for_paper(0, 800, 800, 1200));
+
+        // 2x3 image (pixels 1..=6 in row-major order) -> 3x2 rotated CW:
+        // top row becomes [p(0,2)=5, p(0,1)=3, p(0,0)=1]
+        // bottom row becomes [p(1,2)=6, p(1,1)=4, p(1,0)=2]
+        let px = |id: u8| [id, id + 10, id + 20, 255];
+        let mut bgra = Vec::new();
+        for id in 1..=6 {
+            bgra.extend_from_slice(&px(id));
+        }
+        let page = PrintRasterPage {
+            width: 2,
+            height: 3,
+            bgra,
+        };
+        let rot1 = rotate_bgra_90_cw(&page);
+        assert_eq!((rot1.width, rot1.height), (3, 2));
+        let expected: Vec<u8> = [5, 3, 1, 6, 4, 2].into_iter().flat_map(px).collect();
+        assert_eq!(rot1.bgra, expected);
+
+        let rot4 = rotate_bgra_90_cw(&rotate_bgra_90_cw(&rotate_bgra_90_cw(&rot1)));
+        assert_eq!((rot4.width, rot4.height), (page.width, page.height));
+        assert_eq!(rot4.bgra, page.bgra);
     }
 }

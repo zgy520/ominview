@@ -94,6 +94,10 @@ pub fn run() {
         )
         .register_asynchronous_uri_scheme_protocol("omniview-epub", protocols::handle_epub_protocol)
         .setup(|app| {
+            commands::pdf::sweep_stale_attachment_dirs(
+                &std::env::temp_dir().join("omniview-attachments"),
+                std::process::id(),
+            );
             let handle = app.handle().clone();
             let host = Arc::new(
                 WindowsDesktopHost::from_app(&handle)

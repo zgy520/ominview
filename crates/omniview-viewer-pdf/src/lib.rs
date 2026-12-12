@@ -1,5 +1,6 @@
 pub mod link_repair;
 pub mod pdfium_ffi;
+mod pdfium_guards;
 pub mod precheck;
 pub mod provider;
 pub mod scheduler;
