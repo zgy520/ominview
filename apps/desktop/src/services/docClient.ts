@@ -34,6 +34,10 @@ export const docClient = {
     await invokeCoreCommand(CORE_COMMANDS.docClose, { docId });
   },
 
+  /**
+   * Dynamic plugin-extension document action outlet. Built-in viewers must use
+   * `invokeDocumentAction` from `contractClient.ts` instead of calling this directly.
+   */
   async docInvoke<T = unknown>(
     docId: number,
     action: string,
@@ -48,6 +52,10 @@ export const docClient = {
     });
   },
 
+  /**
+   * Dynamic plugin-extension provider action outlet. Built-in providers must use
+   * `invokeProviderAction` from `contractClient.ts` instead of calling this directly.
+   */
   async providerInvoke<T = unknown>(
     viewerKind: string,
     action: string,

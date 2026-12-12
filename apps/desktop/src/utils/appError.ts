@@ -1,0 +1,88 @@
+import type { AppError, ErrorCode } from '../generated/core';
+import type { AppErrorPayload } from '../types/core';
+
+const ERROR_CODE_SET: Record<ErrorCode, true> = {
+  FILE_NOT_FOUND: true,
+  PERMISSION_DENIED: true,
+  INVALID_RESOURCE_URI: true,
+  UNSUPPORTED_URI_SCHEME: true,
+  UNSUPPORTED_FORMAT: true,
+  CORRUPTED_DOCUMENT: true,
+  ENCODING_DETECTION_FAILED: true,
+  PLUGIN_NOT_INSTALLED: true,
+  PLUGIN_VERIFICATION_FAILED: true,
+  ENTITLEMENT_REQUIRED: true,
+  INTERNAL_ERROR: true,
+};
+
+/** Runtime guard bound to Rust-generated `ErrorCode`. */
+export function isErrorCode(value: unknown): value is ErrorCode {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ERROR_CODE_SET, value);
+}
+
+/** Type guard distinguishing structured Rust `AppError` payloads from JS/transport errors. */
+export function isAppError(err: unknown): err is AppError {
+  if (err === null || typeof err !== 'object') return false;
+  const candidate = err as { code?: unknown; recoverable?: unknown; params?: unknown };
+  return (
+    isErrorCode(candidate.code) &&
+    typeof candidate.recoverable === 'boolean' &&
+    'params' in candidate
+  );
+}
+
+function normalizeParams(params: unknown): Record<string, unknown> {
+  if (params !== null && typeof params === 'object' && !Array.isArray(params)) {
+    return params as Record<string, unknown>;
+  }
+  if (params === null || params === undefined) {
+    return {};
+  }
+  return { detail: String(params) };
+}
+
+/**
+ * Normalizes either a structured Rust `AppError` or an arbitrary JS/transport exception into a
+ * safe UI error payload whose `code` is guaranteed to belong to Rust's closed `ErrorCode` union.
+ */
+export function normalizeAppError(
+  err: unknown,
+  fallbackCode: ErrorCode = 'INTERNAL_ERROR',
+): AppErrorPayload {
+  if (isAppError(err)) {
+    return {
+      code: err.code,
+      params: normalizeParams(err.params),
+      recoverable: err.recoverable,
+    };
+  }
+  if (err instanceof Error) {
+    if (isErrorCode(err.message)) {
+      return {
+        code: err.message,
+        params: {},
+        recoverable: true,
+      };
+    }
+    return {
+      code: fallbackCode,
+      params: { detail: err.message },
+      recoverable: true,
+    };
+  }
+  if (err !== null && typeof err === 'object') {
+    const partial = err as { code?: unknown; params?: unknown; recoverable?: unknown };
+    if (isErrorCode(partial.code)) {
+      return {
+        code: partial.code,
+        params: normalizeParams(partial.params),
+        recoverable: typeof partial.recoverable === 'boolean' ? partial.recoverable : true,
+      };
+    }
+  }
+  return {
+    code: fallbackCode,
+    params: { detail: err === undefined || err === null ? '' : String(err) },
+    recoverable: true,
+  };
+}

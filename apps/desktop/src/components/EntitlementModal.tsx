@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DefaultViewportFitMode, TocSide } from '../store/appStore';
 import type { EntitlementStatus, GlobalHotkeyStatus } from '../types/engine';
+import { normalizeAppError } from '../utils/appError';
 import { DEFAULT_SNAPSHOT_SHORTCUT } from '../utils/shortcut';
 
 const HOTKEY_PRESETS = [
@@ -74,8 +75,8 @@ export function EntitlementModal({
       setStatusMessage(t('entitlement.token_applied'));
       setTokenText('');
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? 'ENTITLEMENT_REQUIRED';
-      setErrorMessage(t(`errors.${code}`, (err as { params?: Record<string, unknown> })?.params ?? {}));
+      const normalized = normalizeAppError(err, 'ENTITLEMENT_REQUIRED');
+      setErrorMessage(t(`errors.${normalized.code}`, normalized.params));
     } finally {
       setBusy(false);
     }

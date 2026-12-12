@@ -13,6 +13,7 @@ import { parsePersistedEpubState } from './epubPagination';
 import { reconcileSavedWritingMode, resolveBookLayout } from './epubWritingMode';
 import type { EpubPositionState } from './useEpubPositionState';
 import type { EpubViewState } from './useEpubViewState';
+import { isAppError, normalizeAppError } from '../../utils/appError';
 
 const CHAPTER_CACHE_SIZE = 6;
 
@@ -96,11 +97,10 @@ export function useEpubChapterLoader({ tab, view, pos, setFootnote }: EpubChapte
 
   const formatEpubLoadError = useCallback(
     (err: unknown): string => {
-      if (err && typeof err === 'object') {
-        const code = (err as { code?: unknown }).code;
-        const params = (err as { params?: Record<string, unknown> }).params ?? {};
-        if (typeof code === 'string' && i18n.exists(`errors.${code}`)) {
-          return t(`errors.${code}`, params);
+      if (isAppError(err)) {
+        const normalized = normalizeAppError(err);
+        if (i18n.exists(`errors.${normalized.code}`)) {
+          return t(`errors.${normalized.code}`, normalized.params);
         }
       }
       return t('errors.CORRUPTED_DOCUMENT');

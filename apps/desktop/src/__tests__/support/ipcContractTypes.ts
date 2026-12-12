@@ -36,13 +36,17 @@ import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generat
 import type {
   AdSlotConfig,
   AnchorCoordinate,
+  AppError,
   DocBookmarkItem,
   DocOpenResponse,
   EntitlementStatus,
+  ErrorCode,
   JsonValue,
   PluginStatus,
   RecentFileSummary,
 } from '../../generated/core';
+import type { AppErrorPayload } from '../../types/core';
+import { isAppError, normalizeAppError } from '../../utils/appError';
 import type { ImageDocumentInfo, ImageExifMetadata, ImageSiblingItem } from '../../generated/image';
 import type { OfficeDocumentInfo, PptxSlideContent, SheetMeta, SheetRangeResponse } from '../../generated/office';
 import type {
@@ -660,4 +664,22 @@ export function checkDesktopSnapshotBinaryContractTypes(
 
   void _binMapCheck; void pending; void preview; void copied; void saved; void pinned;
   void previewArgs; void badMon; void badWin; void badMeta; void badLabels; void badPlacement;
+}
+
+export function checkErrorContractTypes(err: AppError, uiErr: AppErrorPayload): void {
+  const checked: ErrorCode = err.code;
+  const uiCode: ErrorCode = uiErr.code;
+  const raw: unknown = err;
+  if (isAppError(raw)) {
+    const narrowed: AppError = raw;
+    void narrowed;
+  }
+  const normalized: AppErrorPayload = normalizeAppError(raw);
+
+  // @ts-expect-error ErrorCode is a closed generated union
+  const badCode: ErrorCode = 'UNKNOWN_ERROR_CODE';
+  // @ts-expect-error AppErrorPayload.code is narrowed to generated ErrorCode
+  const badUiPayload: AppErrorPayload = { code: 'NOT_A_CODE', params: {}, recoverable: true };
+
+  void checked; void uiCode; void normalized; void badCode; void badUiPayload;
 }

@@ -1,7 +1,14 @@
 export type ContentWidthMode = 'standard' | 'wide' | 'full';
 
-import type { DocOpenResponse as DocOpenWireResponse } from '../generated/core';
-export type { AnchorCoordinate, DocumentCapabilities, DocumentMetadata, JsonValue } from '../generated/core';
+import type { DocOpenResponse as DocOpenWireResponse, ErrorCode } from '../generated/core';
+export type {
+  AnchorCoordinate,
+  AppError,
+  DocumentCapabilities,
+  DocumentMetadata,
+  ErrorCode,
+  JsonValue,
+} from '../generated/core';
 
 /** UI model after docClient explicitly narrows the wire's arbitrary JSON reading state. */
 export type DocOpenResponse = Omit<DocOpenWireResponse, 'view_state'> & {
@@ -25,8 +32,9 @@ export type {
 
 export type { TrayLabels } from '../generated/desktop/system';
 
+/** Normalized UI error model derived from Rust `AppError` or JS/transport exceptions. */
 export interface AppErrorPayload {
-  code: string;
+  code: ErrorCode;
   params: Record<string, unknown>;
   recoverable: boolean;
 }

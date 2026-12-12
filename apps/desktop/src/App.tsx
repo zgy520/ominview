@@ -50,6 +50,7 @@ import {
   type ContextMenuContribution,
 } from './utils/contextMenuContributions';
 import { formatResourceUriLocation } from './utils/resourceUri';
+import { normalizeAppError } from './utils/appError';
 import {
   DEFAULT_SNAPSHOT_SHORTCUT,
   matchesShortcut,
@@ -540,12 +541,7 @@ export function App() {
       const recent = await engineClient.docListRecent(12);
       setRecentFiles(recent);
     } catch (err) {
-      const payload = (err as AppErrorPayload) ?? {
-        code: 'INTERNAL_ERROR',
-        params: { detail: String(err) },
-        recoverable: true,
-      };
-      setLastError(payload);
+      setLastError(normalizeAppError(err));
     }
   }
 
@@ -573,12 +569,7 @@ export function App() {
       const recent = await engineClient.docListRecent(12);
       setRecentFiles(recent);
     } catch (err) {
-      const payload = (err as AppErrorPayload) ?? {
-        code: 'INTERNAL_ERROR',
-        params: { detail: String(err) },
-        recoverable: true,
-      };
-      setLastError(payload);
+      setLastError(normalizeAppError(err));
     } finally {
       if (reloadingDocIdRef.current === docId) {
         reloadingDocIdRef.current = null;
@@ -722,12 +713,7 @@ export function App() {
     try {
       await engineClient.revealInFileManager(uri);
     } catch (err) {
-      const payload = (err as AppErrorPayload) ?? {
-        code: 'INTERNAL_ERROR',
-        params: { detail: String(err) },
-        recoverable: true,
-      };
-      setLastError(payload);
+      setLastError(normalizeAppError(err));
     }
   }
 
@@ -919,11 +905,7 @@ export function App() {
         return;
       } catch (err) {
         skippedUri = nextUri;
-        skippedErr = (err as AppErrorPayload) ?? {
-          code: 'INTERNAL_ERROR',
-          params: { detail: String(err) },
-          recoverable: true,
-        };
+        skippedErr = normalizeAppError(err);
       }
     }
 

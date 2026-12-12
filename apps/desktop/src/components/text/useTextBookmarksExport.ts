@@ -5,6 +5,7 @@ import type { LogBookmarkItem } from './LogBookmarksPanel';
 import { engineClient } from '../../services/engineClient';
 import type { TextViewMode } from '../../types/text';
 import type { DocBookmarkItem, TextExcerptOptions, TextLineSlice } from '../../types/engine';
+import { isAppError, normalizeAppError } from '../../utils/appError';
 import { extractJsTimestampMs, formatTimeDelta } from './utils/logTime';
 import { mapDocBookmarksToUi } from './utils/textViewerHelpers';
 
@@ -292,11 +293,17 @@ export function useTextBookmarksExport({
         res.truncated ? `${baseMsg} ${t('text_viewer.export_truncated_hint')}` : baseMsg,
       );
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      const params = (err as { params?: Record<string, string> })?.params;
-      setExportStatusMsg(
-        code ? t(`errors.${code}`, { defaultValue: t('text_viewer.export_failed'), ...params }) : t('text_viewer.export_failed'),
-      );
+      if (isAppError(err)) {
+        const normalized = normalizeAppError(err);
+        setExportStatusMsg(
+          t(`errors.${normalized.code}`, {
+            defaultValue: t('text_viewer.export_failed'),
+            ...normalized.params,
+          }),
+        );
+      } else {
+        setExportStatusMsg(t('text_viewer.export_failed'));
+      }
     }
   }
 
@@ -325,11 +332,17 @@ export function useTextBookmarksExport({
         res.truncated ? `${baseMsg} ${t('text_viewer.export_truncated_hint')}` : baseMsg,
       );
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      const params = (err as { params?: Record<string, string> })?.params;
-      setExportStatusMsg(
-        code ? t(`errors.${code}`, { defaultValue: t('text_viewer.export_failed'), ...params }) : t('text_viewer.export_failed'),
-      );
+      if (isAppError(err)) {
+        const normalized = normalizeAppError(err);
+        setExportStatusMsg(
+          t(`errors.${normalized.code}`, {
+            defaultValue: t('text_viewer.export_failed'),
+            ...normalized.params,
+          }),
+        );
+      } else {
+        setExportStatusMsg(t('text_viewer.export_failed'));
+      }
     }
   }
 

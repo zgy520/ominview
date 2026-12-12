@@ -73,8 +73,9 @@
 | 文件入口 / 窗口 / 托盘 10 命令与 5 壳事件（M9） | `pick_file_uri`、`pick_file_uris`、`take_launch_file_uri`、`window_*` 使用 `request: undefined` 零参调用；`open_external_url` 仅放行 `http`/`https`/`mailto`；`reveal_in_file_manager` 解析 `file://`；`tray_set_labels` 同源 `TrayLabels`；5 类壳事件经 `DESKTOP_EVENTS` 与 `DesktopEventPayloadMap` 约束 |
 | 截图控制 / 热键 / 滚动状态 10 命令与 2 事件（M10） | `trigger_system_snapshot`（wire `null`，客户端便利包装返回 `boolean`）、`show/close_snapshot_overlay`、`snapshot_hotkey_status` 零参；`controls` / `notice.rect` 支持省略或 `null` 及负数多屏物理坐标；`snapshot_scroll_finish.action` wire 如实导出 `string`，客户端约束联合字面量；`GlobalHotkeyStatus`、`ScrollPhase`、`ScrollProgress` 与 `SNAPSHOT_EVENTS` 同源 |
 | 截图二进制 5 命令与捕获 / 贴图元数据（M11） | 经专用 `invokeDesktopBinaryCommand` 收发原始帧／位图／PNG 字节（无 JSON Base64）；`SnapshotMonitorMeta`、`SnapshotWindowMeta`（叶节点 `c` 真正可选）、`SnapshotCaptureMeta`、`SnapshotPinMenuLabels`、`SnapshotPinPlacement` 与 `SnapshotScrollPreviewArgs` 同源；`SnapshotFramePayload` 保留零拷贝 `Uint8ClampedArray` 视图 UI 模型 |
+| 错误消费、动态出口与资产边界收口（M12） | `AppError` / `ErrorCode` 同源收敛 `AppErrorPayload`；`utils/appError.ts` 统一区分 Rust `AppError` 与 JS/传输异常；仅 `docClient.{docInvoke,providerInvoke}` 保留插件动态 JSON 出口；`ipcMigrationClosure.test.ts` 补齐 Markdown／图片／PDF／Office／EPUB 资产协议边界回归 |
 
-全部 18 个无头引擎/领域命令（通用文档、`provider_invoke`、M7 偏好/权益/赞助及 M8 插件管理）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）、图片 `doc_invoke` 的 2 个动作与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 3 个动作（M5）、EPUB `doc_invoke` 的全部 4 个动作（M6）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）、系统平台 10 个命令与 5 类壳事件（M9）及 Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11）现已迁移；余 M12 做错误消费归一化、动态出口与资产边界全量收口审计。Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道。普通前端界面状态不交给生成器。
+全部 18 个无头引擎/领域命令（通用文档、`provider_invoke`、M7 偏好/权益/赞助及 M8 插件管理）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）、图片 `doc_invoke` 的 2 个动作与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 3 个动作（M5）、EPUB `doc_invoke` 的全部 4 个动作（M6）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）、系统平台 10 个命令与 5 类壳事件（M9）、Snapshot Studio 全部 15 个命令与 2 类事件（M10 + M11），以及 M12 错误消费归一化、动态出口审计与资产协议总回归现已全部收口完成。Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道；`TabViewState`、布局模式与组合阅读模型保持纯 UI 类型，不交给生成器。
 
 ## 更新方式
 
@@ -128,7 +129,13 @@ cargo test -p omniview-desktop --features ipc-contract
 - 系统平台 M9 校验：`generated/desktop/system.ts` 为 `TrayLabels`、10 个平台命令及 5 类 `DESKTOP_EVENTS`（含 `EngineEvent` 与 `null` 载荷事件）的唯一来源；`ipcDesktopSystemContract.test.ts` 通过沙箱探针覆盖逻辑与校验函数，但不替代真实 OS 对话框、单实例拉起、拖拽与系统托盘的人工验收。
 - 截图控制与滚动状态 M10 校验：`generated/desktop/snapshot.ts` 导出 `GlobalHotkeyStatus`、`ScrollPhase`、`ScrollProgress`、10 个控制/热键/滚动命令及 2 类 `SNAPSHOT_EVENTS`；保留 `snapshot_scroll_finish.action: string` 真实 wire 边界与 `triggerSystemSnapshot` 客户端布尔便利返回；沙箱测试使用纯逻辑替身代替真实 `RegisterHotKey`、`SetCursorPos` 与屏幕捕获，仍需实屏与多显示器缩放人工验收。
 - 截图二进制与元数据 M11 校验：`generated/desktop/snapshot.ts` 新增 `DesktopSnapshotBinaryCommandMap`、`DESKTOP_SNAPSHOT_BINARY_COMMANDS`、`SnapshotScrollPreviewArgs` 与捕获／贴图元数据 DTO；`WindowNode.children` 使用 `skip_serializing_if = "Vec::is_empty"` 保持真正可选，零拷贝 `SnapshotFramePayload`（含 `Uint8ClampedArray` 视图）继续作为前端解码 UI 模型保留在 `types/snapshot.ts`。
-- 该测试桥不启动 WebView，不验证 Tauri 的命令注册与宏参数提取；桌面打开／滚动的人工验收仍需执行。
+- 收口审计与资产边界 M12 校验：`AppErrorPayload.code` 收敛为同源 `ErrorCode`，`utils/appError.ts` 负责运行时守卫与参数归一化（替换 `App.tsx`、`EntitlementModal.tsx`、`useTextBookmarksExport.ts` 与 `useEpubChapterLoader.ts` 中的宽松类型断言）；前端生产代码中除 `coreContractClient.ts`、`contractClient.ts` 及有意保留插件动态 JSON 出口的 `docClient.{docInvoke,providerInvoke}` 外无其余直接 `invoke`/`listen` 绕过；`ipcMigrationClosure.test.ts` 通过 `contract.read_asset_uri` / `contract.read_epub_asset_path` 覆盖 Markdown（HTML 清洗、`?req=` 预取消、`?up=N`、`%25` 字面百分号与缺失/越类错误）、图片、PDF 裁边/旋转/优先级参数、Office DOCX 媒体及 EPUB `?ov=body`/`?ov=css`。
+- 该测试桥不启动 WebView，不验证 Tauri 的命令注册与宏参数提取；桌面发布前仍需实机 WebView 与多端人工验收。
+
+### 收口与真机 WebView（M12）的人工验收
+
+1. 实机启动桌面端触发文件不存在、畸形 URI、损坏文档及权益凭证错误，确认界面错误横幅与弹窗提示稳定可读且不会暴露未翻译错误码。
+2. 在实机 WebView 中打开含上级相对图与 `%` 字符文件名的 Markdown、多页带裁边/旋转的 PDF、含嵌套图片的 DOCX 与含图片/样式的 EPUB，核对 `omniview-asset://` / `omniview-epub://` 自定义协议在 `tauri::generate_handler!` 与系统 WebView2 下加载、打印与取消响应正常。
 
 ### 截图二进制与贴图（M11）的人工验收
 

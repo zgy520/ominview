@@ -16,16 +16,16 @@
 | 图片会话与 Provider（M4） | `image.get_info`、`image.list_siblings` 及 `image.prefetch`（经 `ProviderInvokeArgs` / `ImageProviderActionMap`），共 3 个图片动作（M4 已提交 `f9ee629`） |
 | Office 基础只读（M5） | `office.get_info`、`office.sheet_range`、`office.get_slide`，共 3 个 `office.*` 动作（M5 已提交 `a1e5e29`） |
 | EPUB 阅读器（M6） | `epub.get_book_info`、`epub.read_chapter`、`epub.resolve_cfi`、`epub.search`，共 4 个 `epub.*` 动作（M6 已提交 `8df7de6`） |
-| 桌面命令 | `text_save_excerpt_file`、PDF 壳命令 `pdf_save_attachment`/`pdf_open_attachment`/`pdf_print_document`（M3 `03b74a6`）、系统文件入口/窗口/托盘 10 个命令与 5 类壳事件（M9 `e7756e2`）、截图控制/热键/滚动状态 10 个命令与 2 类事件（M10 `0981804`）及截图二进制 5 个命令与捕获/贴图元数据（M11，待 QA），使用桌面生成器及 `DesktopTextCommandMap`／`DesktopPdfCommandMap`／`DesktopSystemCommandMap`／`DesktopSnapshotCommandMap`／`DesktopSnapshotBinaryCommandMap` |
-| 基础 DTO／事件 | 锚点、能力、元数据、错误、打开响应、最近文件、书签、`EntitlementTier`/`EntitlementStatus`、`AdSlotConfig`、`PluginPolicy`/`PluginStatus`、`TrayLabels`、`GlobalHotkeyStatus`、`ScrollPhase`/`ScrollProgress`、`SnapshotCaptureMeta`/`SnapshotPinPlacement`、`EngineEvent` 信封、`DESKTOP_EVENTS`、`SNAPSHOT_EVENTS`，以及文本索引完成／PDF 搜索进度 payload |
-| 生成与回归 | 无头生成器 8 份产物＋桌面生成器 4 份产物；只读一致性检查；真实客户端至 Rust／SQLite／PDFium／桌面沙箱的测试桥 |
+| 桌面命令 | `text_save_excerpt_file`、PDF 壳命令 `pdf_save_attachment`/`pdf_open_attachment`/`pdf_print_document`（M3 `03b74a6`）、系统文件入口/窗口/托盘 10 个命令与 5 类壳事件（M9 `e7756e2`）、截图控制/热键/滚动状态 10 个命令与 2 类事件（M10 `0981804`）及截图二进制 5 个命令与捕获/贴图元数据（M11 `8325dbb`），使用桌面生成器及 `DesktopTextCommandMap`／`DesktopPdfCommandMap`／`DesktopSystemCommandMap`／`DesktopSnapshotCommandMap`／`DesktopSnapshotBinaryCommandMap` |
+| 基础 DTO／事件 | 锚点、能力、元数据、错误（`AppError`/`ErrorCode` + `utils/appError.ts` 归一化）、打开响应、最近文件、书签、`EntitlementTier`/`EntitlementStatus`、`AdSlotConfig`、`PluginPolicy`/`PluginStatus`、`TrayLabels`、`GlobalHotkeyStatus`、`ScrollPhase`/`ScrollProgress`、`SnapshotCaptureMeta`/`SnapshotPinPlacement`、`EngineEvent` 信封、`DESKTOP_EVENTS`、`SNAPSHOT_EVENTS`，以及文本索引完成／PDF 搜索进度 payload |
+| 生成与回归 | 无头生成器 8 份产物＋桌面生成器 4 份产物；只读一致性检查；真实客户端至 Rust／SQLite／PDFium／桌面沙箱与资产路由协议（M12）的测试桥 |
 
 ### 尚需迁移
 
 - **文档会话动作 0 个**：全部 5 类内置格式（文本/PDF/图片/Office/EPUB）会话动作已完成同源迁移。
 - **内置 Provider 动作 0 个**：`image.prefetch` 已完成，后续新增插件 Provider 按契约接入。
 - **顶层命令 0 个**：系统领域命令 0（M7–M8）、系统平台命令 0（M9）、Snapshot Studio 全部 15 个命令（M10–M11）均已完成同源迁移。
-- **事件与消费端收口（M12）**：错误 UI 归一化适配、已迁客户端动态出口与资产路由／二进制边界总审计。
+- **事件与消费端收口 0 项**：M12 已完成错误 UI 归一化适配、动态出口审计与资产协议总回归（余真机 WebView 发布前 QA）。
 
 以上按层计数：格式动作通过 `doc_invoke`／`provider_invoke` 承载，不能将动作数与顶层命令数相加当作同一层的完成率。`doc_invoke` 的通用信封已经生成，但剩余格式的 action 映射仍需逐一迁移。
 
@@ -51,8 +51,8 @@
 | M8 | 插件状态与安装：2 个领域命令 | 已落地 `PluginStatus`/`PluginPolicy`、本地包校验与 `ipcPluginContract.test.ts`（`9912cf2`） | 已验收／已提交 |
 | M9 | 文件入口、窗口与托盘：10 个平台命令＋5 类壳事件 | 已落地 `generated/desktop/system.ts`、`DESKTOP_EVENTS`、`listenDesktopEvent` 与 `ipcDesktopSystemContract.test.ts`（`e7756e2`） | 已验收／已提交 |
 | M10 | 截图控制与热键：10 个命令＋进度／就绪事件 | 已落地 `generated/desktop/snapshot.ts`、`GlobalHotkeyStatus`/`ScrollProgress`、`SNAPSHOT_EVENTS` 与 `ipcDesktopSnapshotContract.test.ts`（`0981804`） | 已验收／已提交 |
-| M11 | 截图二进制：5 个命令及附带元数据 | 已落地 `DesktopSnapshotBinaryCommandMap`、`invokeDesktopBinaryCommand`、捕获/贴图元数据及二进制端到端回归 | 待 QA |
-| M12 | 错误消费、动态调用出口与资产边界收口 | **建议下一批**；全部格式／平台命令已清零，进行错误归一化与资产全量审计 | 待确认 |
+| M11 | 截图二进制：5 个命令及附带元数据 | 已落地 `DesktopSnapshotBinaryCommandMap`、`invokeDesktopBinaryCommand`、捕获/贴图元数据及二进制端到端回归（`8325dbb`） | 已验收／已提交 |
+| M12 | 错误消费、动态调用出口与资产边界收口 | 已落地 `utils/appError.ts`、`AppErrorPayload` 收敛、动态出口审计与 `ipcMigrationClosure.test.ts` | 已验收／已提交 |
 
 每次只推进一个已确认切片。M6 的执行条件是接口稳定，不能把仍在并行修改的 UI／传输状态写成已完成的同源迁移。
 
@@ -206,7 +206,7 @@
 | 图片预览／缩略图／瓦片 | M4 | URI 编码、层级／尺寸、缓存及相邻预取 |
 | Office 媒体与现有 HTML | M5 | 媒体 ID、HTML 清洗、载荷预算；传输变更需单独确认 |
 | EPUB 正文／CSS／书内资源 | M6 | 章节 meta 与 `?ov=body|css` 一致、spine 路径限制、失败与取消行为按实际协议核实 |
-| Markdown HTML／本地图片 | M12 复核 | 已走字节协议；保留 `req`／`up`、URI 编码和路径边界回归 |
+| Markdown HTML／本地图片 | M12 已完成 | 已走字节协议；已通过 `ipcMigrationClosure.test.ts` 验证 `req` 预取消、`up=N`、`%25` 编码和路径边界 |
 | 截图与滚动预览 | M11 | 字节格式、元数据解码、像素 buffer 视图及平台兼容路径 |
 
 ## 6. 每个切片的完成标准

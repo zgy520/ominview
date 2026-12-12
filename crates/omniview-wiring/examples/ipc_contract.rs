@@ -1363,6 +1363,50 @@ fn dispatch(
                 "byteLen": payload.bytes.len(),
             }))
         }
+        "contract.read_asset_uri" => {
+            let path = args["path"]
+                .as_str()
+                .ok_or_else(|| AppError::internal("missing path"))?;
+            let query = args["query"].as_str();
+            match engine.read_asset_uri(path, query) {
+                None => Ok(json!({ "matched": false })),
+                Some(Ok(asset)) => Ok(json!({
+                    "matched": true,
+                    "ok": true,
+                    "mime": asset.mime,
+                    "byteLen": asset.bytes.len(),
+                    "text": String::from_utf8_lossy(&asset.bytes),
+                    "magicHex": asset.bytes.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>(),
+                })),
+                Some(Err(err)) => Ok(json!({
+                    "matched": true,
+                    "ok": false,
+                    "error": err,
+                })),
+            }
+        }
+        "contract.read_epub_asset_path" => {
+            let path = args["path"]
+                .as_str()
+                .ok_or_else(|| AppError::internal("missing path"))?;
+            let query = args["query"].as_str();
+            match engine.read_epub_asset_path(path, query) {
+                None => Ok(json!({ "matched": false })),
+                Some(Ok(asset)) => Ok(json!({
+                    "matched": true,
+                    "ok": true,
+                    "mime": asset.mime,
+                    "byteLen": asset.bytes.len(),
+                    "text": String::from_utf8_lossy(&asset.bytes),
+                    "magicHex": asset.bytes.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>(),
+                })),
+                Some(Err(err)) => Ok(json!({
+                    "matched": true,
+                    "ok": false,
+                    "error": err,
+                })),
+            }
+        }
         "contract.emit_plugin_events" => {
             sink.emit(EngineEvent::PluginDownloadProgress {
                 plugin_id: PDFIUM_PLUGIN_ID.into(),
@@ -2114,6 +2158,20 @@ fn serve() -> Result<(), Box<dyn Error>> {
             json!(omniview_vfs::uri_from_local_path(&path)?),
         );
     }
+    let md_dir = sandbox.0.join("md");
+    let md_sub_dir = md_dir.join("sub");
+    fs::create_dir_all(&md_sub_dir)?;
+    fs::write(md_dir.join("parent.png"), IMAGE_PNG_BYTES)?;
+    fs::write(md_dir.join("100%.png"), IMAGE_PNG_BYTES)?;
+    let md_doc_path = md_sub_dir.join("doc.md");
+    fs::write(
+        &md_doc_path,
+        "# Title\n\n<script>alert(1)</script>\n\n![parent](../parent.png)\n![pct](../100%.png)\n",
+    )?;
+    fixtures.insert(
+        "markdownDoc".into(),
+        json!(omniview_vfs::uri_from_local_path(&md_doc_path)?),
+    );
     // Deterministically signed with RFC 8032 test vector #1 key matching DEFAULT_PUBLIC_KEY_HEX.
     fixtures.insert(
         "entitlementProToken".into(),
