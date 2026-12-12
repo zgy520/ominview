@@ -12,7 +12,7 @@ export type PptxSlideSummary = { slide_index: number, title: string, };
 
 export type PptxSlideContent = { slide_index: number, title: string, html: string, aspect_ratio: number, };
 
-export type OfficeDocumentInfo = { kind: OfficeKind, title: string, format_ext: string, has_complex_elements: boolean, sheets: Array<SheetMeta>, docx_html: string | null, docx_outline: Array<DocxOutlineItem>, slide_count: number, slides: Array<PptxSlideSummary>, aspect_ratio: number, };
+export type OfficeDocumentInfo = { kind: OfficeKind, title: string, format_ext: string, has_complex_elements: boolean, sheets: Array<SheetMeta>, docx_outline: Array<DocxOutlineItem>, slide_count: number, slides: Array<PptxSlideSummary>, aspect_ratio: number, };
 
 export type SheetRangeArgs = { sheet_index: number, row_start: number, row_count: number, col_start: number, col_count: number, };
 

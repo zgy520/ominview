@@ -6,6 +6,7 @@ import {
   buildImageAssetUrl,
   buildMarkdownHtmlUrl,
   buildMarkdownLocalImageUrl,
+  buildOfficeDocxHtmlUrl,
   buildOfficeMediaAssetUrl,
   buildPdfPageAssetUrl,
   epubResourceCspSource,
@@ -189,8 +190,22 @@ describe('IPC migration closure: error normalization & asset/binary route bounda
     await docClient.docClose(imgDoc.doc_id);
 
     const docx = await docClient.docOpen(fixtures.officeDocx);
+    await docClient.requestCancel(5151);
+    const cancelledDocx = await readAsset(buildOfficeDocxHtmlUrl(docx.doc_id, 5151));
+    expect(cancelledDocx).toMatchObject({ matched: true, ok: false });
+
+    const docxHtmlUrl = buildOfficeDocxHtmlUrl(docx.doc_id);
+    expect(docxHtmlUrl).toMatch(new RegExp(`/office/${docx.doc_id}/docx-html\\?s=`));
+    const docxHtml = await readAsset(docxHtmlUrl);
+    expect(docxHtml).toMatchObject({
+      matched: true,
+      ok: true,
+      mime: 'text/html; charset=utf-8',
+    });
+    expect(docxHtml.text).toContain('<h1 id="ov-p-0">Overview</h1>');
+
     const mediaUrl = buildOfficeMediaAssetUrl(docx.doc_id, 'img_rIdImg1');
-    expect(mediaUrl).toContain(`/office/${docx.doc_id}/media/img_rIdImg1`);
+    expect(mediaUrl).toMatch(new RegExp(`/office/${docx.doc_id}/media/img_rIdImg1\\?s=`));
     const docxMedia = await readAsset(mediaUrl);
     expect(docxMedia).toMatchObject({
       matched: true,

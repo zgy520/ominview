@@ -26,6 +26,7 @@
     "settings_account": "Offre et confidentialité",
     "open_multi_cta": "Ouvrir des fichiers",
     "reveal_in_folder": "Ouvrir le dossier contenant",
+    "open_with_default_app": "Ouvrir avec l'application par défaut",
     "reload_file": "Actualiser",
     "window_minimize": "Réduire",
     "window_maximize": "Agrandir / Restaurer",
@@ -846,7 +847,9 @@
     "next_slide": "Diapo suiv.",
     "slide_counter": "Diapo {current} / {total}",
     "legacy_title": "Le format binaire ancien (.{ext}) requiert un module haute fidélité optionnel",
-    "legacy_desc": "Pour garder l'application légère, les anciens formats .doc / .ppt seront gérés par un module optionnel. Convertissez en .docx / .pptx / .pdf pour un aperçu immédiat."
+    "legacy_desc": "Pour garder l'application légère, les anciens formats .doc / .ppt seront gérés par un module optionnel. Convertissez en .docx / .pptx / .pdf pour un aperçu immédiat.",
+    "open_default_app": "Ouvrir dans l'app par défaut",
+    "docx_load_failed": "Impossible de charger le document mis en forme"
   },
   "palette": {
     "button_label": "Commandes (Ctrl+K)",
@@ -858,6 +861,7 @@
     "group_themes": "Thèmes",
     "group_locales": "Langues",
     "action_open_file": "Ouvrir un fichier (Ctrl+O)",
+    "action_open_default_app": "Ouvrir le fichier actif avec l'application par défaut",
     "action_close_tab": "Fermer l'onglet actif (Ctrl+W)",
     "action_entitlement": "Abonnement et confidentialité",
     "action_snapshot": "Capture et annotations ({shortcut})"

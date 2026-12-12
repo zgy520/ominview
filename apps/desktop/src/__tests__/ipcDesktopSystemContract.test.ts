@@ -10,6 +10,7 @@ import { startRustContractBridge, type RustContractBridge } from './support/rust
 interface ShellInspection {
   external_urls_opened: string[];
   revealed_targets: Array<{ kind: string; name: string | null }>;
+  default_app_opened: string[];
   window_minimized: boolean;
   window_maximized: boolean;
   window_closed: boolean;
@@ -110,6 +111,27 @@ describe('desktop system platform commands & shell events through Rust sandbox b
       { kind: 'open_directory', name: 'directory' },
       { kind: 'open_directory', name: 'directory' },
     ]);
+
+    await systemClient.openWithDefaultApp(bridge.fixtures.logs);
+    expect(requests.at(-1)).toEqual({
+      command: 'open_with_default_app',
+      args: { uri: bridge.fixtures.logs },
+    });
+    await expect(
+      systemClient.openWithDefaultApp(bridge.fixtures.missingInsideDirectory),
+    ).rejects.toMatchObject({ code: 'FILE_NOT_FOUND' });
+    await expect(
+      systemClient.openWithDefaultApp(bridge.fixtures.directory),
+    ).rejects.toMatchObject({ code: 'FILE_NOT_FOUND' });
+    await expect(
+      systemClient.openWithDefaultApp(bridge.fixtures.blockedExe),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(
+      systemClient.openWithDefaultApp('https://omniview.dev/not-local.docx'),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_URI_SCHEME' });
+
+    const afterDefaultOpen = await inspectShell();
+    expect(afterDefaultOpen.default_app_opened).toEqual(['source.log']);
   });
 
   it('tracks tray labels, hide-to-tray gating, minimize/maximize toggles, and window close', async () => {
@@ -214,6 +236,7 @@ describe('desktop system platform commands & shell events through Rust sandbox b
       expect(await systemClient.pickFileUris()).toEqual([]);
       await expect(systemClient.openExternalUrl('https://omniview.dev')).resolves.toBeUndefined();
       await expect(systemClient.revealInFileManager('file:///C:/a.txt')).resolves.toBeUndefined();
+      await expect(systemClient.openWithDefaultApp('file:///C:/a.docx')).resolves.toBeUndefined();
       await expect(systemClient.windowMinimize()).resolves.toBeUndefined();
       expect(await systemClient.windowToggleMaximize()).toBe(false);
       await expect(systemClient.windowClose()).resolves.toBeUndefined();

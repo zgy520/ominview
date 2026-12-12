@@ -615,7 +615,6 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       title: officeTab.metadata.title,
       format_ext: 'xlsx',
       has_complex_elements: false,
-      docx_html: null,
       docx_outline: [],
       slide_count: 0,
       slides: [],
@@ -654,11 +653,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       kind: 'docx',
       format_ext: 'docx',
       sheets: [],
-      docx_html: `<h1 id="ov-p-0">${LONG_KEY}</h1><p id="ov-p-1">${LONG_VALUE}</p><table><tr><td>${LONG_ID}</td></tr></table>`,
       docx_outline: [{ title: `${LONG_KEY} ${LONG_ID}`, level: 1, paragraph_index: 0 }],
     });
+    vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue(
+      `<h1 id="ov-p-0">${LONG_KEY}</h1><p id="ov-p-1">${LONG_VALUE}</p><table><tr><td>${LONG_ID}</td></tr></table>`,
+    );
     const docx = await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 511 }} />);
     expect(await screen.findByTestId('docx-outline-sidebar')).toHaveTextContent(LONG_KEY);
+    expect(await screen.findByTestId('docx-content-article')).toHaveTextContent(LONG_VALUE);
     assertNoLayoutViolations();
     docx.unmount();
 
@@ -679,12 +681,24 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       html: `<h2 class="ov-slide-title">${LONG_KEY}</h2><p>${LONG_VALUE}</p>`,
       aspect_ratio: 16 / 9,
     }));
-    await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 512 }} />);
+    const pptx = await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 512 }} />);
     const slide = await screen.findByTestId('pptx-slide-stage');
     await waitFor(() => {
       expect(slide).toHaveTextContent(LONG_KEY);
     });
     expect(screen.getByText(`${LONG_KEY}${LONG_ID}`)).toBeInTheDocument();
+    assertNoLayoutViolations();
+    pptx.unmount();
+
+    vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
+      ...officeBase,
+      kind: 'legacy_unsupported',
+      format_ext: 'doc',
+      has_complex_elements: true,
+      sheets: [],
+    });
+    await renderWithI18n(<OfficeViewer tab={{ ...officeTab, doc_id: 513 }} />);
+    expect(await screen.findByTestId('office-legacy-card')).toBeInTheDocument();
     assertNoLayoutViolations();
   });
 

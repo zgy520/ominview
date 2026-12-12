@@ -10,6 +10,8 @@ use serde::Deserialize;
 use std::io::Read;
 use std::sync::Arc;
 
+pub const DOCX_HTML_ASSET: &str = "docx-html";
+
 enum OfficeBackend {
     Spreadsheet(Box<SpreadsheetDoc>),
     Docx(DocxDoc),
@@ -38,8 +40,8 @@ impl OfficeViewerSession {
             "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => {
                 OfficeBackend::Spreadsheet(Box::new(SpreadsheetDoc::open(Arc::clone(&resource))?))
             }
-            "docx" => OfficeBackend::Docx(DocxDoc::open(resource.as_ref())?),
-            "pptx" => OfficeBackend::Pptx(PptxDoc::open(resource.as_ref())?),
+            "docx" => OfficeBackend::Docx(DocxDoc::open(Arc::clone(&resource))?),
+            "pptx" => OfficeBackend::Pptx(PptxDoc::open(Arc::clone(&resource))?),
             "doc" | "ppt" => {
                 // Verify header isn't empty/garbage; accept valid OLE2 or warn cleanly
                 let mut reader = resource.open_reader()?;
@@ -107,7 +109,6 @@ impl OfficeViewerSession {
                 format_ext: self.format_ext.clone(),
                 has_complex_elements: false,
                 sheets: s.initial_sheets().to_vec(),
-                docx_html: None,
                 docx_outline: Vec::new(),
                 slide_count: 0,
                 slides: Vec::new(),
@@ -119,7 +120,6 @@ impl OfficeViewerSession {
                 format_ext: self.format_ext.clone(),
                 has_complex_elements: d.has_complex_elements,
                 sheets: Vec::new(),
-                docx_html: Some(d.html.clone()),
                 docx_outline: d.outline.clone(),
                 slide_count: 0,
                 slides: Vec::new(),
@@ -131,7 +131,6 @@ impl OfficeViewerSession {
                 format_ext: self.format_ext.clone(),
                 has_complex_elements: p.has_complex_elements,
                 sheets: Vec::new(),
-                docx_html: None,
                 docx_outline: Vec::new(),
                 slide_count: p.slides.len() as u32,
                 slides: p.summaries.clone(),
@@ -143,7 +142,6 @@ impl OfficeViewerSession {
                 format_ext: self.format_ext.clone(),
                 has_complex_elements: true,
                 sheets: Vec::new(),
-                docx_html: None,
                 docx_outline: Vec::new(),
                 slide_count: 0,
                 slides: Vec::new(),
@@ -196,15 +194,19 @@ impl OfficeViewerSession {
         self.get_slide(args.slide_index)
     }
 
-    pub fn read_media(&self, media_id: &str) -> Result<(Vec<u8>, &'static str), AppError> {
-        let found = match &self.backend {
-            OfficeBackend::Docx(d) => d.media.get(media_id),
-            OfficeBackend::Pptx(p) => p.media.get(media_id),
-            _ => None,
-        };
-        found
-            .map(|(bytes, mime)| (bytes.clone(), *mime))
-            .ok_or_else(|| AppError::file_not_found(media_id))
+    pub fn read_docx_html(&self) -> Result<Arc<[u8]>, AppError> {
+        match &self.backend {
+            OfficeBackend::Docx(d) => Ok(Arc::clone(&d.html)),
+            _ => Err(AppError::unsupported_format()),
+        }
+    }
+
+    pub fn read_media(&self, media_id: &str) -> Result<(Arc<[u8]>, &'static str), AppError> {
+        match &self.backend {
+            OfficeBackend::Docx(d) => d.media.read_media(media_id),
+            OfficeBackend::Pptx(p) => p.media.read_media(media_id),
+            _ => Err(AppError::file_not_found(media_id)),
+        }
     }
 }
 
@@ -213,15 +215,22 @@ impl AssetProvider for OfficeViewerSession {
         &self,
         sub_path: &str,
         _query: Option<&str>,
-        _ctx: &InvokeContext<'_>,
+        ctx: &InvokeContext<'_>,
     ) -> Result<AssetPayload, AppError> {
+        if ctx.cancel.is_cancelled() {
+            return Err(AppError::internal("office asset request cancelled"));
+        }
         let trimmed = sub_path.trim_start_matches('/');
+        if trimmed == DOCX_HTML_ASSET {
+            let bytes = self.read_docx_html()?;
+            return Ok(AssetPayload::from_arc(bytes, "text/html; charset=utf-8"));
+        }
         let media_id = trimmed.strip_prefix("media/").unwrap_or(trimmed).trim();
         if media_id.is_empty() {
             return Err(AppError::invalid_uri(sub_path));
         }
         let (bytes, mime) = self.read_media(media_id)?;
-        Ok(AssetPayload::from_vec(bytes, mime))
+        Ok(AssetPayload::from_arc(bytes, mime))
     }
 }
 
@@ -334,6 +343,12 @@ mod tests {
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
 
+    struct NoopSink;
+
+    impl omniview_core::EventSink for NoopSink {
+        fn emit(&self, _event: omniview_core::EngineEvent) {}
+    }
+
     struct MemHandle {
         uri: ResourceUri,
         bytes: Vec<u8>,
@@ -403,10 +418,25 @@ mod tests {
         let d_info = docx_session.info();
         assert_eq!(d_info.kind, OfficeKind::Docx);
         assert_eq!(d_info.docx_outline.len(), 2);
-        let html = d_info.docx_html.as_deref().unwrap_or("");
+        let html_bytes = docx_session.read_docx_html().expect("docx html bytes");
+        let html = std::str::from_utf8(&html_bytes).expect("utf8 html");
         assert!(html.contains("OmniView Office Preview Overview"));
         assert!(!html.contains("<script>"));
         assert!(!html.contains("javascript:"));
+        let uri = ResourceUri::parse("file:///D:/offices/document_sample.docx").expect("uri");
+        let sink: Arc<dyn omniview_core::EventSink> = Arc::new(NoopSink);
+        let ctx = InvokeContext {
+            doc_id: 1,
+            doc_uri: &uri,
+            request_id: 0,
+            cancel: omniview_core::CancelToken::new(),
+            sink,
+        };
+        let asset = docx_session
+            .read_asset(DOCX_HTML_ASSET, None, &ctx)
+            .expect("docx-html asset");
+        assert_eq!(asset.mime, "text/html; charset=utf-8");
+        assert_eq!(&*asset.bytes, &*html_bytes);
         let (png, mime) = docx_session.read_media("img_rIdImg1").expect("docx media");
         assert_eq!(mime, "image/png");
         assert!(png.starts_with(b"\x89PNG"));

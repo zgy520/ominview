@@ -82,6 +82,9 @@ describe('File tab and recent card right-click context menu', () => {
     const revealSpy = vi
       .spyOn(engineClient, 'revealInFileManager')
       .mockResolvedValue(undefined);
+    const openDefaultSpy = vi
+      .spyOn(engineClient, 'openWithDefaultApp')
+      .mockResolvedValue(undefined);
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -95,6 +98,7 @@ describe('File tab and recent card right-click context menu', () => {
     const menu = await screen.findByTestId('file-context-menu');
     expect(menu).toBeInTheDocument();
     expect(screen.getByText('Open Containing Folder')).toBeInTheDocument();
+    expect(screen.getByText('Open with Default App')).toBeInTheDocument();
     expect(screen.getByText('Close Tab')).toBeInTheDocument();
     expect(screen.getByText('Close Other Tabs')).toBeInTheDocument();
     expect(screen.getByText('Close All Tabs')).toBeInTheDocument();
@@ -118,6 +122,12 @@ describe('File tab and recent card right-click context menu', () => {
     fireEvent.click(screen.getByText('Open Containing Folder'));
     await waitFor(() => {
       expect(revealSpy).toHaveBeenCalledWith('file:///D:/docs/recent.epub');
+    });
+
+    fireEvent.contextMenu(screen.getByText('report.pdf'));
+    fireEvent.click(await screen.findByTestId('ctx-open-default-app-btn'));
+    await waitFor(() => {
+      expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/docs/report.pdf');
     });
   });
 

@@ -493,7 +493,6 @@ fn samples() -> Value {
                 row_count: 3,
                 col_count: 2,
             }],
-            docx_html: None,
             docx_outline: Vec::new(),
             slide_count: 0,
             slides: Vec::new(),
@@ -505,7 +504,6 @@ fn samples() -> Value {
             format_ext: "docx".into(),
             has_complex_elements: true,
             sheets: Vec::new(),
-            docx_html: Some("<h1 id=\"ov-p-0\">概览</h1><p id=\"ov-p-1\">正文</p>".into()),
             docx_outline: vec![DocxOutlineItem {
                 title: "概览".into(),
                 level: 1,
@@ -521,7 +519,6 @@ fn samples() -> Value {
             format_ext: "pptx".into(),
             has_complex_elements: false,
             sheets: Vec::new(),
-            docx_html: None,
             docx_outline: Vec::new(),
             slide_count: 1,
             slides: vec![PptxSlideSummary {
@@ -536,7 +533,6 @@ fn samples() -> Value {
             format_ext: "doc".into(),
             has_complex_elements: true,
             sheets: Vec::new(),
-            docx_html: None,
             docx_outline: Vec::new(),
             slide_count: 0,
             slides: Vec::new(),
@@ -2458,7 +2454,6 @@ mod tests {
             format_ext: "doc".into(),
             has_complex_elements: true,
             sheets: Vec::new(),
-            docx_html: None,
             docx_outline: Vec::new(),
             slide_count: 0,
             slides: Vec::new(),
@@ -2466,7 +2461,7 @@ mod tests {
         };
         let info_json = serde_json::to_value(&info).unwrap();
         assert_eq!(info_json["kind"], "legacy_unsupported");
-        assert_eq!(info_json["docx_html"], Value::Null);
+        assert!(info_json.get("docx_html").is_none());
     }
 
     #[test]

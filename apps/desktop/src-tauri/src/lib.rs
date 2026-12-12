@@ -162,6 +162,7 @@ pub fn run() {
             commands::system::take_launch_file_uri,
             commands::system::open_external_url,
             commands::system::reveal_in_file_manager,
+            commands::system::open_with_default_app,
             commands::system::window_minimize,
             commands::system::window_toggle_maximize,
             commands::system::window_close,

@@ -55,10 +55,26 @@ export function buildPdfPageAssetUrl(
 
 export function buildOfficeMediaAssetUrl(docId: number, mediaId: string): string {
   const safeId = encodeURIComponent(mediaId);
+  const query = `s=${ASSET_SESSION_NONCE}`;
   if (isWindowsWebViewOrigin()) {
-    return `http://omniview-asset.localhost/office/${docId}/media/${safeId}`;
+    return `http://omniview-asset.localhost/office/${docId}/media/${safeId}?${query}`;
   }
-  return `omniview-asset://localhost/office/${docId}/media/${safeId}`;
+  return `omniview-asset://localhost/office/${docId}/media/${safeId}?${query}`;
+}
+
+/**
+ * Rendered, sanitized DOCX HTML of an Office document, served as raw bytes by the engine (never JSON IPC).
+ */
+export function buildOfficeDocxHtmlUrl(docId: number, requestId = 0): string {
+  const params = [`s=${ASSET_SESSION_NONCE}`];
+  if (requestId > 0) {
+    params.push(`req=${requestId}`);
+  }
+  const query = `?${params.join('&')}`;
+  if (isWindowsWebViewOrigin()) {
+    return `http://omniview-asset.localhost/office/${docId}/docx-html${query}`;
+  }
+  return `omniview-asset://localhost/office/${docId}/docx-html${query}`;
 }
 
 /**

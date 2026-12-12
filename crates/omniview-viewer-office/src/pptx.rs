@@ -1,12 +1,14 @@
-use crate::docx::{
-    guess_media_mime, normalize_ooxml_target, read_zip_bytes_opt, read_zip_text,
-    sanitize_office_html, validate_zip_paths,
+use crate::archive::{
+    normalize_ooxml_target, read_zip_text_limited, validate_zip_archive, LazyMediaStore,
+    MAX_TEXT_ENTRY_BYTES,
 };
+use crate::docx::sanitize_office_html;
 use crate::{BoxedReadSeek, PptxSlideContent, PptxSlideSummary};
 use omniview_core::{AppError, ResourceHandle};
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::io::BufReader;
+use std::sync::Arc;
 use zip::ZipArchive;
 
 pub struct PptxDoc {
@@ -14,17 +16,18 @@ pub struct PptxDoc {
     pub summaries: Vec<PptxSlideSummary>,
     pub aspect_ratio: f64,
     pub has_complex_elements: bool,
-    pub media: HashMap<String, (Vec<u8>, &'static str)>,
+    pub media: LazyMediaStore,
 }
 
 impl PptxDoc {
-    pub fn open(resource: &dyn ResourceHandle) -> Result<Self, AppError> {
+    pub fn open(resource: Arc<dyn ResourceHandle>) -> Result<Self, AppError> {
         let reader = resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid pptx zip archive"))?;
-        validate_zip_paths(&mut archive)?;
+        validate_zip_archive(&mut archive)?;
 
-        let pres_xml = read_zip_text(&mut archive, "ppt/presentation.xml")?;
+        let pres_xml =
+            read_zip_text_limited(&mut archive, "ppt/presentation.xml", MAX_TEXT_ENTRY_BYTES)?;
         let pres_doc = Document::parse(&pres_xml)
             .map_err(|_| AppError::corrupted_document("malformed ppt/presentation.xml"))?;
 
@@ -74,11 +77,11 @@ impl PptxDoc {
 
         let mut slides = Vec::with_capacity(slide_paths.len());
         let mut summaries = Vec::with_capacity(slide_paths.len());
-        let mut media = HashMap::new();
+        let mut media_paths = HashMap::new();
         let mut has_complex_elements = false;
 
         for (idx, slide_path) in slide_paths.iter().enumerate() {
-            let slide_xml = read_zip_text(&mut archive, slide_path)?;
+            let slide_xml = read_zip_text_limited(&mut archive, slide_path, MAX_TEXT_ENTRY_BYTES)?;
             let slide_doc = Document::parse(&slide_xml)
                 .map_err(|_| AppError::corrupted_document("malformed slide xml"))?;
 
@@ -113,11 +116,7 @@ impl PptxDoc {
             );
 
             for (media_id, archive_path) in used_media {
-                if let std::collections::hash_map::Entry::Vacant(e) = media.entry(media_id) {
-                    if let Some(bytes) = read_zip_bytes_opt(&mut archive, &archive_path) {
-                        e.insert((bytes, guess_media_mime(&archive_path)));
-                    }
-                }
+                media_paths.entry(media_id).or_insert(archive_path);
             }
 
             let final_title = if title_candidate.trim().is_empty() {
@@ -143,7 +142,7 @@ impl PptxDoc {
             summaries,
             aspect_ratio,
             has_complex_elements,
-            media,
+            media: LazyMediaStore::new(resource, media_paths),
         })
     }
 }
@@ -177,7 +176,7 @@ fn read_rels_for<R: std::io::Read + std::io::Seek>(
     base_dir: &str,
 ) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Ok(xml) = read_zip_text(archive, rels_path) else {
+    let Ok(xml) = read_zip_text_limited(archive, rels_path, MAX_TEXT_ENTRY_BYTES) else {
         return map;
     };
     let Ok(doc) = Document::parse(&xml) else {

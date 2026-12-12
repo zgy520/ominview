@@ -24,6 +24,7 @@ interface CommandPaletteProps {
   onPickFile: () => void;
   onSelectTab: (docId: number) => void;
   onCloseActiveTab: () => void;
+  onOpenWithDefaultApp?: () => void;
   onOpenRecent: (uri: string) => void;
   onSetTheme: (theme: ThemeId) => void;
   onChangeLocale: (locale: string) => void;
@@ -57,6 +58,7 @@ function CommandPaletteDialog({
   onPickFile,
   onSelectTab,
   onCloseActiveTab,
+  onOpenWithDefaultApp,
   onOpenRecent,
   onSetTheme,
   onChangeLocale,
@@ -126,6 +128,14 @@ function CommandPaletteDialog({
           run: () => onViewportFit('actual_size'),
         });
       }
+      if (onOpenWithDefaultApp) {
+        out.push({
+          id: 'action-open-default-app',
+          group: t('palette.group_actions'),
+          label: t('palette.action_open_default_app'),
+          run: onOpenWithDefaultApp,
+        });
+      }
       out.push({
         id: 'action-close-tab',
         group: t('palette.group_actions'),
@@ -177,6 +187,7 @@ function CommandPaletteDialog({
     snapshotShortcut,
     onOpenEntitlement,
     onCloseActiveTab,
+    onOpenWithDefaultApp,
     onSelectTab,
     onOpenRecent,
     onSetTheme,

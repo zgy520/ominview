@@ -41,6 +41,36 @@ describe('CommandPalette and EntitlementModal components', () => {
     expect(onSetTheme).toHaveBeenCalledWith('dark');
   });
 
+  it('invokes open-with-default-app command when active document exists', async () => {
+    const i18n = await initI18nWithManifest(undefined, undefined, 'en');
+    const onOpenWithDefaultApp = vi.fn();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <CommandPalette
+          open
+          onClose={vi.fn()}
+          tabs={[]}
+          activeDocId={7}
+          recentFiles={[]}
+          themeIds={['light', 'paper', 'sepia', 'dark']}
+          onPickFile={vi.fn()}
+          onSelectTab={vi.fn()}
+          onCloseActiveTab={vi.fn()}
+          onOpenWithDefaultApp={onOpenWithDefaultApp}
+          onOpenRecent={vi.fn()}
+          onSetTheme={vi.fn()}
+          onChangeLocale={vi.fn()}
+          onOpenEntitlement={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    const item = await screen.findByText('Open Active File in Default App');
+    fireEvent.click(item);
+    expect(onOpenWithDefaultApp).toHaveBeenCalledTimes(1);
+  });
+
   it('toggles GDPR/CCPA ad privacy consent and displays offline grace banner', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
     const onToggleAdPrivacy = vi.fn(async () => {});

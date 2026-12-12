@@ -170,6 +170,220 @@ pub(crate) fn launch_reveal_in_file_manager(uri_raw: &str) -> Result<(), AppErro
     Ok(())
 }
 
+const BLOCKED_DEFAULT_OPEN_EXTENSIONS: &[&str] = &[
+    "exe",
+    "bat",
+    "cmd",
+    "com",
+    "msi",
+    "msp",
+    "msu",
+    "scr",
+    "pif",
+    "ps1",
+    "psm1",
+    "psd1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "cpl",
+    "msc",
+    "reg",
+    "lnk",
+    "url",
+    "appref-ms",
+    "sh",
+    "command",
+    "desktop",
+];
+
+pub(crate) fn resolve_default_open_target(uri_raw: &str) -> Result<PathBuf, AppError> {
+    let uri = ResourceUri::parse(uri_raw)?;
+    let path = uri_to_local_path(&uri)?;
+    if !path.is_file() {
+        return Err(AppError::file_not_found(uri.as_str()));
+    }
+    if let Some(ext) = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+    {
+        if BLOCKED_DEFAULT_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(AppError::permission_denied(uri.as_str()));
+        }
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "windows")]
+mod win_default_open {
+    use super::sanitize_windows_explorer_path;
+    use omniview_core::AppError;
+    use std::ffi::c_void;
+    use std::iter::once;
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::ptr;
+
+    const ASSOCF_NOTRUNCATE: u32 = 0x0000_0020;
+    const ASSOCSTR_EXECUTABLE: u32 = 2;
+    const SW_SHOWNORMAL: i32 = 1;
+    const SE_ERR_NOASSOC: isize = 31;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    #[link(name = "shlwapi")]
+    extern "system" {
+        fn AssocQueryStringW(
+            flags: u32,
+            str_type: u32,
+            psz_assoc: *const u16,
+            psz_extra: *const u16,
+            psz_out: *mut u16,
+            pcch_out: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(once(0)).collect()
+    }
+
+    fn normalize_win_exe_path(path: &Path) -> String {
+        sanitize_windows_explorer_path(path)
+            .unwrap_or_else(|_| path.to_string_lossy().replace('/', "\\"))
+            .trim()
+            .to_ascii_lowercase()
+    }
+
+    fn is_default_handler_current_exe(path: &Path) -> bool {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return false;
+        };
+        if ext.is_empty() {
+            return false;
+        }
+        let Ok(current_exe) = std::env::current_exe() else {
+            return false;
+        };
+        let current_norm = normalize_win_exe_path(&current_exe);
+        let dot_ext = format!(".{ext}");
+        let dot_ext_w = to_wide_null(&dot_ext);
+        let open_w = to_wide_null("open");
+
+        let handler = std::panic::catch_unwind(|| {
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as u32;
+            let hr = unsafe {
+                AssocQueryStringW(
+                    ASSOCF_NOTRUNCATE,
+                    ASSOCSTR_EXECUTABLE,
+                    dot_ext_w.as_ptr(),
+                    open_w.as_ptr(),
+                    buf.as_mut_ptr(),
+                    &mut len,
+                )
+            };
+            if hr < 0 || len == 0 {
+                return None;
+            }
+            let used = (len as usize).min(buf.len());
+            let raw = String::from_utf16_lossy(&buf[..used]);
+            Some(raw.trim_end_matches('\0').trim().to_string())
+        })
+        .ok()
+        .flatten();
+
+        let Some(handler_exe) = handler else {
+            return false;
+        };
+        normalize_win_exe_path(Path::new(&handler_exe)) == current_norm
+    }
+
+    fn launch_open_with_dialog(clean_path: &str) -> Result<(), AppError> {
+        std::process::Command::new("rundll32.exe")
+            .args(["shell32.dll,OpenAs_RunDLL", clean_path])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("open with dialog: {e}")))?;
+        Ok(())
+    }
+
+    pub(super) fn launch(path: &Path) -> Result<(), AppError> {
+        let clean = sanitize_windows_explorer_path(path)?;
+        if is_default_handler_current_exe(path) {
+            return launch_open_with_dialog(&clean);
+        }
+        let op_w = to_wide_null("open");
+        let file_w = to_wide_null(&clean);
+        let rc = std::panic::catch_unwind(|| unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op_w.as_ptr(),
+                file_w.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        })
+        .map_err(|_| AppError::internal("ShellExecuteW panicked"))?;
+
+        if rc > 32 {
+            return Ok(());
+        }
+        if rc == SE_ERR_NOASSOC {
+            return launch_open_with_dialog(&clean);
+        }
+        Err(AppError::internal(format!(
+            "open with default app failed (code {rc})"
+        )))
+    }
+}
+
+pub(crate) fn launch_open_with_default_app(uri_raw: &str) -> Result<(), AppError> {
+    let path = resolve_default_open_target(uri_raw)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        return win_default_open::launch(&path);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("open with default app: {e}")))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path)
+            .spawn()
+            .map_err(|e| AppError::internal(format!("open with default app: {e}")))?;
+        return Ok(());
+    }
+
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
 pub(crate) fn normalize_arg_to_uri(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
@@ -196,7 +410,8 @@ pub(crate) fn resolve_launch_uri() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_allowed_webview_url, resolve_reveal_target, validate_external_url, RevealTarget,
+        is_allowed_webview_url, resolve_default_open_target, resolve_reveal_target,
+        validate_external_url, RevealTarget,
     };
     use omniview_core::ErrorCode;
     use omniview_vfs::uri_from_local_path;
@@ -280,6 +495,57 @@ mod tests {
 
         let remote_err = resolve_reveal_target("https://example.com/a.pdf").unwrap_err();
         assert_eq!(remote_err.code, ErrorCode::UnsupportedUriScheme);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn resolves_default_open_target_and_blocks_executables() {
+        let base_dir =
+            std::env::temp_dir().join(format!("omniview_default_open_test_{}", std::process::id()));
+        std::fs::create_dir_all(&base_dir).expect("create test dir");
+
+        for name in ["report.docx", "sheet.xlsx", "notes.txt"] {
+            let p = base_dir.join(name);
+            std::fs::write(&p, b"sample").expect("write test file");
+            let uri = uri_from_local_path(&p).expect("uri");
+            assert_eq!(resolve_default_open_target(uri.as_str()).unwrap(), p);
+        }
+
+        for blocked in ["app.exe", "run.bat", "script.ps1", "shortcut.lnk"] {
+            let p = base_dir.join(blocked);
+            std::fs::write(&p, b"blocked").expect("write blocked file");
+            let uri = uri_from_local_path(&p).expect("uri");
+            let err = resolve_default_open_target(uri.as_str()).unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::PermissionDenied,
+                "should block {blocked}"
+            );
+        }
+
+        let dir_uri = uri_from_local_path(&base_dir).expect("dir uri");
+        assert_eq!(
+            resolve_default_open_target(dir_uri.as_str())
+                .unwrap_err()
+                .code,
+            ErrorCode::FileNotFound
+        );
+
+        let missing_uri = uri_from_local_path(&base_dir.join("missing.docx")).expect("missing uri");
+        assert_eq!(
+            resolve_default_open_target(missing_uri.as_str())
+                .unwrap_err()
+                .code,
+            ErrorCode::FileNotFound
+        );
+
+        assert_eq!(
+            resolve_default_open_target("https://example.com/doc.docx")
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedUriScheme
+        );
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

@@ -142,13 +142,13 @@ describe('System-level Viewport Fit registry, per-format controls, and default p
       title: 'spec.docx',
       format_ext: 'docx',
       sheets: [],
-      docx_html: '<p id="ov-p-0">Hello DOCX</p>',
       docx_outline: [],
       slide_count: 0,
       slides: [],
       aspect_ratio: 1.777,
       has_complex_elements: false,
     });
+    vi.spyOn(engineClient, 'officeFetchDocxHtml').mockResolvedValue('<p id="ov-p-0">Hello DOCX</p>');
 
     const slot = document.createElement('div');
     document.body.appendChild(slot);

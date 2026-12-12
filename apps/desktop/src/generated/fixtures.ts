@@ -373,7 +373,6 @@ export const samples = {
   "officeInfos": [
     {
       "aspect_ratio": 1.7777777777777777,
-      "docx_html": null,
       "docx_outline": [],
       "format_ext": "xlsx",
       "has_complex_elements": false,
@@ -392,7 +391,6 @@ export const samples = {
     },
     {
       "aspect_ratio": 1.7777777777777777,
-      "docx_html": "<h1 id=\"ov-p-0\">概览</h1><p id=\"ov-p-1\">正文</p>",
       "docx_outline": [
         {
           "level": 1,
@@ -410,7 +408,6 @@ export const samples = {
     },
     {
       "aspect_ratio": 1.7777777777777777,
-      "docx_html": null,
       "docx_outline": [],
       "format_ext": "pptx",
       "has_complex_elements": false,
@@ -427,7 +424,6 @@ export const samples = {
     },
     {
       "aspect_ratio": 1.7777777777777777,
-      "docx_html": null,
       "docx_outline": [],
       "format_ext": "doc",
       "has_complex_elements": true,

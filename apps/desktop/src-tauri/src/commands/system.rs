@@ -1,4 +1,6 @@
-use crate::shell::{launch_external_url, launch_reveal_in_file_manager};
+use crate::shell::{
+    launch_external_url, launch_open_with_default_app, launch_reveal_in_file_manager,
+};
 use crate::state::{release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL};
 use crate::tray::{self, TrayLabels};
 use omniview_core::{AdSlotConfig, AppError, EntitlementStatus};
@@ -47,6 +49,17 @@ pub(crate) struct RevealInFileManagerArgs {
 #[cfg(feature = "ipc-contract")]
 impl RevealInFileManagerArgs {
     pub const COMMAND: &'static str = "reveal_in_file_manager";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct OpenWithDefaultAppArgs {
+    pub uri: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl OpenWithDefaultAppArgs {
+    pub const COMMAND: &'static str = "open_with_default_app";
 }
 
 #[cfg(feature = "ipc-contract")]
@@ -212,6 +225,14 @@ pub(crate) async fn open_external_url(url: String) -> Result<(), AppError> {
 #[tauri::command]
 pub(crate) async fn reveal_in_file_manager(uri: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || launch_reveal_in_file_manager(&uri))
+        .await
+        .map_err(|e| AppError::internal(format!("task join: {e}")))?
+}
+
+/// Opens a validated local `file://` resource with the operating system's default application.
+#[tauri::command]
+pub(crate) async fn open_with_default_app(uri: String) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || launch_open_with_default_app(&uri))
         .await
         .map_err(|e| AppError::internal(format!("task join: {e}")))?
 }

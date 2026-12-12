@@ -55,12 +55,14 @@ describe('OfficeViewer component', () => {
         { index: 0, name: 'Summary', row_count: 3, col_count: 4 },
         { index: 1, name: 'Metrics', row_count: 3, col_count: 2 },
       ],
-      docx_html: null,
       docx_outline: [],
       slide_count: 0,
       slides: [],
       aspect_ratio: 1.777,
     });
+    const openDefaultSpy = vi
+      .spyOn(engineClient, 'openWithDefaultApp')
+      .mockResolvedValue(undefined);
     const rangeSpy = vi
       .spyOn(engineClient, 'officeSheetRange')
       .mockImplementation(async (_docId, sheetIdx) =>
@@ -109,9 +111,12 @@ describe('OfficeViewer component', () => {
     fireEvent.click(screen.getByText('Metrics'));
     expect(await screen.findByText('Metric')).toBeInTheDocument();
     expect(rangeSpy).toHaveBeenCalledWith(40, 1, 0, expect.any(Number), 0, expect.any(Number));
+
+    fireEvent.click(screen.getByTestId('office-open-default-btn'));
+    expect(openDefaultSpy).toHaveBeenCalledWith(baseOfficeTab.uri);
   });
 
-  it('renders DOCX outline, rewrites embedded media URLs, and shows complex-element badge', async () => {
+  it('renders DOCX outline via asset HTML stream, rewrites media URLs with nonce, and opens default app', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
@@ -120,13 +125,19 @@ describe('OfficeViewer component', () => {
       format_ext: 'docx',
       has_complex_elements: true,
       sheets: [],
-      docx_html:
-        '<h1 id="ov-p-0">Overview Heading</h1><p id="ov-p-1"><img data-ov-media="img_rIdImg1" alt=""/></p>',
       docx_outline: [{ title: 'Overview Heading', level: 1, paragraph_index: 0 }],
       slide_count: 0,
       slides: [],
       aspect_ratio: 1.777,
     });
+    const fetchDocxSpy = vi
+      .spyOn(engineClient, 'officeFetchDocxHtml')
+      .mockResolvedValue(
+        '<h1 id="ov-p-0">Overview Heading</h1><p id="ov-p-1"><img data-ov-media="img_rIdImg1" alt=""/></p>',
+      );
+    const openDefaultSpy = vi
+      .spyOn(engineClient, 'openWithDefaultApp')
+      .mockResolvedValue(undefined);
 
     render(
       <I18nextProvider i18n={i18n}>
@@ -136,12 +147,16 @@ describe('OfficeViewer component', () => {
 
     expect(await screen.findByTestId('docx-outline-sidebar')).toBeInTheDocument();
     expect(screen.getByTestId('office-complex-notice')).toBeInTheDocument();
-    const article = screen.getByTestId('docx-content-article');
+    const article = await screen.findByTestId('docx-content-article');
+    expect(fetchDocxSpy).toHaveBeenCalledWith(41, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     const img = article.querySelector('img');
-    expect(img?.getAttribute('src')).toContain('/office/41/media/img_rIdImg1');
+    expect(img?.getAttribute('src')).toMatch(/\/office\/41\/media\/img_rIdImg1\?s=/);
+
+    fireEvent.click(screen.getByTestId('office-open-default-btn'));
+    expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/document.docx');
   });
 
-  it('renders PPTX slides navigation and legacy .doc boundary card', async () => {
+  it('renders PPTX slides navigation and legacy .doc boundary card with default-app action', async () => {
     const i18n = await initI18nWithManifest(undefined, undefined, 'en');
 
     vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
@@ -150,7 +165,6 @@ describe('OfficeViewer component', () => {
       format_ext: 'pptx',
       has_complex_elements: false,
       sheets: [],
-      docx_html: null,
       docx_outline: [],
       slide_count: 2,
       slides: [
@@ -165,10 +179,13 @@ describe('OfficeViewer component', () => {
       html: `<h2 class="ov-slide-title">${idx === 0 ? 'Deck Intro' : 'Summary Slide'}</h2>`,
       aspect_ratio: 16 / 9,
     }));
+    const openDefaultSpy = vi
+      .spyOn(engineClient, 'openWithDefaultApp')
+      .mockResolvedValue(undefined);
 
     const { unmount } = render(
       <I18nextProvider i18n={i18n}>
-        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 42 }} />
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 42, uri: 'file:///D:/offices/slides.pptx' }} />
       </I18nextProvider>,
     );
 
@@ -176,6 +193,8 @@ describe('OfficeViewer component', () => {
     expect(screen.getByText('Slide 1 / 2')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Next Slide'));
     expect(await screen.findByText('Slide 2 / 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('office-open-default-btn'));
+    expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/slides.pptx');
     unmount();
 
     vi.spyOn(engineClient, 'officeGetInfo').mockResolvedValue({
@@ -184,7 +203,6 @@ describe('OfficeViewer component', () => {
       format_ext: 'doc',
       has_complex_elements: true,
       sheets: [],
-      docx_html: null,
       docx_outline: [],
       slide_count: 0,
       slides: [],
@@ -193,9 +211,11 @@ describe('OfficeViewer component', () => {
 
     render(
       <I18nextProvider i18n={i18n}>
-        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 43 }} />
+        <OfficeViewer tab={{ ...baseOfficeTab, doc_id: 43, uri: 'file:///D:/offices/legacy.doc' }} />
       </I18nextProvider>,
     );
     expect(await screen.findByTestId('office-legacy-card')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('office-open-default-btn'));
+    expect(openDefaultSpy).toHaveBeenCalledWith('file:///D:/offices/legacy.doc');
   });
 });

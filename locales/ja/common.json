@@ -26,6 +26,7 @@
     "settings_account": "プランとプライバシー設定",
     "open_multi_cta": "ファイルを開く（複数可）",
     "reveal_in_folder": "ファイルの保存場所を開く",
+    "open_with_default_app": "既定のアプリで開く",
     "reload_file": "更新",
     "window_minimize": "最小化",
     "window_maximize": "最大化 / 元に戻す",
@@ -846,7 +847,9 @@
     "next_slide": "次のスライド",
     "slide_counter": "スライド {current} / {total}",
     "legacy_title": "旧バイナリ形式 (.{ext}) は軽量プレビュー対象外です",
-    "legacy_desc": "起動速度と軽量性を保つため、旧形式の .doc / .ppt は今後の拡張プラグインで対応予定です。.docx / .pptx / .pdf 形式に変換してご利用ください。"
+    "legacy_desc": "起動速度と軽量性を保つため、旧形式の .doc / .ppt は今後の拡張プラグインで対応予定です。.docx / .pptx / .pdf 形式に変換してご利用ください。",
+    "open_default_app": "既定のアプリで開く",
+    "docx_load_failed": "整形済みドキュメントを読み込めませんでした"
   },
   "palette": {
     "button_label": "コマンド (Ctrl+K)",
@@ -858,6 +861,7 @@
     "group_themes": "テーマ",
     "group_locales": "言語",
     "action_open_file": "ファイルを開く (Ctrl+O)",
+    "action_open_default_app": "現在のファイルを既定のアプリで開く",
     "action_close_tab": "現在のタブを閉じる (Ctrl+W)",
     "action_entitlement": "プランと広告プライバシー設定",
     "action_snapshot": "範囲キャプチャと注釈 ({shortcut})"

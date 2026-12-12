@@ -1616,11 +1616,17 @@ fn opens_python_generated_office_files_rejects_corrupted_and_persists_anchors() 
         engine.doc_close(lg_doc.doc_id).expect("close 100k xlsx");
     }
 
-    // 4. DOCX sanitized HTML + zero-copy media
+    // 4. DOCX sanitized HTML (via asset route) + lazy zero-copy media
     let docx_uri = uri_from_local_path(&office_dir.join("document_sample.docx")).expect("docx uri");
     let docx_doc = engine.doc_open(docx_uri.as_str()).expect("open docx");
     let d_info = engine.office_get_info(docx_doc.doc_id).expect("docx info");
-    let html = d_info.docx_html.as_deref().unwrap_or("");
+    assert_eq!(d_info.kind, omniview_viewer_office::OfficeKind::Docx);
+    let docx_asset = engine
+        .read_asset_uri(&format!("/office/{}/docx-html", docx_doc.doc_id), None)
+        .expect("docx-html route matched")
+        .expect("docx-html bytes");
+    assert_eq!(docx_asset.mime, "text/html; charset=utf-8");
+    let html = std::str::from_utf8(&docx_asset.bytes).expect("utf8 docx html");
     assert!(!html.contains("<script>"));
     assert!(!html.contains("javascript:"));
     let (png, mime) = engine

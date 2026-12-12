@@ -38,6 +38,11 @@ export const systemClient = {
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.revealInFileManager, { uri });
   },
 
+  async openWithDefaultApp(uri: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.openWithDefaultApp, { uri });
+  },
+
   async windowMinimize(): Promise<void> {
     if (!isTauriRuntime()) return;
     await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowMinimize);

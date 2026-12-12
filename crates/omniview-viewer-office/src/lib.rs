@@ -2,6 +2,7 @@ use omniview_core::ReadSeek;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 
+pub mod archive;
 pub mod docx;
 pub mod pptx;
 pub mod provider;
@@ -88,7 +89,6 @@ pub struct OfficeDocumentInfo {
     pub format_ext: String,
     pub has_complex_elements: bool,
     pub sheets: Vec<SheetMeta>,
-    pub docx_html: Option<String>,
     pub docx_outline: Vec<DocxOutlineItem>,
     pub slide_count: u32,
     pub slides: Vec<PptxSlideSummary>,

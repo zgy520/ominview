@@ -18,6 +18,15 @@ fn is_internal_only_asset_path(path: &str) -> bool {
     )
 }
 
+fn asset_cache_control(path: &str) -> &'static str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.ends_with("/docx-html") || trimmed.ends_with("/md-html") {
+        "no-store"
+    } else {
+        "private, max-age=300"
+    }
+}
+
 pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: tauri::http::Request<Vec<u8>>,
@@ -29,6 +38,7 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
         return;
     }
     let query = request.uri().query().map(ToString::to_string);
+    let cache_control = asset_cache_control(&path);
     let engine = Arc::clone(&ctx.app_handle().state::<AppState>().engine);
     tauri::async_runtime::spawn_blocking(move || {
         let resp = match engine.read_asset_uri(&path, query.as_deref()) {
@@ -36,7 +46,7 @@ pub(crate) fn handle_asset_protocol<R: tauri::Runtime>(
                 .status(200)
                 .header("Content-Type", asset.mime)
                 .header("Access-Control-Allow-Origin", "*")
-                .header("Cache-Control", "private, max-age=300")
+                .header("Cache-Control", cache_control)
                 .body(asset.bytes.to_vec())
                 .unwrap_or_else(|_| Response::new(Vec::new())),
             Some(Err(_)) | None => empty_404(),
@@ -156,7 +166,9 @@ pub(crate) fn handle_epub_protocol<R: tauri::Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::{epub_cache_control, is_internal_only_asset_path, parse_byte_range};
+    use super::{
+        asset_cache_control, epub_cache_control, is_internal_only_asset_path, parse_byte_range,
+    };
 
     #[test]
     fn blocks_internal_pdf_print_and_attachment_protocol_routes() {
@@ -167,6 +179,17 @@ mod tests {
         assert!(!is_internal_only_asset_path("/pdf/1/page/0"));
         assert!(!is_internal_only_asset_path("/image/1/full"));
         assert!(!is_internal_only_asset_path("/pdf//attachment/0"));
+    }
+
+    #[test]
+    fn never_caches_rendered_html_asset_routes() {
+        assert_eq!(asset_cache_control("/office/1/docx-html"), "no-store");
+        assert_eq!(asset_cache_control("/text/1/md-html"), "no-store");
+        assert_eq!(
+            asset_cache_control("/office/1/media/img_1"),
+            "private, max-age=300"
+        );
+        assert_eq!(asset_cache_control("/pdf/1/page/0"), "private, max-age=300");
     }
 
     #[test]

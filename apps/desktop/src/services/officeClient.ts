@@ -3,11 +3,36 @@ import type {
   PptxSlideContent,
   SheetRangeResponse,
 } from '../types/office';
+import { buildOfficeDocxHtmlUrl } from './assets';
 import { invokeDocumentAction } from './contractClient';
+
+export class OfficeRenderUnavailableError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`docx-html ${status}`);
+    this.name = 'OfficeRenderUnavailableError';
+    this.status = status;
+  }
+}
 
 export const officeClient = {
   async officeGetInfo(docId: number): Promise<OfficeDocumentInfo> {
     return invokeDocumentAction(docId, 'office.get_info', null);
+  },
+
+  async officeFetchDocxHtml(
+    docId: number,
+    opts: { requestId?: number; signal?: AbortSignal } = {},
+  ): Promise<string> {
+    const resp = await fetch(buildOfficeDocxHtmlUrl(docId, opts.requestId ?? 0), {
+      cache: 'no-store',
+      signal: opts.signal,
+    });
+    if (!resp.ok) {
+      throw new OfficeRenderUnavailableError(resp.status);
+    }
+    return resp.text();
   },
 
   async officeSheetRange(

@@ -14,6 +14,7 @@ import {
   FileTypeBadgeIcon,
   IconBrand,
   IconClose,
+  IconExternalLink,
   IconFolderOpen,
   IconHome,
   IconPlus,
@@ -717,6 +718,16 @@ export function App() {
     }
   }
 
+  async function handleOpenWithDefaultApp(uri: string) {
+    setFileContextMenu(null);
+    setFileMenuOpen(false);
+    try {
+      await engineClient.openWithDefaultApp(uri);
+    } catch (err) {
+      setLastError(normalizeAppError(err));
+    }
+  }
+
   openUriRef.current = handleOpenUri;
   pickFilesRef.current = handlePickFiles;
   closeTabRef.current = handleCloseTab;
@@ -1083,6 +1094,16 @@ export function App() {
                         className="ov-menu-item"
                       >
                         {t('app_shell.reveal_in_folder')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="file-menu-open-default-btn"
+                        onClick={() => {
+                          void handleOpenWithDefaultApp(activeTab.uri);
+                        }}
+                        className="ov-menu-item"
+                      >
+                        {t('app_shell.open_with_default_app')}
                       </button>
                       <button
                         type="button"
@@ -1614,6 +1635,9 @@ export function App() {
         onCloseActiveTab={() => {
           if (activeDocId !== null) void handleCloseTab(activeDocId);
         }}
+        onOpenWithDefaultApp={
+          activeTab ? () => void handleOpenWithDefaultApp(activeTab.uri) : undefined
+        }
         onOpenRecent={(uri) => void handleOpenUri(uri)}
         onSetTheme={handleThemeChange}
         onChangeLocale={(loc) => void handleLocaleChange(loc)}
@@ -1735,6 +1759,16 @@ export function App() {
           >
             <IconFolderOpen size={14} className="shrink-0 text-[var(--ov-accent)]" />
             <span>{t('app_shell.reveal_in_folder')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="ctx-open-default-app-btn"
+            onClick={() => void handleOpenWithDefaultApp(fileContextMenu.uri)}
+            className="ov-menu-item"
+          >
+            <IconExternalLink size={14} className="shrink-0 text-[var(--ov-accent)]" />
+            <span>{t('app_shell.open_with_default_app')}</span>
           </button>
 
           {fileContextMenu.docId !== null && (

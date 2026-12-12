@@ -1,27 +1,33 @@
+use crate::archive::{
+    normalize_ooxml_target, read_zip_text_limited, validate_zip_archive, LazyMediaStore,
+    MAX_TEXT_ENTRY_BYTES,
+};
 use crate::{BoxedReadSeek, DocxOutlineItem};
 use ammonia::Builder;
 use omniview_core::{AppError, ResourceHandle};
 use roxmltree::{Document, Node};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read};
+use std::sync::Arc;
 use zip::ZipArchive;
 
 pub struct DocxDoc {
-    pub html: String,
+    pub html: Arc<[u8]>,
     pub outline: Vec<DocxOutlineItem>,
     pub has_complex_elements: bool,
-    pub media: HashMap<String, (Vec<u8>, &'static str)>,
+    pub media: LazyMediaStore,
 }
 
 impl DocxDoc {
-    pub fn open(resource: &dyn ResourceHandle) -> Result<Self, AppError> {
+    pub fn open(resource: Arc<dyn ResourceHandle>) -> Result<Self, AppError> {
         let reader = resource.open_seekable_reader()?;
         let mut archive = ZipArchive::new(BufReader::new(BoxedReadSeek(reader)))
             .map_err(|_| AppError::corrupted_document("invalid docx zip archive"))?;
 
-        validate_zip_paths(&mut archive)?;
+        validate_zip_archive(&mut archive)?;
 
-        let doc_xml = read_zip_text(&mut archive, "word/document.xml")?;
+        let doc_xml =
+            read_zip_text_limited(&mut archive, "word/document.xml", MAX_TEXT_ENTRY_BYTES)?;
         let rels_map = read_word_rels(&mut archive);
 
         let parsed = Document::parse(&doc_xml)
@@ -98,109 +104,14 @@ impl DocxDoc {
             raw_html.push_str("</ul>");
         }
 
-        let mut media = HashMap::new();
-        for (media_id, rel_target) in used_media_ids {
-            if let Some(bytes) = read_zip_bytes_opt(&mut archive, &rel_target) {
-                let mime = guess_media_mime(&rel_target);
-                media.insert(media_id, (bytes, mime));
-            }
-        }
-
+        let media = LazyMediaStore::new(resource, used_media_ids);
         let clean_html = sanitize_office_html(&raw_html);
         Ok(Self {
-            html: clean_html,
+            html: Arc::from(clean_html.into_bytes().into_boxed_slice()),
             outline,
             has_complex_elements,
             media,
         })
-    }
-}
-
-pub(crate) fn validate_zip_paths<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-) -> Result<(), AppError> {
-    for i in 0..archive.len() {
-        let file = archive
-            .by_index(i)
-            .map_err(|_| AppError::corrupted_document("corrupted zip entry"))?;
-        let name = file.name();
-        if name.starts_with('/')
-            || name.starts_with('\\')
-            || name.contains("..")
-            || name.contains(':')
-        {
-            return Err(AppError::corrupted_document("unsafe zip archive path"));
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn read_zip_text<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    path: &str,
-) -> Result<String, AppError> {
-    let mut entry = archive
-        .by_name(path)
-        .map_err(|_| AppError::corrupted_document(format!("missing archive part {path}")))?;
-    let mut s = String::new();
-    entry
-        .read_to_string(&mut s)
-        .map_err(|_| AppError::corrupted_document(format!("invalid utf8 in {path}")))?;
-    Ok(s)
-}
-
-pub(crate) fn read_zip_bytes_opt<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
-    path: &str,
-) -> Option<Vec<u8>> {
-    let mut entry = archive.by_name(path).ok()?;
-    let mut buf = Vec::new();
-    entry.read_to_end(&mut buf).ok()?;
-    Some(buf)
-}
-
-pub(crate) fn normalize_ooxml_target(base_dir: &str, target: &str) -> Option<String> {
-    let clean = target.trim().replace('\\', "/");
-    if clean.is_empty()
-        || clean.starts_with('/')
-        || clean.contains("://")
-        || clean.starts_with("javascript:")
-    {
-        return None;
-    }
-    let mut parts: Vec<&str> = if base_dir.is_empty() {
-        Vec::new()
-    } else {
-        base_dir.split('/').filter(|s| !s.is_empty()).collect()
-    };
-    for seg in clean.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            other => parts.push(other),
-        }
-    }
-    Some(parts.join("/"))
-}
-
-pub(crate) fn guess_media_mime(path: &str) -> &'static str {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".png") {
-        "image/png"
-    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-        "image/jpeg"
-    } else if lower.ends_with(".webp") {
-        "image/webp"
-    } else if lower.ends_with(".gif") {
-        "image/gif"
-    } else if lower.ends_with(".svg") {
-        "image/svg+xml"
-    } else if lower.ends_with(".bmp") {
-        "image/bmp"
-    } else {
-        "application/octet-stream"
     }
 }
 
@@ -222,7 +133,11 @@ pub(crate) fn sanitize_office_html(raw: &str) -> String {
 
 fn read_word_rels<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Ok(xml) = read_zip_text(archive, "word/_rels/document.xml.rels") else {
+    let Ok(xml) = read_zip_text_limited(
+        archive,
+        "word/_rels/document.xml.rels",
+        MAX_TEXT_ENTRY_BYTES,
+    ) else {
         return map;
     };
     let Ok(doc) = Document::parse(&xml) else {

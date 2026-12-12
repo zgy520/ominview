@@ -41,7 +41,6 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     expect(info.kind).toBe('spreadsheet');
     expect(info.format_ext).toBe('xlsx');
     expect(info.has_complex_elements).toBe(false);
-    expect(info.docx_html).toBeNull();
     expect(info.sheets).toEqual([
       { index: 0, name: 'Summary', row_count: 3, col_count: 4 },
       { index: 1, name: 'Metrics', row_count: 0, col_count: 0 },
@@ -92,22 +91,47 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     await docClient.docClose(doc.doc_id);
   });
 
-  it('parses DOCX outline, sanitized HTML, links, tables, and embedded media markers', async () => {
+  it('parses DOCX outline and serves sanitized HTML, links, tables, and media via asset routes', async () => {
     const doc = await docClient.docOpen(fixtures.officeDocx);
     const info = await officeClient.officeGetInfo(doc.doc_id);
     expect(info.kind).toBe('docx');
     expect(info.format_ext).toBe('docx');
     expect(info.has_complex_elements).toBe(false);
+    expect('docx_html' in info).toBe(false);
     expect(info.docx_outline).toEqual([
       { title: 'Overview', level: 1, paragraph_index: 0 },
       { title: 'Details', level: 2, paragraph_index: 1 },
     ]);
-    expect(info.docx_html).not.toBeNull();
-    expect(info.docx_html).toContain('<h1 id="ov-p-0">Overview</h1>');
-    expect(info.docx_html).toContain('https://example.com/docs');
-    expect(info.docx_html).toContain('data-ov-media="img_rIdImg1"');
-    expect(info.docx_html).toContain('Cell 1');
-    expect(info.docx_html).not.toContain('<script>');
+
+    const htmlAsset = await invoke<{
+      matched: boolean;
+      ok?: boolean;
+      mime?: string;
+      text?: string;
+    }>('contract.read_asset_uri', { path: `/office/${doc.doc_id}/docx-html`, query: null });
+    expect(htmlAsset).toMatchObject({
+      matched: true,
+      ok: true,
+      mime: 'text/html; charset=utf-8',
+    });
+    expect(htmlAsset.text).toContain('<h1 id="ov-p-0">Overview</h1>');
+    expect(htmlAsset.text).toContain('https://example.com/docs');
+    expect(htmlAsset.text).toContain('data-ov-media="img_rIdImg1"');
+    expect(htmlAsset.text).toContain('Cell 1');
+    expect(htmlAsset.text).not.toContain('<script>');
+
+    const mediaAsset = await invoke<{
+      matched: boolean;
+      ok?: boolean;
+      mime?: string;
+      magicHex?: string;
+    }>('contract.read_asset_uri', { path: `/office/${doc.doc_id}/media/img_rIdImg1`, query: null });
+    expect(mediaAsset).toMatchObject({
+      matched: true,
+      ok: true,
+      mime: 'image/png',
+      magicHex: '89504e47',
+    });
 
     await expect(officeClient.officeSheetRange(doc.doc_id, 0, 0, 10, 0, 10)).rejects.toMatchObject({
       code: 'UNSUPPORTED_FORMAT',
@@ -120,7 +144,6 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     const info = await officeClient.officeGetInfo(doc.doc_id);
     expect(info.kind).toBe('pptx');
     expect(info.has_complex_elements).toBe(true);
-    expect(info.docx_html).toBeNull();
     expect(info.slide_count).toBe(2);
     expect(info.aspect_ratio).toBeCloseTo(16 / 9, 4);
     expect(info.slides).toEqual([
@@ -154,7 +177,6 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
     const legacyInfo = await officeClient.officeGetInfo(legacyDoc.doc_id);
     expect(legacyInfo.kind).toBe('legacy_unsupported');
     expect(legacyInfo.has_complex_elements).toBe(true);
-    expect(legacyInfo.docx_html).toBeNull();
     expect(legacyInfo.sheets).toEqual([]);
     expect(legacyInfo.slides).toEqual([]);
 
@@ -188,7 +210,7 @@ describe('Rust-owned Office IPC contracts (M5)', () => {
       'pptx',
       'legacy_unsupported',
     ]);
-    expect(samples.officeInfos[0].docx_html).toBeNull();
+    expect(samples.officeInfos[0].sheets.length).toBe(1);
     expect(samples.officeSheetRange.rows[1]).toEqual(['总额', '']);
     expect(samples.officeSlide.slide_index).toBe(0);
   });
