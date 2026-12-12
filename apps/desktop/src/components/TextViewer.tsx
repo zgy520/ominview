@@ -27,6 +27,7 @@ import {
   parsePersistedTextViewState,
 } from './text/utils/textViewerHelpers';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { formatResourceUriLocation } from '../utils/resourceUri';
 import { clearPendingFragment, peekPendingFragment } from '../utils/pendingFragments';
 import {
   DISMISS_PRIORITY,
@@ -38,6 +39,7 @@ import {
 } from '../utils/shortcut';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import { CodeOutlinePanel } from './text/CodeOutlinePanel';
+import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { CsvTableView } from './text/CsvTableView';
 import { ExportExcerptDialog } from './text/ExportExcerptDialog';
 import { GoToDialog } from './text/GoToDialog';
@@ -79,9 +81,22 @@ interface TextViewerProps {
   onOpenUri?: (uri: string, options?: { fragment?: string | null }) => void;
   /** Shows a local folder in the system file manager (Markdown links to directories). */
   onRevealUri?: (uri: string) => void;
+  /** Reloads the tab document from disk. */
+  onReloadTab?: (docId: number) => void;
+  /** Closes the tab document. */
+  onCloseTab?: (docId: number) => void;
+  /** Opens the resource with the OS default application. */
+  onOpenWithDefaultApp?: (uri: string) => void;
 }
 
-export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
+export function TextViewer({
+  tab,
+  onOpenUri,
+  onRevealUri,
+  onReloadTab,
+  onCloseTab,
+  onOpenWithDefaultApp,
+}: TextViewerProps) {
   const { t, i18n } = useTranslation('common');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef<boolean>(false);
@@ -1086,6 +1101,34 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
     richViews.mdReaderAnchor,
   ]);
 
+  const fileContextActions = useMemo<ViewerFileContextActions>(
+    () => ({
+      onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
+      onRevealInFolder: () => {
+        if (onRevealUri) {
+          onRevealUri(tab.uri);
+        } else {
+          void engineClient.revealInFileManager(tab.uri);
+        }
+      },
+      onOpenWithDefaultApp: () => {
+        if (onOpenWithDefaultApp) {
+          onOpenWithDefaultApp(tab.uri);
+        } else {
+          void engineClient.openWithDefaultApp(tab.uri);
+        }
+      },
+      onCopyPath: () => {
+        const fullPath = formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath;
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(fullPath).catch(() => {});
+        }
+      },
+      onCloseTab: onCloseTab ? () => onCloseTab(tab.doc_id) : undefined,
+    }),
+    [onCloseTab, onOpenWithDefaultApp, onReloadTab, onRevealUri, tab.doc_id, tab.metadata.title, tab.uri],
+  );
+
   // Layered Escape dismissibles for TextViewer overlays & bars
   useEffect(() => {
     if (!contextMenu) return;
@@ -1768,6 +1811,7 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
             }}
             onSwitchToSource={handleSwitchToSource}
             onJumpToSourceLine={handleJumpRichViewToSourceLine}
+            fileActions={fileContextActions}
           />
         ) : (
           <div
@@ -2004,6 +2048,7 @@ export function TextViewer({ tab, onOpenUri, onRevealUri }: TextViewerProps) {
         onHighlightSelection={searchFilter.handleAddHighlightRule}
         onQuickFilter={searchFilter.handleQuickFilter}
         onInspectLine={setInspectedLine}
+        fileActions={fileContextActions}
         onClose={() => setContextMenu(null)}
       />
 

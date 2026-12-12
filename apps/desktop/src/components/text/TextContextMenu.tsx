@@ -2,6 +2,7 @@ import { useLayoutEffect, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TextLineSlice } from '../../types/engine';
 import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
+import { FileContextMenuActions, type ViewerFileContextActions } from '../FileContextMenuActions';
 import type { TextLineContextMenuPayload } from './TextLineViewport';
 
 export interface TextContextMenuProps {
@@ -10,6 +11,7 @@ export interface TextContextMenuProps {
   onHighlightSelection: (text: string) => void;
   onQuickFilter: (kind: 'include' | 'exclude', token: string) => void;
   onInspectLine: (line: TextLineSlice) => void;
+  fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
 
@@ -19,6 +21,7 @@ export function TextContextMenu({
   onHighlightSelection,
   onQuickFilter,
   onInspectLine,
+  fileActions,
   onClose,
 }: TextContextMenuProps) {
   const { t } = useTranslation('common');
@@ -29,22 +32,24 @@ export function TextContextMenu({
       setPos(null);
       return;
     }
-    const estW = 200;
-    const estH = menu.selectedText ? 156 : 44;
+    const estW = fileActions ? 224 : 200;
+    const estH = fileActions
+      ? (menu.selectedText ? 310 : 224)
+      : (menu.selectedText ? 156 : 44);
     const el = menuRef.current;
     const rect = el ? el.getBoundingClientRect() : null;
     const w = rect && rect.width > 0 ? rect.width : estW;
     const h = rect && rect.height > 0 ? rect.height : estH;
     setPos(clampContextMenuPosition(menu.x, menu.y, w, h));
-  }, [menu, menuRef]);
+  }, [fileActions, menu, menuRef]);
 
   if (!menu) return null;
 
   const fallbackPos = clampContextMenuPosition(
     menu.x,
     menu.y,
-    200,
-    menu.selectedText ? 156 : 44,
+    fileActions ? 224 : 200,
+    fileActions ? (menu.selectedText ? 310 : 224) : (menu.selectedText ? 156 : 44),
   );
   const effectivePos = pos ?? fallbackPos;
 
@@ -55,7 +60,7 @@ export function TextContextMenu({
       role="menu"
       style={{ left: `${effectivePos.x}px`, top: `${effectivePos.y}px` }}
       onClick={(e) => e.stopPropagation()}
-      className="ov-popover fixed z-50 flex min-w-44 flex-col gap-0.5 rounded-lg p-1 text-xs"
+      className="ov-popover fixed z-50 flex min-w-52 flex-col gap-0.5 rounded-lg p-1 text-xs"
     >
       {menu.selectedText && (
         <>
@@ -110,6 +115,26 @@ export function TextContextMenu({
       >
         {t('text_viewer.ctx_inspect_line')}
       </button>
+      {fileActions && (
+        <>
+          <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+          <FileContextMenuActions
+            onReload={fileActions.onReload}
+            onRevealInFolder={fileActions.onRevealInFolder}
+            onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
+            onCopyPath={fileActions.onCopyPath}
+            onCloseTab={menu.selectedText ? undefined : fileActions.onCloseTab}
+            onAfterAction={onClose}
+            testIds={{
+              reload: 'text-ctx-reload',
+              reveal: 'text-ctx-reveal-folder',
+              openDefault: 'text-ctx-open-default-app',
+              copyPath: 'text-ctx-copy-path',
+              closeTab: 'text-ctx-close-tab',
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

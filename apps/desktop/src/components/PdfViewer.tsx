@@ -68,6 +68,7 @@ import {
   registerViewerKeyHandler,
 } from '../utils/shortcut';
 import { registerViewerFlusher } from '../utils/viewerFlush';
+import { formatResourceUriLocation } from '../utils/resourceUri';
 import { registerViewportFitController } from '../utils/viewportFitRegistry';
 import type { AnchorCoordinate, DocOpenResponse } from '../types/core';
 import type {
@@ -106,6 +107,9 @@ const EMPTY_HIGHLIGHTS: PdfSurfaceHighlightRect[] = [];
 interface PdfViewerProps {
   tab: DocOpenResponse;
   onOpenUri?: (uri: string) => void;
+  onRevealUri?: (uri: string) => void;
+  onReloadTab?: (docId: number) => void;
+  onOpenWithDefaultApp?: (uri: string) => void;
 }
 
 interface PersistedPdfState extends PdfTabViewState {
@@ -206,7 +210,13 @@ function parsePersistedPdfState(
   };
 }
 
-export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
+export function PdfViewer({
+  tab,
+  onOpenUri,
+  onRevealUri,
+  onReloadTab,
+  onOpenWithDefaultApp,
+}: PdfViewerProps) {
   const { t } = useTranslation('common');
   const theme = useAppStore((s) => s.theme);
   const zenMode = useAppStore((s) => s.zenMode);
@@ -2202,6 +2212,27 @@ export function PdfViewer({ tab, onOpenUri }: PdfViewerProps) {
         onAddBookmark={(txt, pIdx) => {
           const clean = smartJoinPdfSelection(txt).slice(0, 80);
           void docActions.addBookmarkForPage(pIdx, clean);
+        }}
+        fileActions={{
+          onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
+          onRevealInFolder: () => {
+            if (onRevealUri) {
+              onRevealUri(tab.uri);
+            } else {
+              void engineClient.revealInFileManager(tab.uri);
+            }
+          },
+          onOpenWithDefaultApp: () => {
+            if (onOpenWithDefaultApp) {
+              onOpenWithDefaultApp(tab.uri);
+            } else {
+              void engineClient.openWithDefaultApp(tab.uri);
+            }
+          },
+          onCopyPath: () => {
+            const fullPath = formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath;
+            void writeClipboard(fullPath, 'menu.path_copied');
+          },
         }}
         onClose={() => setSelectionMenu(null)}
       />

@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
+import { FileContextMenuActions, type ViewerFileContextActions } from '../FileContextMenuActions';
 
 export interface PdfSelectionMenuState {
   x: number;
@@ -15,6 +17,7 @@ interface PdfSelectionContextMenuProps {
   onCopySmart: (text: string) => void;
   onSearchSelection: (text: string) => void;
   onAddBookmark: (text: string, pageIndex: number) => void;
+  fileActions?: ViewerFileContextActions;
   onClose: () => void;
 }
 
@@ -24,6 +27,7 @@ export function PdfSelectionContextMenu({
   onCopySmart,
   onSearchSelection,
   onAddBookmark,
+  fileActions,
   onClose,
 }: PdfSelectionContextMenuProps) {
   const { t } = useTranslation('common');
@@ -48,17 +52,14 @@ export function PdfSelectionContextMenu({
 
   if (!menu) return null;
 
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const clampedX = Math.max(8, Math.min(menu.x, vw - 240));
-  const clampedY = Math.max(8, Math.min(menu.y, vh - 190));
+  const clamped = clampContextMenuPosition(menu.x, menu.y, 224, fileActions ? 320 : 190);
 
   return (
     <div
       ref={menuRef}
       data-testid="pdf-selection-context-menu"
       role="menu"
-      style={{ left: `${clampedX}px`, top: `${clampedY}px` }}
+      style={{ left: `${clamped.x}px`, top: `${clamped.y}px` }}
       className="ov-popover fixed z-50 flex min-w-52 flex-col gap-0.5 rounded-lg p-1.5 text-xs"
     >
       <button
@@ -115,6 +116,26 @@ export function PdfSelectionContextMenu({
       >
         <span>{t('pdf_viewer.ctx_add_bookmark')}</span>
       </button>
+
+      {fileActions && (
+        <>
+          <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+          <FileContextMenuActions
+            onReload={fileActions.onReload}
+            onRevealInFolder={fileActions.onRevealInFolder}
+            onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
+            onCopyPath={fileActions.onCopyPath}
+            onCloseTab={undefined}
+            onAfterAction={onClose}
+            testIds={{
+              reload: 'pdf-ctx-reload',
+              reveal: 'pdf-ctx-reveal-folder',
+              openDefault: 'pdf-ctx-open-default-app',
+              copyPath: 'pdf-ctx-copy-path',
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

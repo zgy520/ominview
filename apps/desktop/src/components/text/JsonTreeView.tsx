@@ -22,6 +22,7 @@ import {
   type InlineCut,
 } from './utils/jsonValueFormat';
 import { InlineLimitControl, ValueSizeBadge } from './json/InlineLimitControl';
+import { FileContextMenuActions, type ViewerFileContextActions } from '../FileContextMenuActions';
 import { JsonArrayTable } from './json/JsonArrayTable';
 import { LargeJsonTreeView } from './json/LargeJsonTreeView';
 import { useInlineLimit } from './structuredViewPrefs';
@@ -35,6 +36,7 @@ interface JsonTreeViewProps {
   fontSize: number;
   onSwitchToSource: () => void;
   onJumpToSourceLine?: (zeroBasedLine: number) => void;
+  fileActions?: ViewerFileContextActions;
 }
 
 interface VisibleTreeRow {
@@ -150,6 +152,7 @@ export function JsonTreeView({
   fontSize,
   onSwitchToSource,
   onJumpToSourceLine,
+  fileActions,
 }: JsonTreeViewProps) {
   const { t } = useTranslation('common');
   const inlineLimit = useInlineLimit();
@@ -1307,14 +1310,19 @@ export function JsonTreeView({
       {/* Node Right-Click Context Menu */}
       {nodeMenu &&
         (() => {
-          const clamped = clampContextMenuPosition(nodeMenu.x, nodeMenu.y, 212, 260);
+          const clamped = clampContextMenuPosition(
+            nodeMenu.x,
+            nodeMenu.y,
+            fileActions ? 224 : 212,
+            fileActions ? 420 : 260,
+          );
           return (
             <div
               ref={nodeMenuRef}
               data-testid="json-node-context-menu"
               role="menu"
               style={{ left: `${clamped.x}px`, top: `${clamped.y}px` }}
-              className="ov-popover fixed z-50 flex min-w-48 flex-col gap-0.5 rounded-lg p-1 text-xs"
+              className="ov-popover fixed z-50 flex max-h-[calc(100vh-16px)] min-w-52 flex-col gap-0.5 overflow-y-auto rounded-lg p-1 text-xs"
             >
           <button
             type="button"
@@ -1452,6 +1460,25 @@ export function JsonTreeView({
               >
                 {t('text_viewer.jump_to_line', { line: nodeMenu.row.node.line })}
               </button>
+            </>
+          )}
+          {fileActions && (
+            <>
+              <div className="my-1 border-t border-[var(--ov-border-subtle)]" />
+              <FileContextMenuActions
+                onReload={fileActions.onReload}
+                onRevealInFolder={fileActions.onRevealInFolder}
+                onOpenWithDefaultApp={fileActions.onOpenWithDefaultApp}
+                onCopyPath={fileActions.onCopyPath}
+                onCloseTab={undefined}
+                onAfterAction={() => setNodeMenu(null)}
+                testIds={{
+                  reload: 'json-ctx-reload',
+                  reveal: 'json-ctx-reveal-folder',
+                  openDefault: 'json-ctx-open-default-app',
+                  copyPath: 'json-ctx-copy-file-path',
+                }}
+              />
             </>
           )}
             </div>

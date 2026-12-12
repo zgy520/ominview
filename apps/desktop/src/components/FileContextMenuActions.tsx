@@ -6,12 +6,15 @@ import {
   IconRotateCw,
 } from './Icons';
 
-export interface FileContextMenuActionsProps {
+export interface ViewerFileContextActions {
   onReload?: () => void;
   onRevealInFolder: () => void;
   onOpenWithDefaultApp?: () => void;
   onCopyPath?: () => void;
   onCloseTab?: () => void;
+}
+
+export interface FileContextMenuActionsProps extends ViewerFileContextActions {
   onCloseOtherTabs?: () => void;
   onCloseAllTabs?: () => void;
   onAfterAction?: () => void;

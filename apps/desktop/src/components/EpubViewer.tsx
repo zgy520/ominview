@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { rewriteEpubResourceUrls } from '../services/engineClient';
+import { engineClient, rewriteEpubResourceUrls } from '../services/engineClient';
 import { useAppStore } from '../store/appStore';
+import { formatResourceUriLocation } from '../utils/resourceUri';
 import { DISMISS_PRIORITY, registerDismissible } from '../utils/shortcut';
 import type { DocOpenResponse, EpubSidebarTab, EpubTocItem } from '../types/engine';
 import { printReaderArticle } from '../utils/readerPrint';
 import { IconChevronLeft, IconChevronRight } from './Icons';
+import type { ViewerFileContextActions } from './FileContextMenuActions';
 import { ViewerStatusItems } from './ShellSlots';
 import { EpubChapterStage } from './epub/EpubChapterStage';
 import { EpubFootnotePopover } from './epub/EpubFootnotePopover';
@@ -33,13 +35,21 @@ import { useEpubViewState } from './epub/useEpubViewState';
 
 interface EpubViewerProps {
   tab: DocOpenResponse;
+  onRevealUri?: (uri: string) => void;
+  onReloadTab?: (docId: number) => void;
+  onOpenWithDefaultApp?: (uri: string) => void;
 }
 
 /**
  * EPUB reader. Composes the reader hooks in `./epub/` (their call order is also the order in
  * which their effects run) and lays out the chrome around the reading stage.
  */
-export function EpubViewer({ tab }: EpubViewerProps) {
+export function EpubViewer({
+  tab,
+  onRevealUri,
+  onReloadTab,
+  onOpenWithDefaultApp,
+}: EpubViewerProps) {
   const { t, i18n } = useTranslation('common');
   const tocSide = useAppStore((s) => s.tocSide);
   const theme = useAppStore((s) => s.theme);
@@ -60,6 +70,33 @@ export function EpubViewer({ tab }: EpubViewerProps) {
   const { book, chapter, loadError, isFixedLayout, loadChapter } = loader;
   const { layout, writingMode, verticalStepMode, styleMode, tocOpen, setTocOpen } = view;
   const { spineIndex, blockIndex, pageIndex, totalPages } = pos;
+
+  const epubFileContextActions = useMemo<ViewerFileContextActions>(
+    () => ({
+      onReload: onReloadTab ? () => onReloadTab(tab.doc_id) : undefined,
+      onRevealInFolder: () => {
+        if (onRevealUri) {
+          onRevealUri(tab.uri);
+        } else {
+          void engineClient.revealInFileManager(tab.uri);
+        }
+      },
+      onOpenWithDefaultApp: () => {
+        if (onOpenWithDefaultApp) {
+          onOpenWithDefaultApp(tab.uri);
+        } else {
+          void engineClient.openWithDefaultApp(tab.uri);
+        }
+      },
+      onCopyPath: () => {
+        const fullPath = formatResourceUriLocation(tab.uri, tab.metadata.title).fullPath;
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(fullPath).catch(() => {});
+        }
+      },
+    }),
+    [onOpenWithDefaultApp, onReloadTab, onRevealUri, tab.doc_id, tab.metadata.title, tab.uri],
+  );
 
   const isPaginated = !isFixedLayout && (layout === 'single' || layout === 'spread');
   const hidePaginatedScrollbar =
@@ -577,6 +614,7 @@ export function EpubViewer({ tab }: EpubViewerProps) {
             setTocOpen(true);
           });
         }}
+        fileActions={epubFileContextActions}
         onClose={() => content.setSelectionMenu(null)}
       />
 

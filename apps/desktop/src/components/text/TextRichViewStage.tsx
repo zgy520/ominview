@@ -1,5 +1,6 @@
 import type { MutableRefObject } from 'react';
 import type { MarkdownWidthMode, TextViewMode } from '../../types/text';
+import type { ViewerFileContextActions } from '../FileContextMenuActions';
 import type { ConfigFormat } from './utils/configParser';
 import type { MarkdownReaderAnchor, MarkdownReaderTarget } from './utils/markdownPosition';
 import { ConfigStructuredView } from './ConfigStructuredView';
@@ -45,6 +46,7 @@ export interface TextRichViewStageProps {
   onMdReaderSearchCountChange: (count: number) => void;
   onSwitchToSource: () => void;
   onJumpToSourceLine: (lineNum: number) => void;
+  fileActions?: ViewerFileContextActions;
 }
 
 export function isRichTextViewMode(
@@ -119,6 +121,7 @@ function renderRichView({
   onMdReaderSearchCountChange,
   onSwitchToSource,
   onJumpToSourceLine,
+  fileActions,
 }: TextRichViewStageProps) {
   switch (viewMode) {
     case 'markdown':
@@ -158,6 +161,7 @@ function renderRichView({
           fontSize={fontSize}
           onSwitchToSource={onSwitchToSource}
           onJumpToSourceLine={onJumpToSourceLine}
+          fileActions={fileActions}
         />
       );
     case 'ignore_rules':

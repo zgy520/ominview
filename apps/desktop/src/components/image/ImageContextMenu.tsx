@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { clampContextMenuPosition } from '../../utils/contextMenuPosition';
 import { DISMISS_PRIORITY, registerDismissible } from '../../utils/shortcut';
 import { FileContextMenuActions } from '../FileContextMenuActions';
 import {
@@ -45,6 +46,17 @@ export function ImageContextMenu({
 }: ImageContextMenuProps) {
   const { t } = useTranslation('common');
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const estW = 224;
+    const estH = 380;
+    const el = menuRef.current;
+    const rect = el ? el.getBoundingClientRect() : null;
+    const w = rect && rect.width > 0 ? rect.width : estW;
+    const h = rect && rect.height > 0 ? rect.height : estH;
+    setPos(clampContextMenuPosition(x, y, w, h));
+  }, [x, y]);
 
   useEffect(() => {
     const onPointerDown = (e: globalThis.PointerEvent) => {
@@ -71,12 +83,15 @@ export function ImageContextMenu({
     fn();
   };
 
+  const fallbackPos = clampContextMenuPosition(x, y, 224, 380);
+  const effectivePos = pos ?? fallbackPos;
+
   return (
     <div
       ref={menuRef}
       role="menu"
       data-testid="image-context-menu"
-      style={{ insetInlineStart: `${x}px`, top: `${y}px` }}
+      style={{ insetInlineStart: `${effectivePos.x}px`, top: `${effectivePos.y}px` }}
       onPointerDown={(e) => e.stopPropagation()}
       className="ov-popover fixed z-50 flex min-w-52 flex-col rounded-lg p-1 text-xs"
     >
