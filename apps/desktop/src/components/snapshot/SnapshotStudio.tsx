@@ -11,11 +11,9 @@ import { useTranslation } from 'react-i18next';
 import { engineClient } from '../../services/engineClient';
 import { Annotator, type AnnotatorHandle } from './Annotator';
 import { Magnifier } from './chrome/Magnifier';
-import { ModeBar } from './chrome/ModeBar';
 import { ScrollView } from './chrome/ScrollView';
 import { opacityLabelWidth } from './chrome/SecondaryBar';
 import { SelectionFrame } from './chrome/SelectionFrame';
-import { ShortcutPanel } from './chrome/ShortcutPanel';
 import { SizeLabel } from './chrome/SizeLabel';
 import {
   copySnapshot,
@@ -173,7 +171,6 @@ export function SnapshotStudio({
   const paintedRegionsRef = useRef<MosaicRegion[]>(NO_REGIONS);
 
   const [phase, setPhase] = useState<Phase>('framing');
-  const [scrollMode, setScrollMode] = useState(false);
   const [scrollLocked, setScrollLocked] = useState(false);
   const [selection, setSelection] = useState<PxRect | null>(null);
   const [pointer, setPointer] = useState<PxPoint | null>(null);
@@ -202,7 +199,6 @@ export function SnapshotStudio({
     dragRef.current = null;
     pointerRef.current = frame?.cursor ?? null;
     setPhase('framing');
-    setScrollMode(false);
     setScrollLocked(false);
     setSelection(null);
     setPointer(frame?.cursor ?? null);
@@ -357,11 +353,11 @@ export function SnapshotStudio({
       if (!drag) return;
       dragRef.current = null;
       if (drag.kind === 'create') {
-        setPhase(scrollMode ? 'scroll' : 'selected');
+        setPhase('selected');
       } else if (drag.kind === 'press' && phaseRef.current === 'framing') {
         // A click without a drag takes the window under the pointer.
         setSelection(detectTarget(frame, drag.start));
-        setPhase(scrollMode ? 'scroll' : 'selected');
+        setPhase('selected');
       }
     };
 
@@ -371,7 +367,7 @@ export function SnapshotStudio({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [frame, toStage, scrollMode]);
+  }, [frame, toStage]);
 
   // Keyboard, ahead of everything else in the window.
   useEffect(() => {
@@ -628,12 +624,6 @@ export function SnapshotStudio({
         />
       )}
 
-      {/* Below the tools and the handles: where they overlap, the hint gives way. */}
-      {phase !== 'scroll' && <ShortcutPanel
-        stage={phase !== 'selected' ? 'framing' : tool ? 'tool' : 'selected'}
-        monitor={pointerMonitor}
-      />}
-
       {phase !== 'scroll' && selection && toolbarPlacement && toolbarBox && (
         <Annotator
           key={session}
@@ -689,7 +679,6 @@ export function SnapshotStudio({
           copied={copiedColor}
         />
       )}
-      {phase === 'framing' && <ModeBar key={frame.monitors.indexOf(pointerMonitor)} monitor={pointerMonitor} scroll={scrollMode} onChange={setScrollMode} />}
     </div>
   );
 }

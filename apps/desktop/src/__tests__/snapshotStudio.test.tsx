@@ -416,7 +416,7 @@ describe('Snapshot capture UI', () => {
     expect(outlinedRect()).toEqual([609, 106, 859, 600]);
   });
 
-  it('moves the mouse pointer with W A S D and lists the shortcuts of each stage', async () => {
+  it('moves the mouse pointer with W A S D and hides the mode bar and shortcut panel', async () => {
     const nudgeSpy = vi.spyOn(engineClient, 'nudgeSnapshotCursor').mockResolvedValue();
     const { overlay } = await renderStudio(dualMonitorFrame());
 
@@ -434,48 +434,13 @@ describe('Snapshot capture UI', () => {
     fireEvent.keyDown(window, { key: 'S', altKey: true, shiftKey: true });
     expect(nudgeSpy).toHaveBeenCalledTimes(4);
 
-    // While aiming: six rows, in the bottom-left corner of the pointer's monitor.
-    const panel = screen.getByTestId('snapshot-shortcut-panel');
-    expect(widgetBox('snapshot-shortcut-panel')).toEqual({ left: 612, top: 387, scale: '1' });
-    const labels = () =>
-      Array.from(panel.querySelectorAll('[data-testid^="snapshot-shortcut-label-"]'), (el) =>
-        el.textContent,
-      );
-    expect(labels()).toEqual([
-      'Move the pointer',
-      'Show / hide the magnifier',
-      'Copy',
-      'Save',
-      'Pin to screen',
-      'Draw a square, circle or straight line',
-    ]);
-    // Key caps carry text; the plus signs and the mouse are drawings.
-    const keys = (row: string) => screen.getByTestId(`snapshot-shortcut-keys-${row}`);
-    const plusSigns = (row: string) => keys(row).querySelectorAll('svg[aria-hidden="true"]').length;
-    expect(keys('pointer')).toHaveTextContent('WASD');
-    expect(plusSigns('pointer')).toBe(0);
-    expect(keys('copy')).toHaveTextContent('CtrlC');
-    expect(plusSigns('copy')).toBe(1);
-    expect(keys('constrain')).toHaveTextContent('Shift');
-    expect(plusSigns('constrain')).toBe(1);
-    expect(within(keys('constrain')).getByRole('img', { name: 'Drag' })).toBeInTheDocument();
+    expect(screen.queryByTestId('snapshot-mode-bar')).toBeNull();
+    expect(screen.queryByTestId('snapshot-shortcut-panel')).toBeNull();
 
-    // It follows the pointer to the other monitor, scaled like every widget there.
-    await pointer('pointermove', window, 100, 100);
-    expect(widgetBox('snapshot-shortcut-panel')).toEqual({ left: 18, top: 80, scale: '1.5' });
-
-    // With a selection the arrow keys join the list; W A S D keep working.
+    // With a selection W A S D keep working and the panels stay absent.
     await drag(overlay, [700, 200], [800, 300]);
-    expect(labels()).toEqual([
-      'Move the pointer',
-      'Move the selection',
-      'Show / hide the magnifier',
-      'Copy',
-      'Save',
-      'Pin to screen',
-      'Draw a square, circle or straight line',
-    ]);
-    expect(widgetBox('snapshot-shortcut-panel')).toEqual({ left: 612, top: 355, scale: '1' });
+    expect(screen.queryByTestId('snapshot-mode-bar')).toBeNull();
+    expect(screen.queryByTestId('snapshot-shortcut-panel')).toBeNull();
     fireEvent.keyDown(window, { key: 'd' });
     expect(nudgeSpy).toHaveBeenLastCalledWith(1, 0);
     expect(nudgeSpy).toHaveBeenCalledTimes(5);
@@ -522,26 +487,13 @@ describe('Snapshot capture UI', () => {
     expect(action('scroll')).toHaveAttribute('aria-disabled', 'false');
     expect(screen.getByTestId('snapshot-studio-overlay')).toHaveAttribute('data-phase', 'selected');
 
-    // Picking a tool shows its settings under the toolbar and the shortcuts of drawing.
+    // Picking a tool shows its settings under the toolbar; the shortcut hint panel stays hidden.
     fireEvent.click(tool('rect'));
     expect(tool('rect')).toHaveAttribute('aria-pressed', 'true');
     expect(widgetBox('snapshot-settings-bar')).toEqual({ left: 0, top: 451, scale: '1' });
     expect(screen.getByTestId('snapshot-thickness')).toHaveAttribute('aria-valuenow', '4');
     expect(screen.getByTestId('snapshot-color-0')).toHaveAttribute('aria-pressed', 'true');
-    const panel = screen.getByTestId('snapshot-shortcut-panel');
-    expect(
-      Array.from(panel.querySelectorAll('[data-testid^="snapshot-shortcut-label-"]'), (el) =>
-        el.textContent,
-      ),
-    ).toEqual([
-      'Move the pointer',
-      'Undo',
-      'Delete the selected element',
-      'Draw without selecting existing elements',
-      'Draw a square, circle or straight line',
-      'Adjust line width / opacity',
-    ]);
-    expect(within(panel).getByRole('img', { name: 'Wheel' })).toBeInTheDocument();
+    expect(screen.queryByTestId('snapshot-shortcut-panel')).toBeNull();
 
     // A drag draws a rectangle over the pixels it covers, both end pixels included.
     const selBox = screen.getByTestId('snapshot-selection-box');
@@ -1365,7 +1317,7 @@ describe('Snapshot capture UI', () => {
     expect(widgetBox('snapshot-context-menu')).toEqual({ left: 373.5, top: 178, scale: '1.5' });
   });
 
-  it('captures through the mode tab, waits for the notice, previews growth and keeps a cancelled save', async () => {
+  it('enters scrolling capture from the toolbar, waits for the notice, previews growth and keeps a cancelled save', async () => {
     const paused = {state:'paused' as const, manual:false, width:200, height:0, revision:0};
     const start = vi.spyOn(engineClient,'startScroll').mockResolvedValue(paused);
     const notice = vi.spyOn(engineClient,'scrollNotice').mockResolvedValue();
@@ -1375,8 +1327,9 @@ describe('Snapshot capture UI', () => {
     vi.spyOn(engineClient,'scrollPreview').mockResolvedValue({ width:2,height:3,rgba:new Uint8ClampedArray(24),meta:null });
     const finish = vi.spyOn(engineClient,'finishScroll').mockImplementation(async action => action === 'copy');
     const {overlay,onClose,onCopied} = await renderStudio(dualMonitorFrame());
-    fireEvent.click(screen.getByRole('button',{name:'Scrolling capture'}));
+    expect(screen.queryByTestId('snapshot-mode-bar')).toBeNull();
     await drag(overlay,[100,90],[299,189]);
+    fireEvent.click(screen.getByTestId('snapshot-action-scroll'));
     expect(overlay).toHaveAttribute('data-phase','scroll');
     expect(screen.queryByTestId('snapshot-shortcut-panel')).toBeNull();
     expect(start).not.toHaveBeenCalled();

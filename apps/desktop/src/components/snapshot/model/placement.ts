@@ -2,7 +2,6 @@ import {
   BAR,
   MAGNIFIER,
   SECONDARY_BAR,
-  SHORTCUT_PANEL,
   SIZE_LABEL,
   TOOLBAR,
 } from '../tokens';
@@ -145,27 +144,6 @@ export function placeSecondaryBar(toolbar: ToolbarPlacement, logicalWidth: numbe
     left: clampLeft(toolbar.box.left, width, monitor),
     top: goesBelow ? below : above,
     width,
-    height,
-  };
-}
-
-/** Logical height of the shortcut panel with `rows` lines: 200 with six, 232 with seven. */
-export function shortcutPanelHeight(rows: number): number {
-  return Math.ceil(
-    SHORTCUT_PANEL.paddingTop +
-      rows * SHORTCUT_PANEL.rowHeight +
-      Math.max(0, rows - 1) * SHORTCUT_PANEL.rowGap +
-      SHORTCUT_PANEL.paddingBottom,
-  );
-}
-
-/** The shortcut panel rests in the bottom-left corner of the pointer's monitor. */
-export function placeShortcutPanel(monitor: StageMonitor, rows: number): WidgetBox {
-  const height = shortcutPanelHeight(rows) * monitor.scale;
-  return {
-    left: monitor.rect.left + onMonitor(SHORTCUT_PANEL.marginLeft, monitor),
-    top: monitor.rect.bottom - onMonitor(SHORTCUT_PANEL.marginBottom, monitor) - height,
-    width: SHORTCUT_PANEL.minWidth * monitor.scale,
     height,
   };
 }

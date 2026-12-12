@@ -72,42 +72,6 @@ export const MAGNIFIER = {
   swatchDrop: 2,
 } as const;
 
-export const SHORTCUT_PANEL = {
-  /** Width with the Chinese descriptions; longer descriptions widen the panel. */
-  minWidth: 314,
-  marginLeft: 12,
-  marginBottom: 13,
-  background: 'rgba(54, 57, 59, 0.9)',
-  outline: 'rgba(255, 255, 255, 0.16)',
-  radius: 8,
-  paddingTop: 9,
-  paddingBottom: 10,
-  paddingRight: 8,
-  rowHeight: 24,
-  rowGap: 7.4,
-  /** The key caps end here and the description starts at `textLeft`, from the panel's left. */
-  keysRight: 120,
-  textLeft: 128,
-  /** Room for the widest group of key caps: the four keys of the first row. */
-  keysWidth: 112,
-  /** Description text; it sits this far below the middle of its row. */
-  fontSize: 18,
-  textDrop: 2,
-  keyFontSize: 14,
-  keyOutline: 'rgba(255, 255, 255, 0.4)',
-  keyRadius: 5,
-  /** Space between key caps that are alternatives, such as W A S D. */
-  keyGap: 16 / 3,
-  /** A key cap of more than one character is its text plus this much on each side. */
-  keyPadding: 5.5,
-  /** The plus sign between the keys of a combination, and the space on each side of it. */
-  plusColor: 'rgba(255, 255, 255, 0.35)',
-  plusWidth: 9,
-  plusGap: 2,
-  /** The mouse pictogram that stands for dragging with the left button. */
-  mouseWidth: 19,
-} as const;
-
 /** Arrow keys move the selection by one pixel, or by this many with Shift held. */
 export const SELECTION_NUDGE_FAST = 10;
 

@@ -1090,7 +1090,7 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
   });
 
-  it('snapshot capture UI: shortcut panel, magnifier, size label and toolbar with German labels', async () => {
+  it('snapshot capture UI: magnifier, size label and toolbar with German labels', async () => {
     const frame: SnapshotFrame = {
       width: 1400,
       height: 600,
@@ -1117,11 +1117,9 @@ describe('layout guard: viewers keep over-long real-world content inside the win
       });
     };
 
-    // Aiming: the longest descriptions of the panel and both magnifier hints.
-    expect(screen.getByTestId('snapshot-mode-bar')).toHaveTextContent('Scrollender Screenshot');
-    const panel = await screen.findByTestId('snapshot-shortcut-panel');
-    expect(panel).toHaveTextContent('Quadrat, Kreis oder gerade Linie zeichnen');
-    expect(panel).toHaveTextContent('An den Bildschirm anheften');
+    // Aiming: both magnifier hints and size label; mode bar and shortcut panel are absent.
+    expect(screen.queryByTestId('snapshot-mode-bar')).toBeNull();
+    expect(screen.queryByTestId('snapshot-shortcut-panel')).toBeNull();
     expect(screen.getByTestId('snapshot-magnifier')).toHaveTextContent('C kopiert die Farbe');
     expect(screen.getByTestId('snapshot-magnifier')).toHaveTextContent('SHIFT für RGB/HEX');
     expect(screen.getByTestId('snapshot-size-label')).toHaveTextContent('400×320');
@@ -1129,15 +1127,14 @@ describe('layout guard: viewers keep over-long real-world content inside the win
 
     // The same widgets on the 150 % monitor.
     await dispatch('pointermove', window, 100, 20);
-    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveAttribute('data-scale', '1.5');
+    expect(screen.getByTestId('snapshot-magnifier')).toHaveAttribute('data-scale', '1.5');
     assertNoLayoutViolations();
 
-    // Selected: one more row in the panel, the editable label and the toolbar.
+    // Selected: the editable label and the toolbar.
     const overlay = screen.getByTestId('snapshot-studio-overlay');
     await dispatch('pointerdown', overlay, 720, 150);
     await dispatch('pointermove', window, 1300, 500);
     await dispatch('pointerup', window, 1300, 500);
-    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveTextContent('Auswahl verschieben');
     expect(screen.getByLabelText('Breite')).toHaveValue('581');
     expect(screen.getByRole('toolbar', { name: 'Screenshot-Werkzeugleiste' })).toBeInTheDocument();
     assertNoLayoutViolations();
@@ -1149,11 +1146,8 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     assertNoLayoutViolations();
     fireEvent.pointerOut(pin);
 
-    // A drawing tool: its settings bar with an open list, and the panel's longest row.
+    // A drawing tool: its settings bar with an open list.
     fireEvent.click(screen.getByRole('button', { name: 'Pfeil' }));
-    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveTextContent(
-      'Zeichnen, ohne vorhandene Elemente auszuwählen',
-    );
     expect(screen.getByRole('group', { name: 'Werkzeugeinstellungen' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Pfeilstil' }));
     expect(screen.getByRole('option', { name: 'Wellenlinie' })).toBeInTheDocument();
@@ -1221,15 +1215,12 @@ describe('layout guard: viewers keep over-long real-world content inside the win
     const sliderLeft = (name: string) =>
       Number.parseFloat(screen.getByRole('slider', { name }).parentElement?.style.left ?? '');
 
-    // Pixelation: the block size and the two ways to apply it. The panel's row about the wheel.
+    // Pixelation: the block size and the two ways to apply it.
     fireEvent.click(screen.getByRole('button', { name: 'Mosaik' }));
     expect(screen.getByRole('slider', { name: 'Blockgröße' })).toBeInTheDocument();
     const modes = screen.getByRole('group', { name: 'Mosaik-Modus' });
     expect(within(modes).getByRole('button', { name: 'Verwischen' })).toBeInTheDocument();
     expect(within(modes).getByRole('button', { name: 'Bereich aufziehen' })).toBeInTheDocument();
-    expect(screen.getByTestId('snapshot-shortcut-panel')).toHaveTextContent(
-      'Linienstärke/Deckkraft anpassen',
-    );
     expect(bar().style.width).toBe('242px');
     assertNoLayoutViolations();
 

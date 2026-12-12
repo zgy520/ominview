@@ -19,9 +19,7 @@ import {
 } from '../components/snapshot/model/geometry';
 import {
   placeMagnifier,
-  placeShortcutPanel,
   placeSizeLabel,
-  shortcutPanelHeight,
   sizeLabelWidth,
 } from '../components/snapshot/model/placement';
 import {
@@ -106,15 +104,6 @@ describe('snapshot placement across monitor scales', () => {
     expect(sizeLabelWidth(650, 260)).toBe(92);
     expect(sizeLabelWidth(2560, 1440)).toBe(106);
     expect(sizeLabelWidth(99, 8)).toBe(71);
-  });
-
-  it('rests the shortcut panel in the bottom-left corner of the monitor (section 3.8)', () => {
-    expect(shortcutPanelHeight(6)).toBe(200);
-    expect(shortcutPanelHeight(7)).toBe(232);
-    expect(placeShortcutPanel(SECONDARY, 6)).toEqual(box(1932, 1227, 314, 200));
-    expect(placeShortcutPanel(SECONDARY, 7)).toEqual(box(1932, 1195, 314, 232));
-    // 150 %: 471x300, margins 18 and 20.
-    expect(placeShortcutPanel(PRIMARY, 6)).toEqual(box(18, 760, 471, 300));
   });
 
   it('enlarges the aiming cursor with the monitor, hot spot in its middle', () => {
