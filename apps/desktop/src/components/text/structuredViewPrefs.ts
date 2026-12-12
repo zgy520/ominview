@@ -25,7 +25,7 @@ function notify() {
 function hydrate(): Promise<void> {
   if (!hydration) {
     hydration = engineClient
-      .prefsGet<unknown>(STRUCTURED_VIEW_PREFS_KEY)
+      .prefsGet(STRUCTURED_VIEW_PREFS_KEY)
       .then((raw) => {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
         const record = raw as Record<string, unknown>;

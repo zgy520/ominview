@@ -2,7 +2,7 @@ use crate::shell::{launch_external_url, launch_reveal_in_file_manager};
 use crate::state::{release_shell_resources, spawn_engine, AppState, MAIN_WINDOW_LABEL};
 use crate::tray::{self, TrayLabels};
 use omniview_core::{AdSlotConfig, AppError, EntitlementStatus};
-use omniview_engine::PluginStatus;
+use omniview_engine::{EntitlementApplyTokenArgs, PluginStatus, PrefsGetArgs, PrefsSetArgs};
 use omniview_vfs::uri_from_local_path;
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -38,7 +38,7 @@ pub(crate) async fn entitlement_apply_token(
     token_json: String,
 ) -> Result<EntitlementStatus, AppError> {
     spawn_engine(&state, move |engine| {
-        engine.entitlement_apply_token(&token_json)
+        engine.entitlement_apply_token_args(EntitlementApplyTokenArgs { token_json })
     })
     .await
 }
@@ -55,7 +55,10 @@ pub(crate) async fn prefs_get(
     state: State<'_, AppState>,
     key: String,
 ) -> Result<Option<serde_json::Value>, AppError> {
-    spawn_engine(&state, move |engine| engine.prefs_get(&key)).await
+    spawn_engine(&state, move |engine| {
+        engine.prefs_get_args(PrefsGetArgs { key })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -64,7 +67,10 @@ pub(crate) async fn prefs_set(
     key: String,
     value: serde_json::Value,
 ) -> Result<(), AppError> {
-    spawn_engine(&state, move |engine| engine.prefs_set(&key, value)).await
+    spawn_engine(&state, move |engine| {
+        engine.prefs_set_args(PrefsSetArgs { key, value })
+    })
+    .await
 }
 
 #[tauri::command]

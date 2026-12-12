@@ -17,14 +17,14 @@ export function SnapshotOverlayApp() {
   const syncShellPrefs = useCallback(async () => {
     try {
       const [savedLocale, savedTheme] = await Promise.all([
-        engineClient.prefsGet<string>('locale'),
-        engineClient.prefsGet<string>('theme'),
+        engineClient.prefsGet('locale'),
+        engineClient.prefsGet('theme'),
       ]);
-      if (savedLocale && savedLocale !== i18n.language) {
+      if (typeof savedLocale === 'string' && savedLocale !== i18n.language) {
         await i18n.changeLanguage(savedLocale);
         applyLocaleToDocument(defaultManifest, savedLocale);
       }
-      if (savedTheme && typeof document !== 'undefined') {
+      if (typeof savedTheme === 'string' && typeof document !== 'undefined') {
         if (savedTheme === 'light') {
           document.documentElement.removeAttribute('data-theme');
         } else {

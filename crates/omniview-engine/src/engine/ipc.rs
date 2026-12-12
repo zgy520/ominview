@@ -1,6 +1,6 @@
 //! Shared document command arguments. The shell and contract runner use the same thin adapters.
 use super::{DocBookmarkItem, OmniViewEngine, ProviderInvokeArgs};
-use omniview_core::{AnchorCoordinate, AppError, RecentFileSummary};
+use omniview_core::{AnchorCoordinate, AppError, EntitlementStatus, RecentFileSummary};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -94,6 +94,41 @@ impl RequestCancelArgs {
     pub const COMMAND: &'static str = "request_cancel";
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PrefsGetArgs {
+    pub key: String,
+}
+impl PrefsGetArgs {
+    pub const COMMAND: &'static str = "prefs_get";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PrefsSetArgs {
+    pub key: String,
+    pub value: serde_json::Value,
+}
+impl PrefsSetArgs {
+    pub const COMMAND: &'static str = "prefs_set";
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct EntitlementApplyTokenArgs {
+    pub token_json: String,
+}
+impl EntitlementApplyTokenArgs {
+    pub const COMMAND: &'static str = "entitlement_apply_token";
+}
+
+pub const ENTITLEMENT_STATUS_COMMAND: &str = "entitlement_status";
+pub const ENTITLEMENT_CLEAR_TOKEN_COMMAND: &str = "entitlement_clear_token";
+pub const AD_SLOT_CONFIG_COMMAND: &str = "ad_slot_config";
+
 impl OmniViewEngine {
     pub fn doc_close_args(&self, args: DocCloseArgs) -> Result<(), AppError> {
         self.doc_close(args.doc_id)
@@ -149,5 +184,23 @@ impl OmniViewEngine {
             args.payload.unwrap_or(serde_json::Value::Null),
             args.request_id.unwrap_or(0),
         )
+    }
+
+    pub fn prefs_get_args(
+        &self,
+        args: PrefsGetArgs,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        self.prefs_get(&args.key)
+    }
+
+    pub fn prefs_set_args(&self, args: PrefsSetArgs) -> Result<(), AppError> {
+        self.prefs_set(&args.key, args.value)
+    }
+
+    pub fn entitlement_apply_token_args(
+        &self,
+        args: EntitlementApplyTokenArgs,
+    ) -> Result<EntitlementStatus, AppError> {
+        self.entitlement_apply_token(&args.token_json)
     }
 }

@@ -261,6 +261,7 @@ pub trait ExportableDocument: DocumentSession {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum EntitlementTier {
     Free,
@@ -269,12 +270,14 @@ pub enum EntitlementTier {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct EntitlementStatus {
     pub tier: EntitlementTier,
     pub offline_grace_active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub struct AdSlotConfig {
     pub enabled: bool,
     pub delay_ms: u64,

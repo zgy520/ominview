@@ -13,21 +13,13 @@ export interface WorkspaceSessionState {
   active_uri: string | null;
 }
 
-export type { DocBookmarkItem, RecentFileSummary } from '../generated/core';
-
-export type EntitlementTier = 'free' | 'pro' | 'pro_ai_addon';
-
-export interface EntitlementStatus {
-  tier: EntitlementTier;
-  offline_grace_active: boolean;
-}
-
-export interface AdSlotConfig {
-  enabled: boolean;
-  delay_ms: number;
-  consent_required: boolean;
-  payload_ready: boolean;
-}
+export type {
+  AdSlotConfig,
+  DocBookmarkItem,
+  EntitlementStatus,
+  EntitlementTier,
+  RecentFileSummary,
+} from '../generated/core';
 
 /** Tray icon texts in the active language; the desktop shell holds no dictionaries. */
 export interface TrayLabels {

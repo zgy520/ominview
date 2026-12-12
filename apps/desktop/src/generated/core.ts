@@ -26,6 +26,12 @@ export type RecentFileSummary = { file_id: string, display_name: string, local_u
 
 export type DocBookmarkItem = { id: string, title: string, anchor: AnchorCoordinate, preview: string | null, stale: boolean, created_at: number, };
 
+export type EntitlementTier = "free" | "pro" | "pro_ai_addon";
+
+export type EntitlementStatus = { tier: EntitlementTier, offline_grace_active: boolean, };
+
+export type AdSlotConfig = { enabled: boolean, delay_ms: number, consent_required: boolean, payload_ready: boolean, };
+
 export type DocCloseArgs = { docId: number, };
 
 export type DocSaveReadingStateArgs = { docId: number, anchor?: AnchorCoordinate | null, zoomScale: number, viewState?: JsonValue | null, };
@@ -42,6 +48,12 @@ export type DocClearBookmarksArgs = { docId: number, };
 
 export type RequestCancelArgs = { requestId: number, };
 
+export type PrefsGetArgs = { key: string, };
+
+export type PrefsSetArgs = { key: string, value: JsonValue, };
+
+export type EntitlementApplyTokenArgs = { tokenJson: string, };
+
 export type CoreCommandMap = {
   "doc_open": { request: DocOpenArgs; response: DocOpenResponse };
   "doc_close": { request: DocCloseArgs; response: null };
@@ -52,6 +64,12 @@ export type CoreCommandMap = {
   "doc_delete_bookmark": { request: DocDeleteBookmarkArgs; response: boolean };
   "doc_clear_bookmarks": { request: DocClearBookmarksArgs; response: number };
   "request_cancel": { request: RequestCancelArgs; response: null };
+  "prefs_get": { request: PrefsGetArgs; response: JsonValue | null };
+  "prefs_set": { request: PrefsSetArgs; response: null };
+  "entitlement_status": { request: undefined; response: EntitlementStatus };
+  "entitlement_apply_token": { request: EntitlementApplyTokenArgs; response: EntitlementStatus };
+  "entitlement_clear_token": { request: undefined; response: EntitlementStatus };
+  "ad_slot_config": { request: undefined; response: AdSlotConfig };
 };
 export const CORE_COMMANDS = {
   docOpen: "doc_open",
@@ -65,4 +83,10 @@ export const CORE_COMMANDS = {
   docDeleteBookmark: "doc_delete_bookmark",
   docClearBookmarks: "doc_clear_bookmarks",
   requestCancel: "request_cancel",
+  prefsGet: "prefs_get",
+  prefsSet: "prefs_set",
+  entitlementStatus: "entitlement_status",
+  entitlementApplyToken: "entitlement_apply_token",
+  entitlementClearToken: "entitlement_clear_token",
+  adSlotConfig: "ad_slot_config",
 } as const;

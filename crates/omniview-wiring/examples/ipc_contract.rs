@@ -6,14 +6,16 @@ use insights::extension::{
     FILTER_STATUS_ACTION,
 };
 use omniview_core::{
-    AnchorCoordinate, AppError, CancelToken, DocumentCapabilities, DocumentMetadata, EngineEvent,
-    ErrorCode, EventSink, FormFactor, PlatformHost, PlatformKind, PluginPolicy, RecentFileSummary,
-    ResourceUri, VfsProvider,
+    AdSlotConfig, AnchorCoordinate, AppError, CancelToken, DocumentCapabilities, DocumentMetadata,
+    EngineEvent, EntitlementStatus, EntitlementTier, ErrorCode, EventSink, FormFactor,
+    PlatformHost, PlatformKind, PluginPolicy, RecentFileSummary, ResourceUri, VfsProvider,
 };
 use omniview_engine::{
     DocBookmarkItem, DocClearBookmarksArgs, DocCloseArgs, DocDeleteBookmarkArgs, DocInvokeArgs,
     DocListBookmarksArgs, DocListRecentArgs, DocOpenArgs, DocOpenResponse, DocSaveReadingStateArgs,
-    DocUpsertBookmarkArgs, OmniViewEngine, ProviderInvokeArgs, RequestCancelArgs,
+    DocUpsertBookmarkArgs, EntitlementApplyTokenArgs, OmniViewEngine, PrefsGetArgs, PrefsSetArgs,
+    ProviderInvokeArgs, RequestCancelArgs, AD_SLOT_CONFIG_COMMAND, ENTITLEMENT_CLEAR_TOKEN_COMMAND,
+    ENTITLEMENT_STATUS_COMMAND,
 };
 use omniview_ext_text_insights as insights;
 use omniview_viewer_epub::{
@@ -176,6 +178,28 @@ fn core_notification<P: TS, R: TS>(
     _handler: fn(&OmniViewEngine, P) -> R,
 ) -> String {
     action_entry::<P, R>(cfg, name)
+}
+
+fn core_noarg<R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&OmniViewEngine) -> Result<R, AppError>,
+) -> String {
+    format!(
+        "  {name:?}: {{ request: undefined; response: {} }};\n",
+        R::name(cfg)
+    )
+}
+
+fn core_noarg_infallible<R: TS>(
+    cfg: &Config,
+    name: &str,
+    _handler: fn(&OmniViewEngine) -> R,
+) -> String {
+    format!(
+        "  {name:?}: {{ request: undefined; response: {} }};\n",
+        R::name(cfg)
+    )
 }
 
 fn samples() -> Value {
@@ -654,6 +678,17 @@ fn samples() -> Value {
         "epubChapterMeta": epub_chapter_meta,
         "epubResolvedLocation": epub_resolved,
         "epubSearch": epub_search,
+        "entitlementStatuses": [
+            EntitlementStatus { tier: EntitlementTier::Free, offline_grace_active: false },
+            EntitlementStatus { tier: EntitlementTier::Pro, offline_grace_active: false },
+            EntitlementStatus { tier: EntitlementTier::ProAiAddon, offline_grace_active: true },
+        ],
+        "adSlotConfig": AdSlotConfig {
+            enabled: false,
+            delay_ms: 1500,
+            consent_required: true,
+            payload_ready: false,
+        },
         "recentFiles": [
             RecentFileSummary { file_id: "known".into(), display_name: "中文.txt".into(), local_uri: "file:///contract/known.txt".into(), mime_or_ext: "txt".into(), file_size: Some(0), last_opened_at: 1_700_000_000 },
             RecentFileSummary { file_id: "unknown-size".into(), display_name: "stream.txt".into(), local_uri: "file:///contract/stream.txt".into(), mime_or_ext: "txt".into(), file_size: None, last_opened_at: 1_700_000_001 },
@@ -712,6 +747,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<EngineEvent>(&cfg),
         declaration::<RecentFileSummary>(&cfg),
         declaration::<DocBookmarkItem>(&cfg),
+        declaration::<EntitlementTier>(&cfg),
+        declaration::<EntitlementStatus>(&cfg),
+        declaration::<AdSlotConfig>(&cfg),
         declaration::<DocCloseArgs>(&cfg),
         declaration::<DocSaveReadingStateArgs>(&cfg),
         declaration::<DocListRecentArgs>(&cfg),
@@ -720,6 +758,9 @@ fn outputs() -> BTreeMap<&'static str, String> {
         declaration::<DocDeleteBookmarkArgs>(&cfg),
         declaration::<DocClearBookmarksArgs>(&cfg),
         declaration::<RequestCancelArgs>(&cfg),
+        declaration::<PrefsGetArgs>(&cfg),
+        declaration::<PrefsSetArgs>(&cfg),
+        declaration::<EntitlementApplyTokenArgs>(&cfg),
     ]
     .concat();
     let core_commands = [
@@ -760,6 +801,24 @@ fn outputs() -> BTreeMap<&'static str, String> {
             RequestCancelArgs::COMMAND,
             OmniViewEngine::request_cancel_args,
         ),
+        core_command(&cfg, PrefsGetArgs::COMMAND, OmniViewEngine::prefs_get_args),
+        core_command(&cfg, PrefsSetArgs::COMMAND, OmniViewEngine::prefs_set_args),
+        core_noarg_infallible(
+            &cfg,
+            ENTITLEMENT_STATUS_COMMAND,
+            OmniViewEngine::entitlement_status,
+        ),
+        core_command(
+            &cfg,
+            EntitlementApplyTokenArgs::COMMAND,
+            OmniViewEngine::entitlement_apply_token_args,
+        ),
+        core_noarg(
+            &cfg,
+            ENTITLEMENT_CLEAR_TOKEN_COMMAND,
+            OmniViewEngine::entitlement_clear_token,
+        ),
+        core_noarg_infallible(&cfg, AD_SLOT_CONFIG_COMMAND, OmniViewEngine::ad_slot_config),
     ]
     .concat();
     let command_names = [
@@ -774,6 +833,12 @@ fn outputs() -> BTreeMap<&'static str, String> {
         ("docDeleteBookmark", DocDeleteBookmarkArgs::COMMAND),
         ("docClearBookmarks", DocClearBookmarksArgs::COMMAND),
         ("requestCancel", RequestCancelArgs::COMMAND),
+        ("prefsGet", PrefsGetArgs::COMMAND),
+        ("prefsSet", PrefsSetArgs::COMMAND),
+        ("entitlementStatus", ENTITLEMENT_STATUS_COMMAND),
+        ("entitlementApplyToken", EntitlementApplyTokenArgs::COMMAND),
+        ("entitlementClearToken", ENTITLEMENT_CLEAR_TOKEN_COMMAND),
+        ("adSlotConfig", AD_SLOT_CONFIG_COMMAND),
     ]
     .map(|(key, command)| format!("  {key}: {command:?},\n"))
     .concat();
@@ -1081,7 +1146,7 @@ fn outputs() -> BTreeMap<&'static str, String> {
     ]
     .concat();
     let epub = format!("{HEADER}{epub_types}export type EpubActionMap = {{\n{epub_actions}}};\n");
-    let fixtures = format!("{HEADER}import type {{ DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\nimport type {{ EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse }} from './epub';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  epubInfo: EpubBookInfo;\n  epubChapterMeta: EpubChapterMeta;\n  epubResolvedLocation: EpubResolvedLocation;\n  epubSearch: EpubSearchResponse;\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
+    let fixtures = format!("{HEADER}import type {{ AdSlotConfig, DocOpenResponse, AnchorCoordinate, AppError, EngineEvent, EntitlementStatus, RecentFileSummary, DocBookmarkItem }} from './core';\nimport type {{ TextViewportResponse, TextDocumentInfo, TextTailPollResponse }} from './text';\nimport type {{ PdfContentBox, PdfDocumentAnnotationItem, PdfDocumentInfo, PdfPageLink, PdfSearchProgress, PdfSearchResponse, PdfTextSpan }} from './pdf';\nimport type {{ ImageDocumentInfo, ImageSiblingItem }} from './image';\nimport type {{ OfficeDocumentInfo, PptxSlideContent, SheetRangeResponse }} from './office';\nimport type {{ EpubBookInfo, EpubChapterMeta, EpubResolvedLocation, EpubSearchResponse }} from './epub';\n\nexport const samples = {} satisfies {{\n  documents: DocOpenResponse[];\n  anchors: AnchorCoordinate[];\n  viewport: TextViewportResponse;\n  textInfo: TextDocumentInfo;\n  tailStates: TextTailPollResponse[];\n  pdfInfo: PdfDocumentInfo;\n  pdfLinks: PdfPageLink[];\n  pdfAnnotations: PdfDocumentAnnotationItem[];\n  pdfContentBox: PdfContentBox;\n  pdfTextSpans: PdfTextSpan[];\n  pdfSearchResponse: PdfSearchResponse;\n  pdfSearchProgress: PdfSearchProgress;\n  pdfSearchProgressEvent: EngineEvent;\n  imageInfo: ImageDocumentInfo;\n  imageSiblings: ImageSiblingItem[];\n  officeInfos: OfficeDocumentInfo[];\n  officeSheetRange: SheetRangeResponse;\n  officeSlide: PptxSlideContent;\n  epubInfo: EpubBookInfo;\n  epubChapterMeta: EpubChapterMeta;\n  epubResolvedLocation: EpubResolvedLocation;\n  epubSearch: EpubSearchResponse;\n  entitlementStatuses: EntitlementStatus[];\n  adSlotConfig: AdSlotConfig;\n  events: EngineEvent[];\n  recentFiles: RecentFileSummary[];\n  bookmarks: DocBookmarkItem[];\n  error: AppError;\n  oversizedU64Json: string;\n}};\n", serde_json::to_string_pretty(&samples()).unwrap());
     BTreeMap::from([
         ("core.ts", core),
         ("text.ts", text),
@@ -1320,6 +1385,27 @@ fn dispatch(
             engine.doc_clear_bookmarks_args(serde_json::from_value(args).map_err(invalid)?)?,
         )
         .map_err(invalid),
+        PrefsGetArgs::COMMAND => {
+            let parsed: PrefsGetArgs = serde_json::from_value(args).map_err(invalid)?;
+            serde_json::to_value(engine.prefs_get_args(parsed)?).map_err(invalid)
+        }
+        PrefsSetArgs::COMMAND => {
+            let parsed: PrefsSetArgs = serde_json::from_value(args).map_err(invalid)?;
+            engine.prefs_set_args(parsed)?;
+            Ok(Value::Null)
+        }
+        ENTITLEMENT_STATUS_COMMAND => {
+            serde_json::to_value(engine.entitlement_status()).map_err(invalid)
+        }
+        EntitlementApplyTokenArgs::COMMAND => {
+            let parsed: EntitlementApplyTokenArgs =
+                serde_json::from_value(args).map_err(invalid)?;
+            serde_json::to_value(engine.entitlement_apply_token_args(parsed)?).map_err(invalid)
+        }
+        ENTITLEMENT_CLEAR_TOKEN_COMMAND => {
+            serde_json::to_value(engine.entitlement_clear_token()?).map_err(invalid)
+        }
+        AD_SLOT_CONFIG_COMMAND => serde_json::to_value(engine.ad_slot_config()).map_err(invalid),
         _ => Err(AppError::unsupported_action("contract", "unknown-command")),
     }
 }
@@ -1970,6 +2056,15 @@ fn serve() -> Result<(), Box<dyn Error>> {
             json!(omniview_vfs::uri_from_local_path(&path)?),
         );
     }
+    // Deterministically signed with RFC 8032 test vector #1 key matching DEFAULT_PUBLIC_KEY_HEX.
+    fixtures.insert(
+        "entitlementProToken".into(),
+        json!(r#"{"sub": "contract-qa", "tier": "pro", "issued_at": 1700000000, "expires_at": 4102444800, "grace_until": 4105036800, "features": ["batch_export"], "signature": "9c42d1bac011a2802bf8fb1f10e11b8e665dfbbc6f38ff57bb62c0348dbc208b637adc8363cc442087908634711563f68231f81d0ff9992560fdd39924b7a106"}"#),
+    );
+    fixtures.insert(
+        "entitlementGraceToken".into(),
+        json!(r#"{"sub": "contract-qa", "tier": "pro_ai_addon", "issued_at": 1700000000, "expires_at": 1700000001, "grace_until": 4102444800, "features": ["ai_summary"], "signature": "1cc1f03cdde4f9e500efd5c905d4565695fc6f0dd170237ba2228893bf0e3e167ff97901f1ae74a99bea99e2e26e5b372a0b9d87e3a4d5dbe7e9b93c4de9c90a"}"#),
+    );
     let sink = Arc::new(Sink::default());
     let mut engine = Some(omniview_wiring::create_desktop_engine(
         host.clone(),
@@ -2283,5 +2378,31 @@ mod tests {
         let loc_json = serde_json::to_value(&loc).unwrap();
         assert_eq!(loc_json["char_offset"], Value::Null);
         assert_eq!(loc_json["fragment"], Value::Null);
+    }
+
+    #[test]
+    fn system_and_entitlement_contracts_match_serde() {
+        let get_args: PrefsGetArgs = serde_json::from_value(json!({"key": "theme"})).unwrap();
+        assert_eq!(get_args.key, "theme");
+        assert!(serde_json::from_value::<PrefsGetArgs>(json!({})).is_err());
+
+        let set_args: PrefsSetArgs =
+            serde_json::from_value(json!({"key": "k", "value": null})).unwrap();
+        assert_eq!(set_args.value, Value::Null);
+        assert!(serde_json::from_value::<PrefsSetArgs>(json!({"key": "k"})).is_err());
+
+        let tok_args: EntitlementApplyTokenArgs =
+            serde_json::from_value(json!({"tokenJson": "{}"})).unwrap();
+        assert_eq!(tok_args.token_json, "{}");
+        assert!(
+            serde_json::from_value::<EntitlementApplyTokenArgs>(json!({"token_json": "{}"}))
+                .is_err()
+        );
+
+        let ent = EntitlementStatus {
+            tier: EntitlementTier::ProAiAddon,
+            offline_grace_active: true,
+        };
+        assert_eq!(serde_json::to_value(&ent).unwrap()["tier"], "pro_ai_addon");
     }
 }

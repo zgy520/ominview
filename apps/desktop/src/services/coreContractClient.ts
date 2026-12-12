@@ -1,10 +1,14 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
 import type { CoreCommandMap } from '../generated/core';
 
 /** Low-level typed transport; no dependency on docClient or viewer action clients. */
 export function invokeCoreCommand<K extends keyof CoreCommandMap>(
   command: K,
-  args: CoreCommandMap[K]['request'],
+  ...rest: CoreCommandMap[K]['request'] extends undefined
+    ? [args?: undefined]
+    : [args: CoreCommandMap[K]['request']]
 ): Promise<CoreCommandMap[K]['response']> {
-  return invoke<CoreCommandMap[K]['response']>(command, args);
+  return rest.length === 0
+    ? invoke<CoreCommandMap[K]['response']>(command)
+    : invoke<CoreCommandMap[K]['response']>(command, rest[0] as InvokeArgs | undefined);
 }

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { CORE_COMMANDS, type JsonValue } from '../generated/core';
 import type {
   AdSlotConfig,
   EngineEventPayload,
@@ -7,6 +8,7 @@ import type {
   PluginStatus,
   TrayLabels,
 } from '../types/core';
+import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime } from './transport';
 
 export const systemClient = {
@@ -77,32 +79,33 @@ export const systemClient = {
     if (!isTauriRuntime()) {
       return { tier: 'free', offline_grace_active: false };
     }
-    return invoke<EntitlementStatus>('entitlement_status');
+    return invokeCoreCommand(CORE_COMMANDS.entitlementStatus);
   },
 
   async entitlementApplyToken(tokenJson: string): Promise<EntitlementStatus> {
-    return invoke<EntitlementStatus>('entitlement_apply_token', { tokenJson });
+    return invokeCoreCommand(CORE_COMMANDS.entitlementApplyToken, { tokenJson });
   },
 
   async entitlementClearToken(): Promise<EntitlementStatus> {
-    return invoke<EntitlementStatus>('entitlement_clear_token');
+    return invokeCoreCommand(CORE_COMMANDS.entitlementClearToken);
   },
 
-  async prefsGet<T = unknown>(key: string): Promise<T | null> {
+  async prefsGet(key: string): Promise<JsonValue | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<T | null>('prefs_get', { key });
+    return invokeCoreCommand(CORE_COMMANDS.prefsGet, { key });
   },
 
   async prefsSet(key: string, value: unknown): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('prefs_set', { key, value });
+    const normalized = JSON.parse(JSON.stringify({ value: value ?? null })) as { value: JsonValue };
+    await invokeCoreCommand(CORE_COMMANDS.prefsSet, { key, value: normalized.value });
   },
 
   async adSlotConfig(): Promise<AdSlotConfig> {
     if (!isTauriRuntime()) {
       return { enabled: true, delay_ms: 1500, consent_required: false, payload_ready: true };
     }
-    return invoke<AdSlotConfig>('ad_slot_config');
+    return invokeCoreCommand(CORE_COMMANDS.adSlotConfig);
   },
 
   async onOpenExternalUri(handler: (uri: string) => void): Promise<UnlistenFn> {

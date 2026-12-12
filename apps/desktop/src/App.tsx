@@ -41,7 +41,6 @@ import type {
   AppErrorPayload,
   DocOpenResponse,
   GlobalHotkeyStatus,
-  WorkspaceSessionState,
 } from './types/engine';
 import { setPendingFragment } from './utils/pendingFragments';
 import { toTopClientPoint, topLevelHost } from './utils/frameGeometry';
@@ -245,14 +244,14 @@ export function App() {
         engineClient.entitlementStatus(),
         engineClient.adSlotConfig(),
         engineClient.takeLaunchFileUri(),
-        engineClient.prefsGet<ThemeId>('theme'),
-        engineClient.prefsGet<string>('locale'),
-        engineClient.prefsGet<boolean>('ad_privacy_consent'),
-        engineClient.prefsGet<WorkspaceSessionState>('workspace_session'),
+        engineClient.prefsGet('theme'),
+        engineClient.prefsGet('locale'),
+        engineClient.prefsGet('ad_privacy_consent'),
+        engineClient.prefsGet('workspace_session'),
         engineClient.getSnapshotHotkeyStatus(),
-        engineClient.prefsGet<DefaultViewportFitMode>('default_fit_mode'),
-        engineClient.prefsGet<string>('reader_toc_side'),
-        engineClient.prefsGet<boolean>('close_to_tray'),
+        engineClient.prefsGet('default_fit_mode'),
+        engineClient.prefsGet('reader_toc_side'),
+        engineClient.prefsGet('close_to_tray'),
       ]);
       if (cancelled) return;
       setRecentFiles(recent);
@@ -271,10 +270,10 @@ export function App() {
       ) {
         setDefaultFitMode(savedDefaultFit);
       }
-      if (savedTheme && THEME_IDS.includes(savedTheme)) {
-        setTheme(savedTheme);
+      if (typeof savedTheme === 'string' && THEME_IDS.includes(savedTheme as ThemeId)) {
+        setTheme(savedTheme as ThemeId);
       }
-      if (savedLocale && defaultManifest.locales.some((l) => l.code === savedLocale)) {
+      if (typeof savedLocale === 'string' && defaultManifest.locales.some((l) => l.code === savedLocale)) {
         await i18n.changeLanguage(savedLocale);
         applyLocaleToDocument(defaultManifest, savedLocale);
         setLocale(savedLocale);
@@ -317,13 +316,16 @@ export function App() {
       if (!cancelled) setTrayReady(true);
 
       let anyRestored = false;
-      if (
-        savedSession &&
-        Array.isArray(savedSession.open_uris) &&
-        savedSession.open_uris.length > 0
-      ) {
+      const sessionObj =
+        savedSession && typeof savedSession === 'object' && !Array.isArray(savedSession)
+          ? (savedSession as Record<string, unknown>)
+          : null;
+      const rawOpenUris = sessionObj && Array.isArray(sessionObj.open_uris) ? sessionObj.open_uris : [];
+      const activeSessionUri =
+        sessionObj && typeof sessionObj.active_uri === 'string' ? sessionObj.active_uri : null;
+      if (rawOpenUris.length > 0) {
         const uniqueUris: string[] = [];
-        for (const raw of savedSession.open_uris) {
+        for (const raw of rawOpenUris) {
           if (typeof raw === 'string' && raw.length > 0 && !uniqueUris.includes(raw)) {
             uniqueUris.push(raw);
             if (uniqueUris.length >= 24) break;
@@ -344,8 +346,8 @@ export function App() {
             // Silently skip files deleted, moved, or inaccessible since last exit
           }
         }
-        if (!cancelled && savedSession.active_uri) {
-          const matched = restoredTabs.find((tb) => tb.uri === savedSession.active_uri);
+        if (!cancelled && activeSessionUri) {
+          const matched = restoredTabs.find((tb) => tb.uri === activeSessionUri);
           if (matched) {
             selectTab(matched.doc_id);
           }

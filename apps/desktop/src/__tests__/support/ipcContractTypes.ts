@@ -2,7 +2,15 @@ import { invokeDesktopCommand, invokeDocumentAction, invokeProviderAction } from
 import { invokeCoreCommand } from '../../services/coreContractClient';
 import type { DesktopPdfCommandMap, PdfAttachmentArgs, PdfPrintDocumentArgs, PdfPrintResult } from '../../generated/desktop/pdf';
 import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
-import type { AnchorCoordinate, DocBookmarkItem, DocOpenResponse, RecentFileSummary } from '../../generated/core';
+import type {
+  AdSlotConfig,
+  AnchorCoordinate,
+  DocBookmarkItem,
+  DocOpenResponse,
+  EntitlementStatus,
+  JsonValue,
+  RecentFileSummary,
+} from '../../generated/core';
 import type { ImageDocumentInfo, ImageExifMetadata, ImageSiblingItem } from '../../generated/image';
 import type { OfficeDocumentInfo, PptxSlideContent, SheetMeta, SheetRangeResponse } from '../../generated/office';
 import type {
@@ -371,4 +379,34 @@ export function checkEpubContractTypes(
   void bookInfo; void chapterMeta; void resolved; void searched; void sparseRootEl;
   void nullRootClass; void missingCover; void missingSpineLinear; void missingRootHtml;
   void missingViewport; void metaHasHtml; void missingCharOffset; void missingRegexFlag;
+}
+
+export function checkSystemAndEntitlementContractTypes(
+  entitlement: EntitlementStatus,
+  adSlot: AdSlotConfig,
+): void {
+  const prefVal: Promise<JsonValue | null> = invokeCoreCommand('prefs_get', { key: 'theme' });
+  const prefWritten: Promise<null> = invokeCoreCommand('prefs_set', { key: 'theme', value: 'dark' });
+  const entStatus: Promise<EntitlementStatus> = invokeCoreCommand('entitlement_status');
+  const entApplied: Promise<EntitlementStatus> = invokeCoreCommand('entitlement_apply_token', {
+    tokenJson: '{}',
+  });
+  const entCleared: Promise<EntitlementStatus> = invokeCoreCommand('entitlement_clear_token');
+  const adConfig: Promise<AdSlotConfig> = invokeCoreCommand('ad_slot_config');
+  // @ts-expect-error zero-argument core commands reject extraneous arguments
+  invokeCoreCommand('entitlement_status', {});
+  // @ts-expect-error zero-argument core commands reject null arguments
+  invokeCoreCommand('ad_slot_config', null);
+  // @ts-expect-error entitlement_apply_token uses camelCase tokenJson field
+  invokeCoreCommand('entitlement_apply_token', { token_json: '{}' });
+  // @ts-expect-error prefs_set requires explicit value key (JsonValue allows null, not omitted)
+  invokeCoreCommand('prefs_set', { key: 'theme' });
+  // @ts-expect-error prefs_get cannot narrow wire JSON to arbitrary caller generics
+  const unsafePref: Promise<number | null> = prefVal;
+  // @ts-expect-error EntitlementTier is a closed generated union
+  const badTier: EntitlementStatus = { ...entitlement, tier: 'enterprise' };
+  // @ts-expect-error payload_ready is always serialized in AdSlotConfig
+  const missingPayloadReady: AdSlotConfig = { ...adSlot, payload_ready: undefined };
+  void prefWritten; void entStatus; void entApplied; void entCleared; void adConfig;
+  void unsafePref; void badTier; void missingPayloadReady;
 }

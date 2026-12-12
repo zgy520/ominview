@@ -39,7 +39,7 @@ export function useToolSettings(): [
     if (remembered) return;
     let cancelled = false;
     engineClient
-      .prefsGet<unknown>(TOOL_SETTINGS_PREF_KEY)
+      .prefsGet(TOOL_SETTINGS_PREF_KEY)
       .then((stored) => {
         // What the user set in the meantime wins over what was stored.
         if (cancelled || changedRef.current) return;
