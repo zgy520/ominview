@@ -139,6 +139,8 @@ pub struct SlideRenderCtx<'a> {
     pub placeholders: &'a PlaceholderDefaults,
     pub used_media: &'a mut HashMap<String, String>,
     pub title_out: &'a mut String,
+    pub skip_placeholders: bool,
+    pub media_prefix: &'a str,
 }
 
 impl<'a> SlideRenderCtx<'a> {
@@ -283,6 +285,20 @@ fn render_group(
     render_sp_tree(grp, ctx, Some(mapping), html_out);
 }
 
+fn shape_has_placeholder(sp: Node<'_, '_>) -> bool {
+    sp.descendants()
+        .any(|n| n.is_element() && n.tag_name().name() == "ph")
+}
+
+fn resolve_style_ref_color(ref_node: Node<'_, '_>, theme: &PptxTheme) -> Option<String> {
+    for child in ref_node.children().filter(|n| n.is_element()) {
+        if let Some(c) = theme.resolve_color_node(child) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 fn shape_is_title(sp: Node<'_, '_>) -> bool {
     sp.descendants().any(|n| {
         n.is_element()
@@ -300,6 +316,10 @@ fn render_sp(
     parent_group: Option<GroupMapping>,
     html_out: &mut String,
 ) {
+    if ctx.skip_placeholders && shape_has_placeholder(sp) {
+        return;
+    }
+
     let raw_xfrm = extract_shape_xfrm(
         sp,
         ctx.slide_emu_w,
@@ -311,14 +331,33 @@ fn render_sp(
 
     let is_title = shape_is_title(sp);
     let sp_pr = child_named(sp, "spPr");
+    let style_node = child_named(sp, "style");
     let prst = sp_pr
         .and_then(|p| child_named(p, "prstGeom"))
         .and_then(|g| attr_local(g, "prst"));
-    let fill_css = sp_pr.and_then(|p| ctx.theme.resolve_fill_css(p));
+    let saw_no_fill = sp_pr.and_then(|p| child_named(p, "noFill")).is_some();
+    let fill_css = sp_pr
+        .and_then(|p| ctx.theme.resolve_fill_css(p))
+        .or_else(|| {
+            if saw_no_fill {
+                None
+            } else {
+                style_node
+                    .and_then(|s| child_named(s, "fillRef"))
+                    .filter(|r| attr_local(*r, "idx").unwrap_or("0") != "0")
+                    .and_then(|r| resolve_style_ref_color(r, ctx.theme))
+            }
+        });
     let (stroke_color, stroke_px) = sp_pr
         .and_then(|p| child_named(p, "ln"))
         .map(|ln| parse_stroke(ln, ctx.theme, ctx.pt_scale()))
-        .unwrap_or((None, 0.0));
+        .unwrap_or_else(|| {
+            let ref_col = style_node
+                .and_then(|s| child_named(s, "lnRef"))
+                .filter(|r| attr_local(*r, "idx").unwrap_or("0") != "0")
+                .and_then(|r| resolve_style_ref_color(r, ctx.theme));
+            (ref_col, 1.0)
+        });
 
     let mut plain_lines = Vec::new();
     let tx_html = child_named(sp, "txBody")
@@ -486,6 +525,29 @@ fn render_shape_svg(
                 h - pad
             )
         }
+        "downArrow" => {
+            let hy = h * 0.65;
+            let x1 = w * 0.25;
+            let x2 = w * 0.75;
+            format!(
+                "<polygon points=\"{x1:.1},{pad:.1} {x2:.1},{pad:.1} {x2:.1},{hy:.1} {:.1},{hy:.1} {:.1},{:.1} {pad:.1},{hy:.1} {x1:.1},{hy:.1}\" fill=\"{fill_attr}\" stroke=\"{stroke_attr}\" stroke-width=\"{sw:.1}\"/>",
+                w - pad,
+                w / 2.0,
+                h - pad
+            )
+        }
+        "upArrow" => {
+            let hy = h * 0.35;
+            let x1 = w * 0.25;
+            let x2 = w * 0.75;
+            format!(
+                "<polygon points=\"{:.1},{pad:.1} {:.1},{hy:.1} {x2:.1},{hy:.1} {x2:.1},{:.1} {x1:.1},{:.1} {x1:.1},{hy:.1} {pad:.1},{hy:.1}\" fill=\"{fill_attr}\" stroke=\"{stroke_attr}\" stroke-width=\"{sw:.1}\"/>",
+                w / 2.0,
+                w - pad,
+                h - pad,
+                h - pad
+            )
+        }
         "chevron" => {
             let tip = (w * 0.22).min(h * 0.5);
             format!(
@@ -497,6 +559,18 @@ fn render_shape_svg(
                 h - pad,
                 h - pad,
                 h / 2.0
+            )
+        }
+        "homePlate" | "pentagon" => {
+            let tip = (w * 0.22).min(h * 0.5);
+            format!(
+                "<polygon points=\"{pad:.1},{pad:.1} {:.1},{pad:.1} {:.1},{:.1} {:.1},{:.1} {pad:.1},{:.1}\" fill=\"{fill_attr}\" stroke=\"{stroke_attr}\" stroke-width=\"{sw:.1}\"/>",
+                w - tip,
+                w - pad,
+                h / 2.0,
+                w - tip,
+                h - pad,
+                h - pad
             )
         }
         "line" | "straightConnector1" => {
@@ -733,7 +807,7 @@ fn render_pic(
         if let Some(embed_id) = attr_local(blip, "embed") {
             if let Some(target) = ctx.rels.get(embed_id) {
                 if !target.starts_with("http://") && !target.starts_with("https://") {
-                    let media_id = format!("slide_{}_{}", ctx.slide_index, embed_id);
+                    let media_id = format!("{}_{}_{}", ctx.media_prefix, ctx.slide_index, embed_id);
                     ctx.used_media.insert(media_id.clone(), target.clone());
                     img_tag = Some(format!(
                         "<img data-ov-media=\"{}\" alt=\"\" style=\"width:100%;height:100%;display:block\"/>",

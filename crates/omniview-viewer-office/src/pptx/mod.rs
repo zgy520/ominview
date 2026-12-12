@@ -2,11 +2,12 @@ pub mod shapes;
 pub mod theme;
 
 use self::shapes::{render_sp_tree, PlaceholderDefaults, SlideRenderCtx};
-use self::theme::{resolve_bg_css, PptxTheme};
+use self::theme::{resolve_bg, PptxTheme, SlideBackground};
 use crate::archive::{
     normalize_ooxml_target, read_zip_text_limited, sanitize_slide_html, validate_zip_archive,
     LazyMediaStore, MAX_TEXT_ENTRY_BYTES,
 };
+use crate::docx::escape_html_text;
 use crate::docx::styles::attr_local;
 use crate::{BoxedReadSeek, PptxSearchHit, PptxSearchResponse, PptxSlideContent, PptxSlideSummary};
 use omniview_core::{AppError, CancelToken, ResourceHandle};
@@ -200,9 +201,15 @@ impl PptxDoc {
             .unwrap_or("ppt/slides");
         let slide_rels = read_rels_for_all(&mut archive, &slide_rels_path, slide_dir);
 
-        // Load layout + master placeholders & background inheritance
+        // Load layout + master placeholders, color maps, theme overrides & background inheritance
         let mut placeholders = PlaceholderDefaults::default();
-        let mut inherited_bg: Option<String> = None;
+        let mut effective_theme = self.theme.clone();
+        let mut master_xml_opt: Option<String> = None;
+        let mut master_rels: HashMap<String, String> = HashMap::new();
+        let mut layout_xml_opt: Option<String> = None;
+        let mut layout_rels: HashMap<String, String> = HashMap::new();
+        let mut inherited_bg: Option<(SlideBackground, HashMap<String, String>, &'static str)> =
+            None;
 
         if let Some(layout_path) = slide_rels
             .iter()
@@ -213,7 +220,7 @@ impl PptxDoc {
                 .rsplit_once('/')
                 .map(|(d, _)| d)
                 .unwrap_or("ppt/slideLayouts");
-            let layout_rels =
+            layout_rels =
                 read_rels_for_all(&mut archive, &rels_path_for_part(layout_path), layout_dir);
 
             if let Some(master_path) = layout_rels
@@ -221,10 +228,26 @@ impl PptxDoc {
                 .find(|(_, target)| target.contains("slideMasters/"))
                 .map(|(_, target)| target.as_str())
             {
+                let master_dir = master_path
+                    .rsplit_once('/')
+                    .map(|(d, _)| d)
+                    .unwrap_or("ppt/slideMasters");
+                master_rels =
+                    read_rels_for_all(&mut archive, &rels_path_for_part(master_path), master_dir);
+                if let Some(theme_path) = master_rels
+                    .values()
+                    .find(|t| t.contains("theme/theme") && t.ends_with(".xml"))
+                {
+                    let master_theme = PptxTheme::load_path(&mut archive, theme_path);
+                    if !master_theme.canonical_colors.is_empty() {
+                        effective_theme = master_theme;
+                    }
+                }
                 if let Ok(master_xml) =
                     read_zip_text_limited(&mut archive, master_path, MAX_TEXT_ENTRY_BYTES)
                 {
                     if let Ok(master_doc) = Document::parse(&master_xml) {
+                        effective_theme = effective_theme.with_clr_map(&master_doc);
                         placeholders.collect_from(
                             &master_doc,
                             self.slide_emu_w,
@@ -232,8 +255,11 @@ impl PptxDoc {
                             self.canvas_width,
                             self.canvas_height,
                         );
-                        inherited_bg = resolve_bg_css(&master_doc, &self.theme);
+                        if let Some(m_bg) = resolve_bg(&master_doc, &effective_theme) {
+                            inherited_bg = Some((m_bg, master_rels.clone(), "masterbg"));
+                        }
                     }
+                    master_xml_opt = Some(master_xml);
                 }
             }
 
@@ -241,6 +267,7 @@ impl PptxDoc {
                 read_zip_text_limited(&mut archive, layout_path, MAX_TEXT_ENTRY_BYTES)
             {
                 if let Ok(layout_doc) = Document::parse(&layout_xml) {
+                    effective_theme = effective_theme.with_clr_map(&layout_doc);
                     placeholders.collect_from(
                         &layout_doc,
                         self.slide_emu_w,
@@ -248,14 +275,18 @@ impl PptxDoc {
                         self.canvas_width,
                         self.canvas_height,
                     );
-                    if let Some(l_bg) = resolve_bg_css(&layout_doc, &self.theme) {
-                        inherited_bg = Some(l_bg);
+                    if let Some(l_bg) = resolve_bg(&layout_doc, &effective_theme) {
+                        inherited_bg = Some((l_bg, layout_rels.clone(), "layoutbg"));
                     }
                 }
+                layout_xml_opt = Some(layout_xml);
             }
         }
 
-        let slide_bg = resolve_bg_css(&slide_doc, &self.theme).or(inherited_bg);
+        effective_theme = effective_theme.with_clr_map(&slide_doc);
+        let slide_bg = resolve_bg(&slide_doc, &effective_theme)
+            .map(|bg| (bg, slide_rels.clone(), "slidebg"))
+            .or(inherited_bg);
 
         let notes = slide_rels
             .iter()
@@ -269,11 +300,93 @@ impl PptxDoc {
         let mut title_candidate = String::new();
         let mut inner_html = String::new();
 
-        if let Some(bg_css) = slide_bg {
-            inner_html.push_str(&format!(
-                "<div class=\"ov-slide-bg\" style=\"position:absolute;left:0;top:0;width:{:.1}px;height:{:.1}px;background:{bg_css}\"></div>",
-                self.canvas_width, self.canvas_height
-            ));
+        if let Some((bg_spec, bg_rels, bg_prefix)) = slide_bg {
+            match bg_spec {
+                SlideBackground::Css(bg_css) => {
+                    inner_html.push_str(&format!(
+                        "<div class=\"ov-slide-bg\" style=\"position:absolute;left:0;top:0;width:{:.1}px;height:{:.1}px;background:{bg_css}\"></div>",
+                        self.canvas_width, self.canvas_height
+                    ));
+                }
+                SlideBackground::ImageRel(embed_id) => {
+                    if let Some(target) = bg_rels.get(&embed_id) {
+                        if !target.starts_with("http://") && !target.starts_with("https://") {
+                            let media_id = format!("{bg_prefix}_{slide_index}_{embed_id}");
+                            used_media.insert(media_id.clone(), target.clone());
+                            inner_html.push_str(&format!(
+                                "<img class=\"ov-slide-bg\" data-ov-media=\"{}\" alt=\"\" style=\"position:absolute;left:0;top:0;width:{:.1}px;height:{:.1}px;object-fit:cover;pointer-events:none\"/>",
+                                escape_html_text(&media_id),
+                                self.canvas_width,
+                                self.canvas_height
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let slide_hides_master = slide_doc
+            .root_element()
+            .attribute("showMasterSp")
+            .is_some_and(|v| v == "0" || v == "false");
+
+        if !slide_hides_master {
+            if let Some(ref master_xml) = master_xml_opt {
+                if let Ok(master_doc) = Document::parse(master_xml) {
+                    if let Some(sp_tree) = master_doc
+                        .descendants()
+                        .find(|n| n.is_element() && n.tag_name().name() == "spTree")
+                    {
+                        let mut dummy_title = String::new();
+                        let mut ctx = SlideRenderCtx {
+                            slide_index,
+                            slide_emu_w: self.slide_emu_w,
+                            slide_emu_h: self.slide_emu_h,
+                            canvas_w: self.canvas_width,
+                            canvas_h: self.canvas_height,
+                            rels: &master_rels,
+                            theme: &effective_theme,
+                            placeholders: &placeholders,
+                            used_media: &mut used_media,
+                            title_out: &mut dummy_title,
+                            skip_placeholders: true,
+                            media_prefix: "master",
+                        };
+                        render_sp_tree(sp_tree, &mut ctx, None, &mut inner_html);
+                    }
+                }
+            }
+            if let Some(ref layout_xml) = layout_xml_opt {
+                if let Ok(layout_doc) = Document::parse(layout_xml) {
+                    let layout_hides_master = layout_doc
+                        .root_element()
+                        .attribute("showMasterSp")
+                        .is_some_and(|v| v == "0" || v == "false");
+                    if !layout_hides_master {
+                        if let Some(sp_tree) = layout_doc
+                            .descendants()
+                            .find(|n| n.is_element() && n.tag_name().name() == "spTree")
+                        {
+                            let mut dummy_title = String::new();
+                            let mut ctx = SlideRenderCtx {
+                                slide_index,
+                                slide_emu_w: self.slide_emu_w,
+                                slide_emu_h: self.slide_emu_h,
+                                canvas_w: self.canvas_width,
+                                canvas_h: self.canvas_height,
+                                rels: &layout_rels,
+                                theme: &effective_theme,
+                                placeholders: &placeholders,
+                                used_media: &mut used_media,
+                                title_out: &mut dummy_title,
+                                skip_placeholders: true,
+                                media_prefix: "layout",
+                            };
+                            render_sp_tree(sp_tree, &mut ctx, None, &mut inner_html);
+                        }
+                    }
+                }
+            }
         }
 
         if let Some(sp_tree) = slide_doc
@@ -287,10 +400,12 @@ impl PptxDoc {
                 canvas_w: self.canvas_width,
                 canvas_h: self.canvas_height,
                 rels: &slide_rels,
-                theme: &self.theme,
+                theme: &effective_theme,
                 placeholders: &placeholders,
                 used_media: &mut used_media,
                 title_out: &mut title_candidate,
+                skip_placeholders: false,
+                media_prefix: "slide",
             };
             render_sp_tree(sp_tree, &mut ctx, None, &mut inner_html);
         }
@@ -718,5 +833,170 @@ mod tests {
             .expect("search");
         assert_eq!(search.total_hits, 1);
         assert_eq!(search.hits[0].slide_index, 0);
+    }
+
+    #[test]
+    fn resolves_clrmap_bgref_fillstyle_background_images_and_master_decorations() {
+        let entries: &[(&str, &[u8])] = &[
+            (
+                "ppt/presentation.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId1"/>
+    <p:sldId id="257" r:id="rId2"/>
+  </p:sldIdLst>
+  <p:sldSz cx="12192000" cy="6858000"/>
+</p:presentation>"#,
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "ppt/theme/theme1.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <a:themeElements>
+    <a:clrScheme name="DarkPalette">
+      <a:dk1><a:srgbClr val="0F172A"/></a:dk1>
+      <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="1E293B"/></a:dk2>
+      <a:lt2><a:srgbClr val="E2E8F0"/></a:lt2>
+      <a:accent1><a:srgbClr val="38BDF8"/></a:accent1>
+    </a:clrScheme>
+    <a:fmtScheme name="Default">
+      <a:bgFillStyleLst>
+        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+        <a:gradFill>
+          <a:gsLst>
+            <a:gs pos="0"><a:schemeClr val="phClr"/></a:gs>
+            <a:gs pos="100000"><a:schemeClr val="phClr"><a:shade val="50000"/></a:schemeClr></a:gs>
+          </a:gsLst>
+          <a:lin ang="5400000"/>
+        </a:gradFill>
+      </a:bgFillStyleLst>
+    </a:fmtScheme>
+  </a:themeElements>
+</a:theme>"#,
+            ),
+            (
+                "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "ppt/slideMasters/slideMaster1.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:bg><p:bgRef idx="1002"><a:schemeClr val="bg1"/></p:bgRef></p:bg>
+    <p:spTree>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="2" name="MasterPrompt"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+        <p:txBody><a:p><a:r><a:t>ClickToEditMasterPlaceholder</a:t></a:r></a:p></p:txBody>
+      </p:sp>
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="3" name="MasterBanner"/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="457200"/></a:xfrm>
+          <a:prstGeom prst="rect"/>
+          <a:solidFill><a:schemeClr val="accent1"/></a:solidFill>
+        </p:spPr>
+      </p:sp>
+    </p:spTree>
+  </p:cSld>
+  <p:clrMap bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1"/>
+</p:sldMaster>"#,
+            ),
+            (
+                "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdM" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "ppt/slideLayouts/slideLayout1.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sldLayout>"#,
+            ),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdL" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp><p:txBody><a:p><a:r><a:t>DarkBgSlideText</a:t></a:r></a:p></p:txBody></p:sp>
+  </p:spTree></p:cSld>
+</p:sld>"#,
+            ),
+            (
+                "ppt/slides/_rels/slide2.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdL" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rIdBgImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/bg.png"/>
+</Relationships>"#,
+            ),
+            (
+                "ppt/slides/slide2.xml",
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:cSld>
+    <p:bg><p:bgPr><a:blipFill><a:blip r:embed="rIdBgImg"/></a:blipFill></p:bgPr></p:bg>
+    <p:spTree>
+      <p:sp><p:txBody><a:p><a:r><a:t>BgImageSlide</a:t></a:r></a:p></p:txBody></p:sp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>"#,
+            ),
+            ("ppt/media/bg.png", b"\x89PNG\r\n\x1a\nPNG"),
+        ];
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zw.start_file(*name, opts).expect("start");
+                zw.write_all(data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        let handle: Arc<dyn ResourceHandle> = Arc::new(MemHandle {
+            uri: ResourceUri::parse("file:///D:/offices/dark_bg.pptx").expect("uri"),
+            bytes: cursor.into_inner(),
+        });
+
+        let doc = PptxDoc::open(handle).expect("open pptx");
+        let s0 = doc.get_slide(0).expect("slide 0");
+        assert!(s0.html.contains("ov-slide-bg"), "got: {}", s0.html);
+        assert!(s0.html.contains("linear-gradient"), "got: {}", s0.html);
+        assert!(s0.html.contains("#0F172A") || s0.html.contains("#0f172a"));
+        assert!(s0.html.contains("#38BDF8") || s0.html.contains("#38bdf8"));
+        assert!(!s0.html.contains("ClickToEditMasterPlaceholder"));
+        assert!(s0.html.contains("DarkBgSlideText"));
+
+        let s1 = doc.get_slide(1).expect("slide 1");
+        assert!(s1.html.contains("data-ov-media=\"slidebg_1_rIdBgImg\""));
+        let (bg_bytes, mime) = doc
+            .media
+            .read_media("slidebg_1_rIdBgImg")
+            .expect("bg media");
+        assert_eq!(mime, "image/png");
+        assert!(bg_bytes.starts_with(b"\x89PNG"));
     }
 }
