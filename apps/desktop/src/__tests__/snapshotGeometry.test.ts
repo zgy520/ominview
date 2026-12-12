@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { formatColor, isDarkPixel, pixelAt, type Rgb } from '../components/snapshot/model/color';
 import {
   buildSnapshotFrame,
+  clampPointToMonitors,
   monitorAt,
+  moveRectInMonitors,
   type SnapshotFrame,
   type StageMonitor,
   type StageWindow,
 } from '../components/snapshot/model/frame';
+import { computeStageScale } from '../components/snapshot/SnapshotStudio';
 import {
   handleAnchor,
   moveRect,
@@ -104,6 +107,63 @@ describe('snapshot placement across monitor scales', () => {
     expect(sizeLabelWidth(650, 260)).toBe(92);
     expect(sizeLabelWidth(2560, 1440)).toBe(106);
     expect(sizeLabelWidth(99, 8)).toBe(71);
+  });
+
+  it('clamps the size label within its monitor at the right and bottom edges', () => {
+    // Near the right seam of the 150 % monitor (40x200 = 5 digits): width = 85 * 1.5 = 127.5, clamped to 1920 - 127.5 = 1792.5.
+    expect(placeSizeLabel(rect(1880, 100, 1920, 300), PRIMARY)).toEqual({
+      left: 1792.5,
+      top: 52,
+      width: 127.5,
+      height: 39,
+      inside: false,
+    });
+    // Touching top-right corner (40x100 = 5 digits) falls back inside and stays within both monitor edges.
+    expect(placeSizeLabel(rect(1880, 0, 1920, 100), PRIMARY)).toEqual({
+      left: 1792.5,
+      top: 9,
+      width: 127.5,
+      height: 39,
+      inside: true,
+    });
+    // Tiny selection at bottom-right corner (20x20 = 4 digits, width = 78 * 1.5 = 117) keeps the inside label within monitor bottom.
+    expect(placeSizeLabel(rect(1900, 1060, 1920, 1080), PRIMARY, [{ left: 1800, top: 1000, width: 200, height: 60 }])).toEqual({
+      left: 1803,
+      top: 1041,
+      width: 117,
+      height: 39,
+      inside: true,
+    });
+  });
+
+  it('keeps pointer clamping and movement out of mixed-height dead zones', () => {
+    const monitors = [PRIMARY, SECONDARY];
+    // Below PRIMARY (1920x1080) beside SECONDARY (2560x1440) is dead space: clamps onto PRIMARY bottom.
+    expect(clampPointToMonitors({ x: 500, y: 1300 }, monitors, DESKTOP)).toEqual({
+      x: 500,
+      y: 1079,
+    });
+    // Inside SECONDARY stays untouched.
+    expect(clampPointToMonitors({ x: 2500, y: 1300 }, monitors, DESKTOP)).toEqual({
+      x: 2500,
+      y: 1300,
+    });
+    // Moving down on PRIMARY stops at y = 1080 instead of entering dead space.
+    expect(moveRectInMonitors(rect(100, 900, 300, 1050), 0, 200, DESKTOP, monitors)).toEqual(
+      rect(100, 930, 300, 1080),
+    );
+    // Once on SECONDARY, moving down reaches y = 1440.
+    expect(moveRectInMonitors(rect(2000, 900, 2200, 1050), 0, 500, DESKTOP, monitors)).toEqual(
+      rect(2000, 1290, 2200, 1440),
+    );
+  });
+
+  it('computes per-axis stageScale from the viewport so outermost pixels remain reachable', () => {
+    const scale = computeStageScale(4480, 1440, { width: 2986, height: 960 }, 1.5);
+    expect(4480 * scale.x).toBe(2986);
+    expect(1440 * scale.y).toBe(960);
+    // Even with a 1-px viewport rounding difference, clientX = 2986 reaches the rightmost pixel 4479.
+    expect(Math.round(2986 / scale.x)).toBe(4480);
   });
 
   it('enlarges the aiming cursor with the monitor, hot spot in its middle', () => {

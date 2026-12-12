@@ -23,11 +23,16 @@ import {
   type ExportOutcome,
 } from './exportActions';
 import { formatColor, pixelAt, type ColorFormat } from './model/color';
-import { frameBounds, monitorAt, type SnapshotFrame } from './model/frame';
 import {
-  clampPoint,
+  clampPointToMonitors,
+  frameBounds,
+  monitorAt,
+  moveRectInMonitors,
+  verticalBoundsForRect,
+  type SnapshotFrame,
+} from './model/frame';
+import {
   handleAnchor,
-  moveRect,
   rectFromDrag,
   resizeRect,
   resizeRectTo,
@@ -79,18 +84,37 @@ const COPIED_FLASH_MS = 1500;
 const NO_OFFSET: PxPoint = { x: 0, y: 0 };
 const NO_REGIONS: MosaicRegion[] = [];
 
+export interface StageScale {
+  x: number;
+  y: number;
+}
+
 /**
- * CSS pixels per stage pixel. The overlay window is exactly as large as the frame, so this is
- * the inverse of the device pixel ratio; a window of another size gets the frame fitted to it.
+ * CSS pixels per stage pixel on each axis. Fitting the overlay element directly to the
+ * viewport rect keeps the outermost edges reachable even when fractional DPI or mixed-DPI
+ * monitors round the viewport size by a pixel or two.
  */
-function computeStageScale(frameWidth: number): number {
-  if (typeof window === 'undefined') return 1;
-  const dpr = window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-  const viewportWidth = document.documentElement.getBoundingClientRect().width;
-  if (frameWidth > 0 && viewportWidth > 0 && Math.abs(viewportWidth * dpr - frameWidth) > 2) {
-    return viewportWidth / frameWidth;
-  }
-  return 1 / dpr;
+export function computeStageScale(
+  frameWidth: number,
+  frameHeight: number,
+  viewport?: { width: number; height: number },
+  dpr?: number,
+): StageScale {
+  const ratio =
+    dpr !== undefined && dpr > 0
+      ? dpr
+      : typeof window !== 'undefined' && window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1;
+  const rect =
+    viewport ??
+    (typeof document !== 'undefined'
+      ? document.documentElement.getBoundingClientRect()
+      : { width: 0, height: 0 });
+  return {
+    x: frameWidth > 0 && rect.width > 0 ? rect.width / frameWidth : 1 / ratio,
+    y: frameHeight > 0 && rect.height > 0 ? rect.height / frameHeight : 1 / ratio,
+  };
 }
 
 function isTextInput(target: EventTarget | null): boolean {
@@ -180,7 +204,7 @@ export function SnapshotStudio({
   const [tool, setTool] = useState<ToolId | null>(null);
   const [mosaicState, setMosaicState] = useState<MosaicState>({ frame: null, regions: NO_REGIONS });
   const [toolbarOffset, setToolbarOffset] = useState<PxPoint>(NO_OFFSET);
-  const [stageScale, setStageScale] = useState(1);
+  const [stageScale, setStageScale] = useState<StageScale>({ x: 1, y: 1 });
   const [session, setSession] = useState(0);
 
   const phaseRef = useRef<Phase>(phase);
@@ -212,10 +236,40 @@ export function SnapshotStudio({
 
   useEffect(() => {
     if (!frame) return;
-    const update = () => setStageScale(computeStageScale(frame.width));
+    const update = () => setStageScale(computeStageScale(frame.width, frame.height));
     update();
     window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(update);
+      observer.observe(document.documentElement);
+    }
+
+    let media: MediaQueryList | null = null;
+    const onDprChange = () => {
+      update();
+      watchDpr();
+    };
+    const watchDpr = () => {
+      if (media && typeof media.removeEventListener === 'function') {
+        media.removeEventListener('change', onDprChange);
+      }
+      if (typeof window.matchMedia !== 'function') return;
+      media = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      if (typeof media.addEventListener === 'function') {
+        media.addEventListener('change', onDprChange, { once: true });
+      }
+    };
+    watchDpr();
+
+    return () => {
+      window.removeEventListener('resize', update);
+      observer?.disconnect();
+      if (media && typeof media.removeEventListener === 'function') {
+        media.removeEventListener('change', onDprChange);
+      }
+    };
   }, [frame]);
 
   useEffect(
@@ -288,7 +342,11 @@ export function SnapshotStudio({
   const toStage = useCallback(
     (clientX: number, clientY: number): PxPoint => {
       if (!frame) return { x: 0, y: 0 };
-      return clampPoint({ x: clientX / stageScale, y: clientY / stageScale }, frameBounds(frame));
+      return clampPointToMonitors(
+        { x: clientX / stageScale.x, y: clientY / stageScale.y },
+        frame.monitors,
+        frameBounds(frame),
+      );
     },
     [frame, stageScale],
   );
@@ -311,6 +369,12 @@ export function SnapshotStudio({
     if (!frame) return;
     const bounds = frameBounds(frame);
 
+    const dragBoundsFor = (start: PxPoint, current: PxPoint, square: boolean): PxRect => {
+      if (!square) return bounds;
+      const startMonitor = monitorAt(frame.monitors, start);
+      return startMonitor === monitorAt(frame.monitors, current) ? startMonitor.rect : bounds;
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
       const p = toStage(e.clientX, e.clientY);
@@ -320,12 +384,24 @@ export function SnapshotStudio({
         if (travelled >= DRAG_THRESHOLD) {
           dragRef.current = { kind: 'create', start: drag.start };
           setPhase('selecting');
-          setSelection(rectFromDrag(drag.start, p, bounds, e.shiftKey));
+          setSelection(
+            rectFromDrag(drag.start, p, dragBoundsFor(drag.start, p, e.shiftKey), e.shiftKey),
+          );
         }
       } else if (drag?.kind === 'create') {
-        setSelection(rectFromDrag(drag.start, p, bounds, e.shiftKey));
+        setSelection(
+          rectFromDrag(drag.start, p, dragBoundsFor(drag.start, p, e.shiftKey), e.shiftKey),
+        );
       } else if (drag?.kind === 'move') {
-        setSelection(moveRect(drag.origin, p.x - drag.start.x, p.y - drag.start.y, bounds));
+        setSelection(
+          moveRectInMonitors(
+            drag.origin,
+            p.x - drag.start.x,
+            p.y - drag.start.y,
+            bounds,
+            frame.monitors,
+          ),
+        );
       } else if (drag?.kind === 'resize') {
         const target = { x: p.x - drag.offset.x, y: p.y - drag.offset.y };
         setSelection((prev) => (prev ? resizeRect(prev, drag.handle, target, bounds) : prev));
@@ -444,7 +520,9 @@ export function SnapshotStudio({
           e.preventDefault();
           const distance = e.shiftKey ? SELECTION_NUDGE_FAST : 1;
           setSelection((prev) =>
-            prev ? moveRect(prev, dx * distance, dy * distance, bounds) : prev,
+            prev
+              ? moveRectInMonitors(prev, dx * distance, dy * distance, bounds, frame.monitors)
+              : prev,
           );
         }
         return;
@@ -526,7 +604,9 @@ export function SnapshotStudio({
 
   // The bars that go with a selection: the toolbar, and the settings of the active tool.
   const toolbarPlacement = selection ? placeToolbar(selection, frame.monitors) : null;
-  const toolbarBox = toolbarPlacement ? shiftBox(toolbarPlacement.box, toolbarOffset, bounds) : null;
+  const toolbarBox = toolbarPlacement
+    ? shiftBox(toolbarPlacement.box, toolbarOffset, toolbarPlacement.monitor.rect)
+    : null;
   const secondaryLayout = tool ? secondaryBarLayout(tool, labelWidth) : null;
   const secondaryBox =
     toolbarPlacement && toolbarBox && secondaryLayout
@@ -584,7 +664,7 @@ export function SnapshotStudio({
   };
 
   // A cursor image is sized in CSS pixels; this makes it as large as on the pointer's monitor.
-  const aimCursor = crosshairCursor(pointerMonitor.scale * stageScale);
+  const aimCursor = crosshairCursor(pointerMonitor.scale * Math.min(stageScale.x, stageScale.y));
 
   return (
     <div
@@ -594,7 +674,10 @@ export function SnapshotStudio({
       style={{
         width: frame.width,
         height: frame.height,
-        transform: `scale(${stageScale})`,
+        transform:
+          stageScale.x === stageScale.y
+            ? `scale(${stageScale.x})`
+            : `scale(${stageScale.x}, ${stageScale.y})`,
         transformOrigin: '0 0',
         cursor: phase === 'selected' && tool ? 'not-allowed' : aimCursor,
       }}
@@ -664,7 +747,21 @@ export function SnapshotStudio({
           onResize={
             phase === 'selected'
               ? (width, height) =>
-                  setSelection((prev) => (prev ? resizeRectTo(prev, width, height, bounds) : prev))
+                  setSelection((prev) => {
+                    if (!prev) return prev;
+                    const nextRight = Math.min(
+                      bounds.right,
+                      prev.left + Math.max(1, Math.round(width)),
+                    );
+                    const band = verticalBoundsForRect(frame.monitors, {
+                      ...prev,
+                      right: nextRight,
+                    });
+                    const limitedBounds = band
+                      ? { ...bounds, bottom: Math.min(bounds.bottom, band.bottom) }
+                      : bounds;
+                    return resizeRectTo(prev, width, height, limitedBounds);
+                  })
               : undefined
           }
         />

@@ -1692,4 +1692,39 @@ describe('Snapshot capture UI', () => {
     });
     expect(onChangeHotkey).toHaveBeenCalledWith('Alt+A');
   });
+
+  it('keeps edge selections, size labels, and dead-zone clamping accurate across mixed-DPI monitors', async () => {
+    const { overlay } = await renderStudio(dualMonitorFrame());
+
+    // Drag a narrow selection against the right seam of the 150% left monitor [0, 0, 600, 400]:
+    // SizeLabel width = (50 + 7 * 5) * 1.5 = 127.5, so it clamps to left = 600 - 127.5 = 472.5
+    // instead of spilling onto the 100% right monitor [600, 0, 1400, 600].
+    await drag(overlay, [560, 100], [599, 249]);
+    expect(outlinedRect()).toEqual([560, 100, 600, 250]);
+    expect(widgetBox('snapshot-size-label')).toEqual({ left: 472.5, top: 52, scale: '1.5' });
+
+    // Dragging downward into the dead zone [0..600, 400..600] below the shorter 150% monitor
+    // clamps the selection to y = 400 instead of selecting invisible off-screen space.
+    await drag(overlay, [100, 350], [249, 550]);
+    expect(outlinedRect()).toEqual([100, 350, 250, 400]);
+
+    // ArrowDown while touching the bottom of the 150% monitor stays at bottom = 400.
+    fireEvent.keyDown(window, { key: 'ArrowDown', shiftKey: true });
+    expect(outlinedRect()).toEqual([100, 350, 250, 400]);
+
+    // Typing a huge height in SizeLabel on the 150% monitor stops at its bottom edge (400).
+    const heightInput = screen.getByTestId('snapshot-size-height') as HTMLInputElement;
+    fireEvent.focus(heightInput);
+    fireEvent.change(heightInput, { target: { value: '9999' } });
+    fireEvent.keyDown(heightInput, { key: 'Enter' });
+    expect(outlinedRect()).toEqual([100, 350, 250, 400]);
+
+    // Shift-square drag near the bottom of the 150% monitor also stops at y = 400.
+    await drag(overlay, [200, 300], [450, 399], { shiftKey: true });
+    expect(outlinedRect()).toEqual([200, 300, 300, 400]);
+
+    // Cross-monitor drag from the 150% monitor across the seam into the 100% monitor works cleanly.
+    await drag(overlay, [500, 100], [700, 300]);
+    expect(outlinedRect()).toEqual([500, 100, 701, 301]);
+  });
 });

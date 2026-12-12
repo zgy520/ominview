@@ -274,13 +274,13 @@ pub(crate) fn show_snapshot_overlay(
     };
     if let Some(win) = app.get_webview_window(SNAPSHOT_OVERLAY_LABEL) {
         let _ = win.set_always_on_top(true);
+        let _ = win.show();
         #[cfg(target_os = "windows")]
         if let (Some(bounds), Ok(hwnd)) = (bounds, win.hwnd()) {
             snapshot::place_overlay(hwnd.0, bounds, true);
         }
         #[cfg(not(target_os = "windows"))]
         let _ = bounds;
-        let _ = win.show();
         let _ = win.set_focus();
     }
     Ok(())

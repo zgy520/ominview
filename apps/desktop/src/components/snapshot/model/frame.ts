@@ -1,8 +1,11 @@
 import type { SnapshotFramePayload, SnapshotWindowMeta } from '../../../types/snapshot';
 import {
+  clampPoint,
   containsPoint,
   intersectRects,
   isEmptyRect,
+  moveRect,
+  rectHeight,
   translateRect,
   tupleToRect,
   type PxPoint,
@@ -116,4 +119,63 @@ export function monitorAt(monitors: readonly StageMonitor[], point: PxPoint): St
     }
   }
   return nearest;
+}
+
+/**
+ * Clamps `point` to the visible union of `monitors` within `bounds`, keeping pointer drags
+ * and handles out of off-monitor dead zones in mixed-resolution layouts.
+ */
+export function clampPointToMonitors(
+  point: PxPoint,
+  monitors: readonly StageMonitor[],
+  bounds: PxRect,
+): PxPoint {
+  const clamped = clampPoint(point, bounds);
+  if (monitors.some((monitor) => containsPoint(monitor.rect, clamped))) {
+    return clamped;
+  }
+  return clampPoint(clamped, monitorAt(monitors, clamped).rect);
+}
+
+/**
+ * Common vertical band shared by all monitors overlapping `rect` horizontally.
+ * Returns `null` when no monitor overlaps horizontally or their vertical intersection is empty.
+ */
+export function verticalBoundsForRect(
+  monitors: readonly StageMonitor[],
+  rect: PxRect,
+): { top: number; bottom: number } | null {
+  let top = Number.NEGATIVE_INFINITY;
+  let bottom = Number.POSITIVE_INFINITY;
+  let any = false;
+  for (const monitor of monitors) {
+    if (monitor.rect.left < rect.right && monitor.rect.right > rect.left) {
+      any = true;
+      top = Math.max(top, monitor.rect.top);
+      bottom = Math.min(bottom, monitor.rect.bottom);
+    }
+  }
+  if (!any || bottom <= top) return null;
+  return { top, bottom };
+}
+
+/**
+ * Moves `rect` by `(dx, dy)` within `bounds`, keeping it out of off-monitor dead zones
+ * vertically when the spanned monitors share a shorter vertical band.
+ */
+export function moveRectInMonitors(
+  rect: PxRect,
+  dx: number,
+  dy: number,
+  bounds: PxRect,
+  monitors: readonly StageMonitor[],
+): PxRect {
+  const moved = moveRect(rect, dx, dy, bounds);
+  const band = verticalBoundsForRect(monitors, moved);
+  const height = rectHeight(moved);
+  if (!band || height > band.bottom - band.top) {
+    return moved;
+  }
+  const top = Math.max(band.top, Math.min(moved.top, band.bottom - height));
+  return { ...moved, top, bottom: top + height };
 }

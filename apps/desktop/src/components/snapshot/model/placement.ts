@@ -76,12 +76,18 @@ export function placeSizeLabel(
   const width = sizeLabelWidth(rectWidth(rect), rectHeight(rect)) * monitor.scale;
   const height = SIZE_LABEL.height * monitor.scale;
   const top = rect.top - onMonitor(SIZE_LABEL.gap, monitor) - height;
-  const above: SizeLabelBox = { left: rect.left, top, width, height, inside: false };
+  const aboveLeft = clampLeft(rect.left, width, monitor);
+  const above: SizeLabelBox = { left: aboveLeft, top, width, height, inside: false };
   if (top >= monitor.rect.top && !avoid.some((box) => boxesOverlap(above, box))) {
     return above;
   }
   const inset = onMonitor(SIZE_LABEL.inset, monitor);
-  return { left: rect.left + inset, top: rect.top + inset, width, height, inside: true };
+  const insideLeft = clampLeft(rect.left + inset, width, monitor);
+  const insideTop = Math.max(
+    monitor.rect.top,
+    Math.min(rect.top + inset, monitor.rect.bottom - height),
+  );
+  return { left: insideLeft, top: insideTop, width, height, inside: true };
 }
 
 /** Where a bar lies relative to the selection: below it, above it, or in its bottom right corner. */

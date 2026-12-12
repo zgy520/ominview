@@ -103,26 +103,13 @@ fn wheel_notches(rest: i32, delta: i32) -> (i32, i32) {
     (total / WHEEL_NOTCH, total % WHEEL_NOTCH)
 }
 
-/// Where `notches` turns of the wheel take a pin from `steps`: as far as its size is allowed.
-fn zoom_steps(width: u32, height: u32, steps: i32, notches: i32) -> i32 {
-    let direction = notches.signum();
-    let mut reached = steps;
-    for _ in 0..notches.unsigned_abs() {
-        let next = reached.saturating_add(direction);
-        if omniview_snapshot::pin::pin_size_at(width, height, next).is_none() {
-            break;
-        }
-        reached = next;
-    }
-    reached
-}
-
 #[cfg(target_os = "windows")]
 mod win32 {
     use super::*;
     use crate::snapshot::write_rgba_to_clipboard;
     use omniview_snapshot::pin::{
-        compose_pin, pin_hit_test, pin_size_at, pin_window_size, PinHit, PIN_MARGIN,
+        compose_pin, pin_hit_test, pin_resize_rect, pin_window_size, pin_zoom_by_notches, PinHit,
+        PinResizeEdge, PIN_MARGIN,
     };
     use omniview_snapshot::scale::resize_rgba;
     use std::ffi::c_void;
@@ -204,19 +191,27 @@ mod win32 {
     const WS_EX_TOPMOST: u32 = 0x0000_0008;
     const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
     const WS_EX_LAYERED: u32 = 0x0008_0000;
+    const CS_DBLCLKS: u32 = 0x0008;
     const SW_SHOWNOACTIVATE: i32 = 4;
     const GWLP_USERDATA: i32 = -21;
     const IDC_ARROW: usize = 32512;
+    const IDC_SIZENWSE: usize = 32642;
+    const IDC_SIZENESW: usize = 32643;
+    const IDC_SIZEWE: usize = 32644;
+    const IDC_SIZENS: usize = 32645;
 
     const WM_CLOSE: u32 = 0x0010;
+    const WM_SETCURSOR: u32 = 0x0020;
     const WM_NCDESTROY: u32 = 0x0082;
     const WM_KEYDOWN: u32 = 0x0100;
     const WM_MOUSEMOVE: u32 = 0x0200;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
     const WM_MOUSEWHEEL: u32 = 0x020A;
     const WM_CAPTURECHANGED: u32 = 0x0215;
+    const HTCLIENT: usize = 1;
     const VK_ESCAPE: usize = 0x1B;
 
     const SWP_NOSIZE: u32 = 0x0001;
@@ -282,6 +277,7 @@ mod win32 {
         fn SetCapture(hwnd: Hwnd) -> Hwnd;
         fn ReleaseCapture() -> i32;
         fn LoadCursorW(instance: *mut c_void, name: *const u16) -> *mut c_void;
+        fn SetCursor(cursor: *mut c_void) -> *mut c_void;
         fn UpdateLayeredWindow(
             hwnd: Hwnd,
             hdc_dst: *mut c_void,
@@ -332,25 +328,32 @@ mod win32 {
         fn DeleteObject(object: *mut c_void) -> i32;
     }
 
-    /// A press on a pin that may become a drag.
+    /// A press on a pin that either moves it or scales it from an edge or corner.
     #[derive(Clone, Copy)]
-    struct Drag {
-        /// Where the pointer and the window were when the button went down, in desktop pixels.
-        cursor: Point,
-        window: Point,
-        moved: bool,
-        /// The press began on the close button.
-        on_close: bool,
+    enum Drag {
+        Move {
+            /// Where the pointer and the window were when the button went down, in desktop pixels.
+            cursor: Point,
+            window: Point,
+            moved: bool,
+        },
+        Resize {
+            edge: PinResizeEdge,
+            cursor: Point,
+            window: Point,
+            width: u32,
+            height: u32,
+        },
     }
 
-    /// What a pin's window keeps: the picture as it was pinned and how far it is zoomed.
+    /// What a pin's window keeps: the picture as it was pinned and its current display size.
     struct Pin {
         /// Top-down RGBA.
         rgba: Vec<u8>,
         width: u32,
         height: u32,
-        /// Notches of the wheel away from the original size.
-        steps: i32,
+        display_width: u32,
+        display_height: u32,
         wheel_rest: i32,
         labels: PinLabels,
         save: SavePicture,
@@ -373,7 +376,7 @@ mod win32 {
                 let name = wide("OmniViewPinnedImage");
                 let class = WndClassExW {
                     size: std::mem::size_of::<WndClassExW>() as u32,
-                    style: 0,
+                    style: CS_DBLCLKS,
                     wnd_proc: Some(pin_wnd_proc),
                     cls_extra: 0,
                     wnd_extra: 0,
@@ -426,8 +429,7 @@ mod win32 {
 
     /// Paints the pin at its current size, its window's top-left corner at `(x, y)`.
     fn present(hwnd: Hwnd, pin: &Pin, x: i32, y: i32) -> Result<(), AppError> {
-        let (width, height) = pin_size_at(pin.width, pin.height, pin.steps)
-            .ok_or_else(|| AppError::internal("pin size out of range"))?;
+        let (width, height) = (pin.display_width, pin.display_height);
         let frame = if (width, height) == (pin.width, pin.height) {
             compose_pin(&pin.rgba, width, height)?
         } else {
@@ -523,7 +525,8 @@ mod win32 {
             rgba,
             width,
             height,
-            steps: 0,
+            display_width: width,
+            display_height: height,
             wheel_rest: 0,
             labels: request.labels,
             save,
@@ -614,11 +617,12 @@ mod win32 {
         GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Pin
     }
 
-    /// Whether `(x, y)` of the window lies on the close button of the pin at its current size.
-    unsafe fn on_close_button(pin: *const Pin, x: i32, y: i32) -> bool {
-        match pin_size_at((*pin).width, (*pin).height, (*pin).steps) {
-            Some((width, height)) => pin_hit_test(x, y, width, height) == PinHit::Close,
-            None => false,
+    fn resize_cursor_id(edge: PinResizeEdge) -> usize {
+        match edge {
+            PinResizeEdge::NorthWest | PinResizeEdge::SouthEast => IDC_SIZENWSE,
+            PinResizeEdge::NorthEast | PinResizeEdge::SouthWest => IDC_SIZENESW,
+            PinResizeEdge::West | PinResizeEdge::East => IDC_SIZEWE,
+            PinResizeEdge::North | PinResizeEdge::South => IDC_SIZENS,
         }
     }
 
@@ -685,11 +689,14 @@ mod win32 {
             }
             MENU_CLOSE_ALL => close_all_pins(),
             MENU_RESTORE_SIZE => {
-                let before = (*pin).steps;
-                if before != 0 {
-                    (*pin).steps = 0;
+                let before = ((*pin).display_width, (*pin).display_height);
+                let orig = ((*pin).width, (*pin).height);
+                if before != orig {
+                    (*pin).display_width = orig.0;
+                    (*pin).display_height = orig.1;
                     if !repaint(hwnd, pin) {
-                        (*pin).steps = before;
+                        (*pin).display_width = before.0;
+                        (*pin).display_height = before.1;
                     }
                 }
             }
@@ -715,17 +722,59 @@ mod win32 {
         // The pin is reached through the pointer for one field at a time: several of the calls
         // below make the system send further messages to this window before they return.
         match msg {
+            WM_SETCURSOR => {
+                if (lparam & 0xFFFF) as usize != HTCLIENT {
+                    return None;
+                }
+                let cursor_id = match (*pin).drag {
+                    Some(Drag::Resize { edge, .. }) => resize_cursor_id(edge),
+                    _ => {
+                        if let (Some(cursor), Some(origin)) =
+                            (cursor_position(), window_origin(hwnd))
+                        {
+                            match pin_hit_test(
+                                cursor.x.saturating_sub(origin.x),
+                                cursor.y.saturating_sub(origin.y),
+                                (*pin).display_width,
+                                (*pin).display_height,
+                            ) {
+                                PinHit::Resize(edge) => resize_cursor_id(edge),
+                                PinHit::Image | PinHit::Outside => IDC_ARROW,
+                            }
+                        } else {
+                            IDC_ARROW
+                        }
+                    }
+                };
+                SetCursor(LoadCursorW(null_mut(), cursor_id as *const u16));
+                Some(1)
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = client_point(lparam);
                 if let (Some(cursor), Some(window)) = (cursor_position(), window_origin(hwnd)) {
-                    (*pin).drag = Some(Drag {
-                        cursor,
-                        window,
-                        moved: false,
-                        on_close: on_close_button(pin, x, y),
+                    let hit = pin_hit_test(x, y, (*pin).display_width, (*pin).display_height);
+                    (*pin).drag = Some(match hit {
+                        PinHit::Resize(edge) => Drag::Resize {
+                            edge,
+                            cursor,
+                            window,
+                            width: (*pin).display_width,
+                            height: (*pin).display_height,
+                        },
+                        PinHit::Image | PinHit::Outside => Drag::Move {
+                            cursor,
+                            window,
+                            moved: false,
+                        },
                     });
                     SetCapture(hwnd);
                 }
+                Some(0)
+            }
+            WM_LBUTTONDBLCLK => {
+                (*pin).drag = None;
+                ReleaseCapture();
+                DestroyWindow(hwnd);
                 Some(0)
             }
             WM_MOUSEMOVE => {
@@ -735,35 +784,68 @@ mod win32 {
                 let Some(cursor) = cursor_position() else {
                     return Some(0);
                 };
-                let dx = cursor.x.saturating_sub(drag.cursor.x);
-                let dy = cursor.y.saturating_sub(drag.cursor.y);
-                if !drag.moved && dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
-                    return Some(0);
+                match drag {
+                    Drag::Move {
+                        cursor: start,
+                        window,
+                        moved,
+                    } => {
+                        let dx = cursor.x.saturating_sub(start.x);
+                        let dy = cursor.y.saturating_sub(start.y);
+                        if !moved && dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
+                            return Some(0);
+                        }
+                        (*pin).drag = Some(Drag::Move {
+                            cursor: start,
+                            window,
+                            moved: true,
+                        });
+                        SetWindowPos(
+                            hwnd,
+                            null_mut(),
+                            window.x.saturating_add(dx),
+                            window.y.saturating_add(dy),
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    Drag::Resize {
+                        edge,
+                        cursor: start,
+                        window,
+                        width: start_w,
+                        height: start_h,
+                    } => {
+                        let dx = cursor.x.saturating_sub(start.x);
+                        let dy = cursor.y.saturating_sub(start.y);
+                        let (new_x, new_y, new_w, new_h) = pin_resize_rect(
+                            (*pin).width,
+                            (*pin).height,
+                            window.x,
+                            window.y,
+                            start_w,
+                            start_h,
+                            edge,
+                            dx,
+                            dy,
+                        );
+                        let before = ((*pin).display_width, (*pin).display_height);
+                        if (new_w, new_h) != before {
+                            (*pin).display_width = new_w;
+                            (*pin).display_height = new_h;
+                            if present(hwnd, &*pin, new_x, new_y).is_err() {
+                                (*pin).display_width = before.0;
+                                (*pin).display_height = before.1;
+                            }
+                        }
+                    }
                 }
-                (*pin).drag = Some(Drag {
-                    moved: true,
-                    ..drag
-                });
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    drag.window.x.saturating_add(dx),
-                    drag.window.y.saturating_add(dy),
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
                 Some(0)
             }
             WM_LBUTTONUP => {
-                let drag = (*pin).drag.take();
+                (*pin).drag = None;
                 ReleaseCapture();
-                if let Some(drag) = drag {
-                    let (x, y) = client_point(lparam);
-                    if drag.on_close && !drag.moved && on_close_button(pin, x, y) {
-                        DestroyWindow(hwnd);
-                    }
-                }
                 Some(0)
             }
             WM_CAPTURECHANGED => {
@@ -774,12 +856,15 @@ mod win32 {
                 let delta = i32::from(((wparam >> 16) & 0xFFFF) as u16 as i16);
                 let (notches, rest) = wheel_notches((*pin).wheel_rest, delta);
                 (*pin).wheel_rest = rest;
-                let before = (*pin).steps;
-                let after = zoom_steps((*pin).width, (*pin).height, before, notches);
+                let before = ((*pin).display_width, (*pin).display_height);
+                let after =
+                    pin_zoom_by_notches((*pin).width, (*pin).height, before.0, before.1, notches);
                 if after != before {
-                    (*pin).steps = after;
+                    (*pin).display_width = after.0;
+                    (*pin).display_height = after.1;
                     if !repaint(hwnd, pin) {
-                        (*pin).steps = before;
+                        (*pin).display_width = before.0;
+                        (*pin).display_height = before.1;
                     }
                 }
                 Some(0)
@@ -967,7 +1052,7 @@ mod win32 {
             // the close button 19.5 pixels in from its top right corner.
             pump(150);
             // What the window holds, as the system renders it (translucent pixels over black):
-            // the frame, the picture's own pixels, the tint on its edge and the close button.
+            // the frame, the picture's own pixels, and the tint on its edge (no close icon).
             assert_eq!(
                 window_pixels(
                     pin,
@@ -985,7 +1070,7 @@ mod win32 {
             );
             assert_eq!(
                 window_pixels(pin, 132, 92, &[(106, 19), (106, 25)]),
-                vec![[255, 255, 255], [0x17, 0x1A, 0x1D]]
+                vec![[200, 39, 160], [200, 57, 160]]
             );
 
             // A notch up: 80 high becomes 120, the width follows, the corner stays.
@@ -1015,7 +1100,7 @@ mod win32 {
             }
             assert!(!is_open(pin) && !is_listed(pin));
 
-            // A press and release on the close button closes; one elsewhere on the image does not.
+            // A single click anywhere on the pin keeps it open; a double-click closes it.
             let pin = pin_at(60, 60, &saved);
             let at = |x: isize, y: isize| (y << 16) | x;
             unsafe {
@@ -1024,8 +1109,7 @@ mod win32 {
             }
             assert!(is_open(pin));
             unsafe {
-                SendMessageW(pin, WM_LBUTTONDOWN, 0, at(106, 25));
-                SendMessageW(pin, WM_LBUTTONUP, 0, at(106, 25));
+                SendMessageW(pin, WM_LBUTTONDBLCLK, 0, at(40, 40));
             }
             assert!(!is_open(pin) && !is_listed(pin));
 
@@ -1077,14 +1161,16 @@ mod tests {
 
     #[test]
     fn zooms_a_pin_notch_by_notch_as_far_as_its_size_allows() {
+        use omniview_snapshot::pin::pin_zoom_by_notches;
+
         // 650 x 260: five notches smaller is 150 x 60, a sixth is refused.
-        assert_eq!(zoom_steps(650, 260, 0, -1), -1);
-        assert_eq!(zoom_steps(650, 260, 0, -9), -5);
-        assert_eq!(zoom_steps(650, 260, -5, -1), -5);
-        assert_eq!(zoom_steps(650, 260, -5, 2), -3);
-        // Larger up to five times the original height: 26 notches.
-        assert_eq!(zoom_steps(650, 260, 0, 3), 3);
-        assert_eq!(zoom_steps(650, 260, 20, 100), 26);
-        assert_eq!(zoom_steps(650, 260, 7, 0), 7);
+        assert_eq!(pin_zoom_by_notches(650, 260, 650, 260, -1), (550, 220));
+        assert_eq!(pin_zoom_by_notches(650, 260, 650, 260, -9), (150, 60));
+        assert_eq!(pin_zoom_by_notches(650, 260, 150, 60, -1), (150, 60));
+        assert_eq!(pin_zoom_by_notches(650, 260, 150, 60, 2), (350, 140));
+        // Larger up to five times the original height: 26 notches (3250 x 1300).
+        assert_eq!(pin_zoom_by_notches(650, 260, 650, 260, 3), (950, 380));
+        assert_eq!(pin_zoom_by_notches(650, 260, 2650, 1060, 100), (3250, 1300));
+        assert_eq!(pin_zoom_by_notches(650, 260, 1350, 540, 0), (1350, 540));
     }
 }
