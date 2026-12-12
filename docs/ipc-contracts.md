@@ -15,8 +15,8 @@
 - EPUB DTO：`EpubSpineItem`、`EpubTocItem`、`EpubBookInfo`、`EpubRootElement`、`EpubChapterRoot`、`EpubChapterMeta`、`EpubResolvedLocation`、`EpubSearchHit`、`EpubSearchResponse`、`ReadChapterArgs`、`ResolveCfiArgs`、`SearchArgs` 与 `GET_BOOK_INFO_ACTION` 属于 `omniview-viewer-epub`（`opf.rs`、`sanitize.rs`、`search.rs`、`session.rs`），通过可选 `ipc-contract` feature 导出。生成器通过 `EpubViewerSession::book_info`、`EpubViewerSession::read_chapter_meta_args`、`EpubViewerSession::resolve_cfi_args` 与 `EpubViewerSession::search_args` 约束 `EpubActionMap`。
 - 生成与测试服务：`crates/omniview-wiring/examples/ipc_contract.rs`。仅在 `ipc-contract` feature 开启时编译，提供 `--write`、只读的 `--check` 及测试用 `--serve` JSON-lines 传输；`Host::bundled_resource_dir_uri()` 指向本地已校验 `apps/desktop/src-tauri/resources` 中的 `pdfium.dll`。
 - 生成产物：`apps/desktop/src/generated/core.ts`、`text.ts`、`insights.ts`、`pdf.ts`、`image.ts`、`office.ts`、`epub.ts`、`fixtures.ts`；前七者用于客户端，fixtures 由 Rust 真实 serde 序列化并作为 TypeScript `satisfies` 样例检查。
-- 桌面保存与 PDF 壳命令 DTO 与实际适配器：文本保存摘录位于 `apps/desktop/src-tauri/src/commands/text_excerpt.rs`（`commands/text.rs` 负责调度及原生对话框）；PDF 附件保存／打开与打印位于 `apps/desktop/src-tauri/src/commands/pdf.rs` 与 `src/print.rs`（`PdfAttachmentArgs`、`PdfPrintDocumentArgs`、`PdfPrintResult`、`save_attachment_with`、`open_attachment_in_dir`、`print_document_with`）。开发期入口 `examples/ipc_desktop_contract.rs` 调用同壳的 `src/ipc_contract.rs`，导出 `src/generated/desktop/text.ts` 与 `src/generated/desktop/pdf.ts`，wiring 无桌面反向依赖。
-- 客户端：`docClient` 的打开及 8 个通用命令、`providerInvoke`（`CORE_COMMANDS.providerInvoke` 保留插件动态 JSON 通道）与 `systemClient` 的偏好／权益／赞助 6 个命令及插件 2 个命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`（无参顶层命令支持单参省略 `args` 调用）；`systemClient.prefsGet` 收紧为返回 `JsonValue | null`，由 `App.tsx` / `SnapshotOverlayApp.tsx` 等消费端按实际类型守卫归一化；文本客户端、PDF 客户端（10 个 `doc_invoke` 方法及 `decodePdfSearchProgress`、3 个桌面壳命令）、图片客户端（`imageClient` 2 个 `doc_invoke` 方法与 `imagePrefetch`）、Office 客户端（`officeClient` 3 个 `doc_invoke` 方法）及 EPUB 客户端（`epubClient` 4 个 `doc_invoke` 方法）经 `contractClient.invokeDocumentAction`／`invokeProviderAction`／`invokeDesktopCommand` 从 action／command 推断载荷与返回类型，`types/core.ts`、`types/image.ts`、`types/office.ts`、`types/epub.ts` 各自重导出对应生成 wire 类型（其中 `EpubChapterContent` 派生自 `EpubChapterMeta`），对组件暴露的既有方法名、参数及非 Tauri fallback 保持不变。
+- 桌面保存、PDF 与系统平台壳命令 DTO 与事件常量：文本保存摘录位于 `apps/desktop/src-tauri/src/commands/text_excerpt.rs`（`commands/text.rs` 负责调度及原生对话框）；PDF 附件保存／打开与打印位于 `apps/desktop/src-tauri/src/commands/pdf.rs` 与 `src/print.rs`（`PdfAttachmentArgs`、`PdfPrintDocumentArgs`、`PdfPrintResult`、`save_attachment_with`、`open_attachment_in_dir`、`print_document_with`）；系统文件入口、窗口与托盘命令及 5 类壳事件常量位于 `apps/desktop/src-tauri/src/{commands/system,tray,state,shell,host,lib}.rs`（`TrayLabels`、`OpenExternalUrlArgs`、`RevealInFileManagerArgs`、`TraySetLabelsArgs`、`DesktopSystemCommandMap`、`DESKTOP_EVENTS`、`DesktopEventPayloadMap`）。开发期入口 `examples/ipc_desktop_contract.rs` 调用同壳的 `src/ipc_contract.rs`，导出 `src/generated/desktop/{text,pdf,system}.ts`，wiring 无桌面反向依赖。
+- 客户端：`docClient` 的打开及 8 个通用命令、`providerInvoke`（`CORE_COMMANDS.providerInvoke` 保留插件动态 JSON 通道）与 `systemClient` 的偏好／权益／赞助 6 个命令及插件 2 个命令经 `coreContractClient.invokeCoreCommand` 使用生成的 `CoreCommandMap`（无参顶层命令支持单参省略 `args` 调用）；`systemClient.prefsGet` 收紧为返回 `JsonValue | null`，由 `App.tsx` / `SnapshotOverlayApp.tsx` 等消费端按实际类型守卫归一化；`systemClient` 的 10 个平台命令及 5 类壳事件订阅经 `contractClient.invokeDesktopCommand` / `listenDesktopEvent` 使用 `DESKTOP_SYSTEM_COMMANDS`、`DESKTOP_EVENTS` 与 `DesktopEventPayloadMap`；文本客户端、PDF 客户端（10 个 `doc_invoke` 方法及 `decodePdfSearchProgress`、3 个桌面壳命令）、图片客户端（`imageClient` 2 个 `doc_invoke` 方法与 `imagePrefetch`）、Office 客户端（`officeClient` 3 个 `doc_invoke` 方法）及 EPUB 客户端（`epubClient` 4 个 `doc_invoke` 方法）经 `contractClient.invokeDocumentAction`／`invokeProviderAction`／`invokeDesktopCommand` 从 action／command 推断载荷与返回类型，`types/core.ts`、`types/image.ts`、`types/office.ts`、`types/epub.ts` 各自重导出对应生成 wire 类型（其中 `EpubChapterContent` 派生自 `EpubChapterMeta`、`TrayLabels` 源自 `generated/desktop/system`），对组件暴露的既有方法名、参数及非 Tauri fallback 保持不变。
 - 回归：`ipcContract.test.ts` 使用真实客户端和真实无头引擎，只替换 Tauri 的运输入口。测试用 Node 子进程通信放在 support 的 `.mjs` 中，其小型 `.d.mts` 声明仅描述进程桥，不复制 IPC DTO。
 - `ipcInsightsContract.test.ts` 覆盖搜索与洞察。测试服务将实际 `EventSink` 事件暂存，通过测试专用 `contract.take_events` 排空，再经 Tauri 的事件运输 mock 送入真实 `systemClient.onEngineEvent`；用实际任务注册表判断搜索任务释放，不假设搜索具有完成事件。
 - `ipcDesktopContract.test.ts` 调用真实 `textSaveExcerptFile`／`pdfSaveAttachment`／`pdfOpenAttachment`／`pdfPrintDocument` → `invokeDesktopCommand` → 桌面测试桥，执行真实引擎摘录／`read_doc_asset`（附件头与打印 BGRA 光栅）与生产适配器。仅运输、原生选择器与 Win32 打印对话框替换为固定沙箱探针；输出位置与打印模式只能从固定沙箱选择，验证写入内容、临时目录随 `doc_close` 清理及加密打印权限拦截。
@@ -27,6 +27,7 @@
 - `ipcEpubContract.test.ts` 调用真实 `epubClient` → `invokeDocumentAction` 与测试探针 `contract.read_doc_asset` → 真实无头引擎与 EPUB 查看器，覆盖 `epub.get_book_info`（非可选字段与 nullable 字段）、`epub.read_chapter`（线序跳转跳过非线性项、固定版式 `[width, height]` viewport tuple、`EpubChapterRoot` 可选属性及 wire 不含 HTML/CSS）、`omniview-epub://` 协议 `?ov=body`/`?ov=css` 与错误状态处理（`EpubChapterPartUnavailableError`）、`epub.search`（中文匹配、CFI、大小写/整词/单章/无效正则/预取消）与 `epub.resolve_cfi` 往返解析及畸形入参错误。
 - `ipcSystemContract.test.ts` 调用真实 `systemClient` → `invokeCoreCommand` → 真实无头引擎与独立 SQLite/凭据沙箱，覆盖 `prefs_get` / `prefs_set`（缺失/null/嵌套 Unicode/非有限数与 `undefined` 归一化及 `contract.restart_engine` 后持久化）、`entitlement_status` / `entitlement_apply_token` / `entitlement_clear_token`（RFC 8032 Ed25519 有效 Pro 签名凭证、重启恢复、离线宽限期 `ProAiAddon`、篡改/畸形拒签且保留旧权益、清除后恢复 `free`）、`ad_slot_config`（与 `ad_privacy_consent` 联动、引擎 `payload_ready: false` 与非 Tauri fallback `payload_ready: true` 的既有差异保留）以及畸形参数校验。
 - `ipcPluginContract.test.ts` 调用真实 `systemClient.pluginStatus` / `pluginInstall` → `invokeCoreCommand` → 真实无头引擎与 `PluginManager`，覆盖已安装（`omniview.viewer.pdfium` 含真实 SHA-256／ABI／版本）与未安装插件（nullable 字段）、本地可信包离线安装、`localSourceUri` 缺省与显式 `null` 在 `StaticBundled` 下的行为、坏 SHA 校验失败保留既有有效安装、未知插件拒绝、以及经 `systemClient.onEngineEvent` 消费 `plugin_download_progress` / `plugin_crashed` 事件。
+- `ipcDesktopSystemContract.test.ts` 调用真实 `systemClient` 10 个平台命令及 5 个 `on*` 事件订阅 → `invokeDesktopCommand` / `listenDesktopEvent` → 桌面沙箱桥与真实校验函数（`validate_external_url`、`resolve_reveal_target`、`picked_path_to_uri`、`take_launch_uri_slot`），覆盖单/多文件取消与失败、启动 URI 一次性消费、外部 URL 协议白名单、文件管理器揭示定位、窗口最小化/最大化切换/关闭清理/托盘隐藏门禁、本地化 `TrayLabels`、5 类 `DESKTOP_EVENTS` 载荷及 `unlisten` 隔离与非 Tauri fallback。
 
 ### 迁移进度
 
@@ -68,8 +69,9 @@
 | `prefs_get` / `prefs_set`（M7） | `prefs_get` 返回严格 `JsonValue | null`（不再放宽调用方泛型，消费端显式做运行时校验）；`prefs_set` 按 JSON 传输规则先归一化对象/`undefined`/非有限数再经 `{ key, value }` 写入 SQLite |
 | `entitlement_status` / `entitlement_apply_token` / `entitlement_clear_token` / `ad_slot_config`（M7） | 无参顶层命令在 `CoreCommandMap` 设为 `request: undefined`（单参调用）；`entitlement_apply_token` 使用 camelCase `{ tokenJson }` 校验 Ed25519 签名；`ad_slot_config` 联动 `ad_privacy_consent` 并保留与非 Tauri fallback 的既有 `payload_ready` 差异 |
 | `plugin_status` / `plugin_install`（M8） | camelCase `pluginId` 与可选/nullable `localSourceUri`；返回核心同源 `PluginStatus` 与 `PluginPolicy`（`version`/`abi_version`/`sha256` 必返 nullable）；离线校验 SHA-256 与不可变目录发布，失败保留既有安装；进度与崩溃事件复用 `EngineEvent` |
+| 文件入口 / 窗口 / 托盘 10 命令与 5 壳事件（M9） | `pick_file_uri`、`pick_file_uris`、`take_launch_file_uri`、`window_*` 使用 `request: undefined` 零参调用；`open_external_url` 仅放行 `http`/`https`/`mailto`；`reveal_in_file_manager` 解析 `file://`；`tray_set_labels` 同源 `TrayLabels`；5 类壳事件经 `DESKTOP_EVENTS` 与 `DesktopEventPayloadMap` 约束 |
 
-全部 18 个无头引擎/领域命令（通用文档、`provider_invoke`、M7 偏好/权益/赞助及 M8 插件管理）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）、图片 `doc_invoke` 的 2 个动作与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 3 个动作（M5）、EPUB `doc_invoke` 的全部 4 个动作（M6）及文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）现已迁移。待后续处理的是系统平台（10 个）与截图（15 个）顶层壳命令。Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道。普通前端界面状态不交给生成器。
+全部 18 个无头引擎/领域命令（通用文档、`provider_invoke`、M7 偏好/权益/赞助及 M8 插件管理）、文本 `doc_invoke` 的 18 个动作、PDF `doc_invoke` 的全部 10 个动作（M1 + M2）、图片 `doc_invoke` 的 2 个动作与 `image.prefetch`（M4）、Office `doc_invoke` 的全部 3 个动作（M5）、EPUB `doc_invoke` 的全部 4 个动作（M6）、文本摘录保存／PDF 附件与打印 4 个桌面命令（M3）及系统平台 10 个命令与 5 类壳事件（M9）现已迁移。待后续处理的是截图（15 个）顶层壳命令。Markdown HTML、图片预览／缩略图／瓦片、Office 嵌入媒体与 EPUB 章节正文／CSS／资源保持二进制资产通道。普通前端界面状态不交给生成器。
 
 ## 更新方式
 
@@ -84,7 +86,7 @@ pnpm --dir apps/desktop test
 
 先修改 Rust DTO，再显式生成并审阅 `.ts` 差异；生成产物与代码一起提交。`ipc:check` 不修文件，发现缺失、变更或遗留 `.ts` 产物会返回非零。比较时仅规范化 CRLF/LF，避免 Windows 换行造成假差异。`pnpm test` 先执行此检查，CI 和发布工作流沿用该命令；直接执行 `vitest` 只运行测试，不代替生成检查。
 
-`ipc:generate` / `ipc:check` 依次运行无头与桌面两个生成器。无头生成器拥有 `generated/` 顶层的 8 份产物，桌面生成器独立校验 `generated/desktop/` 中的 2 份产物（`text.ts`、`pdf.ts`）；任一失败都会阻断后续测试。桌面生成器需本机可构建桌面壳，但运行生成器不启动 GUI。
+`ipc:generate` / `ipc:check` 依次运行无头与桌面两个生成器。无头生成器拥有 `generated/` 顶层的 8 份产物，桌面生成器独立校验 `generated/desktop/` 中的 3 份产物（`text.ts`、`pdf.ts`、`system.ts`）；任一失败都会阻断后续测试。桌面生成器需本机可构建桌面壳，但运行生成器不启动 GUI。
 
 生成器自身的 lint 和无写入／漂移检测测试：
 
@@ -120,7 +122,14 @@ cargo test -p omniview-desktop --features ipc-contract
 - EPUB M6 校验：`EpubBookInfo`、`EpubSpineItem`、`EpubChapterMeta`、`EpubResolvedLocation`、`EpubSearchResponse` 均由 Rust 总是序列化，已补齐旧前端测试夹具缺失字段；仅 `EpubRootElement` 属性因 `skip_serializing_if = "Option::is_none"` 保持真正可选（不序列化 `null`）。`EpubChapterContent` 在 `types/epub.ts` 从生成的 `EpubChapterMeta` 组合 `{ html: string; css: string }`；`SearchArgs` 布尔选项可省略但不接受显式 `null`。
 - 偏好/权益/赞助 M7 校验：`systemClient.prefsGet` 收敛为 `Promise<JsonValue | null>`，已在 `App.tsx` 与 `SnapshotOverlayApp.tsx` 补齐运行时字符串／对象收窄，无再放宽调用方泛型；`CoreCommandMap` 对无参顶层命令使用 `request: undefined` 与单参调用；`ad_slot_config` 的桌面引擎行为（`payload_ready: false`）与浏览器独立运行 fallback（`payload_ready: true`）维持各自既有契约不变。
 - 插件管理 M8 校验：`PluginPolicy` 与 `PluginStatus` 均保留 `omniview-core` 来源（`omniview-plugin-host` 仅做重导出）；`plugin_install` 离线通过本地包与不可信文件测试 SHA-256 校验及旧版本保留逻辑，`plugin_download_progress` / `plugin_crashed` 继续共用 `EngineEvent` 通道。
+- 系统平台 M9 校验：`generated/desktop/system.ts` 为 `TrayLabels`、10 个平台命令及 5 类 `DESKTOP_EVENTS`（含 `EngineEvent` 与 `null` 载荷事件）的唯一来源；`ipcDesktopSystemContract.test.ts` 通过沙箱探针覆盖逻辑与校验函数，但不替代真实 OS 对话框、单实例拉起、拖拽与系统托盘的人工验收。
 - 该测试桥不启动 WebView，不验证 Tauri 的命令注册与宏参数提取；桌面打开／滚动的人工验收仍需执行。
+
+### 文件入口、窗口与托盘（M9）的人工验收
+
+1. 通过命令行参数或右键“打开方式”拉起（含单实例打开与窗口拖拽文件进入），确认文件打开正确且关闭重开不重复打开旧启动参数。
+2. 触发打开文件/多文件弹窗（含取消）、外链点击、在文件管理器中显示定位及标题栏最小化/最大化/还原，确认行为符合系统预期。
+3. 开启托盘常驻时点关闭按钮，确认保存阅读状态后隐藏进托盘；切换界面语言确认原生托盘菜单与提示实时更新；从托盘点击“退出”确认优雅释放并结束进程。
 
 ### 插件状态与安装（M8）的人工验收
 

@@ -23,13 +23,7 @@ export type {
   RecentFileSummary,
 } from '../generated/core';
 
-/** Tray icon texts in the active language; the desktop shell holds no dictionaries. */
-export interface TrayLabels {
-  tooltip: string;
-  open: string;
-  snapshot: string;
-  quit: string;
-}
+export type { TrayLabels } from '../generated/desktop/system';
 
 export interface AppErrorPayload {
   code: string;

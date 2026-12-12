@@ -18,7 +18,10 @@ use omniview_wiring::create_desktop_engine;
 use shell::{
     is_allowed_webview_url, launch_external_url, normalize_arg_to_uri, resolve_launch_uri,
 };
-use state::{AppState, SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL};
+use state::{
+    AppState, EVENT_CLOSE_REQUESTED, EVENT_DRAG_STATE, EVENT_OPEN_EXTERNAL_URI,
+    SNAPSHOT_HOTKEY_PREF_KEY, SNAPSHOT_OVERLAY_LABEL,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,7 +47,7 @@ pub fn run() {
             tray::show_main_window(app);
             for arg in argv.iter().skip(1) {
                 if let Some(uri) = normalize_arg_to_uri(arg) {
-                    let _ = app.emit("omniview://open-external-uri", uri);
+                    let _ = app.emit(EVENT_OPEN_EXTERNAL_URI, uri);
                 }
             }
         }))
@@ -61,22 +64,22 @@ pub fn run() {
                 }
                 if !state.allow_close.load(Ordering::SeqCst) {
                     api.prevent_close();
-                    let _ = window.emit("omniview://close-requested", ());
+                    let _ = window.emit(EVENT_CLOSE_REQUESTED, ());
                 }
             }
             tauri::WindowEvent::DragDrop(dd_event) => match dd_event {
                 tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
-                    let _ = window.emit("omniview://drag-state", true);
+                    let _ = window.emit(EVENT_DRAG_STATE, true);
                 }
                 tauri::DragDropEvent::Leave => {
-                    let _ = window.emit("omniview://drag-state", false);
+                    let _ = window.emit(EVENT_DRAG_STATE, false);
                 }
                 tauri::DragDropEvent::Drop { paths, .. } => {
-                    let _ = window.emit("omniview://drag-state", false);
+                    let _ = window.emit(EVENT_DRAG_STATE, false);
                     for path in paths {
                         if path.is_file() {
                             if let Ok(uri) = uri_from_local_path(path) {
-                                let _ = window.emit("omniview://open-external-uri", uri.as_str());
+                                let _ = window.emit(EVENT_OPEN_EXTERNAL_URI, uri.as_str());
                             }
                         }
                     }

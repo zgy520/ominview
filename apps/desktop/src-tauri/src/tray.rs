@@ -4,7 +4,7 @@
 //! hands them over through `tray_set_labels`; the first call creates the icon.
 
 use crate::commands::snapshot::launch_system_snapshot_overlay;
-use crate::state::{release_shell_resources, MAIN_WINDOW_LABEL};
+use crate::state::{release_shell_resources, EVENT_QUIT_REQUESTED, MAIN_WINDOW_LABEL};
 use omniview_core::AppError;
 use serde::Deserialize;
 use std::time::Duration;
@@ -16,7 +16,6 @@ const TRAY_ID: &str = "omniview-tray";
 const MENU_OPEN: &str = "tray-open";
 const MENU_SNAPSHOT: &str = "tray-snapshot";
 const MENU_QUIT: &str = "tray-quit";
-const QUIT_REQUESTED_EVENT: &str = "omniview://quit-requested";
 
 /// How long the frontend gets to save reading state after "Quit" before the shell exits anyway.
 const QUIT_WATCHDOG: Duration = Duration::from_secs(2);
@@ -25,6 +24,7 @@ const MENU_FADE_OUT: Duration = Duration::from_millis(250);
 
 /// Tray texts, already rendered in the active language by the frontend.
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS, serde::Serialize))]
 pub(crate) struct TrayLabels {
     pub(crate) tooltip: String,
     pub(crate) open: String,
@@ -124,7 +124,7 @@ fn capture_from_tray(app: AppHandle) {
 /// Asks the frontend to save reading state and call `window_close`. The watchdog covers a
 /// WebView that can no longer answer, so "Quit" always ends the process.
 fn request_quit(app: &AppHandle) {
-    let _ = app.emit_to(MAIN_WINDOW_LABEL, QUIT_REQUESTED_EVENT, ());
+    let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_QUIT_REQUESTED, ());
     let app = app.clone();
     let _ = std::thread::Builder::new()
         .name("omniview-quit-watchdog".to_string())

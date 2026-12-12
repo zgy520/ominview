@@ -3,13 +3,15 @@ import type { ImageActionMap, ImageProviderActionMap } from '../generated/image'
 import type { OfficeActionMap } from '../generated/office';
 import type { PdfActionMap } from '../generated/pdf';
 import type { TextActionMap } from '../generated/text';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, type InvokeArgs } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { DesktopPdfCommandMap } from '../generated/desktop/pdf';
+import type { DesktopEventPayloadMap, DesktopSystemCommandMap } from '../generated/desktop/system';
 import type { DesktopTextCommandMap } from '../generated/desktop/text';
 import type { TextInsightsActionMap } from '../generated/insights';
 import { docClient } from './docClient';
 
-type DesktopCommandMap = DesktopTextCommandMap & DesktopPdfCommandMap;
+type DesktopCommandMap = DesktopTextCommandMap & DesktopPdfCommandMap & DesktopSystemCommandMap;
 type DocumentActionMap = TextActionMap &
   TextInsightsActionMap &
   PdfActionMap &
@@ -23,9 +25,23 @@ type ProviderActionMap = {
 /** Native shell commands have their own Rust-owned contract and keep flat IPC arguments. */
 export function invokeDesktopCommand<K extends keyof DesktopCommandMap>(
   command: K,
-  args: DesktopCommandMap[K]['request'],
+  ...rest: DesktopCommandMap[K]['request'] extends undefined
+    ? [args?: undefined]
+    : [args: DesktopCommandMap[K]['request']]
 ): Promise<DesktopCommandMap[K]['response']> {
-  return invoke<DesktopCommandMap[K]['response']>(command, args);
+  return rest.length === 0
+    ? invoke<DesktopCommandMap[K]['response']>(command)
+    : invoke<DesktopCommandMap[K]['response']>(command, rest[0] as InvokeArgs | undefined);
+}
+
+/** Typed subscription to desktop shell events emitted by Rust. */
+export function listenDesktopEvent<K extends keyof DesktopEventPayloadMap>(
+  event: K,
+  handler: (payload: DesktopEventPayloadMap[K]) => void,
+): Promise<UnlistenFn> {
+  return listen<DesktopEventPayloadMap[K]>(event, (e) => {
+    handler(e.payload);
+  });
 }
 
 /** Actions migrated to the Rust-owned contract. The action selects both payload and result. */

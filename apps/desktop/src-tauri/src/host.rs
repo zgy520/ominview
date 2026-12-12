@@ -226,7 +226,7 @@ impl TauriEventSink {
 
 impl EventSink for TauriEventSink {
     fn emit(&self, event: EngineEvent) {
-        let _ = self.app.emit("omniview://engine-event", event);
+        let _ = self.app.emit(crate::state::EVENT_ENGINE_EVENT, event);
     }
 }
 

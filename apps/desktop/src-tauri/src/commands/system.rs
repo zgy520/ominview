@@ -7,8 +7,81 @@ use omniview_engine::{
     PrefsSetArgs,
 };
 use omniview_vfs::uri_from_local_path;
+use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
+
+#[cfg(feature = "ipc-contract")]
+pub(crate) const PICK_FILE_URI_COMMAND: &str = "pick_file_uri";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const PICK_FILE_URIS_COMMAND: &str = "pick_file_uris";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const TAKE_LAUNCH_FILE_URI_COMMAND: &str = "take_launch_file_uri";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const WINDOW_MINIMIZE_COMMAND: &str = "window_minimize";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const WINDOW_TOGGLE_MAXIMIZE_COMMAND: &str = "window_toggle_maximize";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const WINDOW_CLOSE_COMMAND: &str = "window_close";
+#[cfg(feature = "ipc-contract")]
+pub(crate) const WINDOW_HIDE_TO_TRAY_COMMAND: &str = "window_hide_to_tray";
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct OpenExternalUrlArgs {
+    pub url: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl OpenExternalUrlArgs {
+    pub const COMMAND: &'static str = "open_external_url";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct RevealInFileManagerArgs {
+    pub uri: String,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl RevealInFileManagerArgs {
+    pub const COMMAND: &'static str = "reveal_in_file_manager";
+}
+
+#[cfg(feature = "ipc-contract")]
+#[derive(Debug, Clone, serde::Deserialize, ts_rs::TS)]
+pub(crate) struct TraySetLabelsArgs {
+    pub labels: TrayLabels,
+}
+
+#[cfg(feature = "ipc-contract")]
+impl TraySetLabelsArgs {
+    pub const COMMAND: &'static str = "tray_set_labels";
+}
+
+pub(crate) fn picked_path_to_uri(picked: Option<PathBuf>) -> Result<Option<String>, AppError> {
+    match picked {
+        Some(os_path) => Ok(Some(uri_from_local_path(&os_path)?.as_str().to_string())),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn picked_paths_to_uris(picked: Option<Vec<PathBuf>>) -> Vec<String> {
+    let mut uris = Vec::new();
+    if let Some(files) = picked {
+        for os_path in files {
+            if let Ok(uri) = uri_from_local_path(&os_path) {
+                uris.push(uri.as_str().to_string());
+            }
+        }
+    }
+    uris
+}
+
+pub(crate) fn take_launch_uri_slot(slot: &Mutex<Option<String>>) -> Option<String> {
+    slot.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
 
 #[tauri::command]
 pub(crate) async fn plugin_status(
@@ -91,17 +164,15 @@ pub(crate) fn ad_slot_config(state: State<'_, AppState>) -> AdSlotConfig {
 #[tauri::command]
 pub(crate) async fn pick_file_uri(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let picked = app.dialog().file().blocking_pick_file();
-        match picked {
-            Some(file_path) => {
-                let os_path = file_path
+        let picked = match app.dialog().file().blocking_pick_file() {
+            Some(file_path) => Some(
+                file_path
                     .into_path()
-                    .map_err(|e| AppError::internal(format!("dialog path: {e}")))?;
-                let uri = uri_from_local_path(&os_path)?;
-                Ok(Some(uri.as_str().to_string()))
-            }
-            None => Ok(None),
-        }
+                    .map_err(|e| AppError::internal(format!("dialog path: {e}")))?,
+            ),
+            None => None,
+        };
+        picked_path_to_uri(picked)
     })
     .await
     .map_err(|e| AppError::internal(format!("task join: {e}")))?
@@ -111,18 +182,13 @@ pub(crate) async fn pick_file_uri(app: tauri::AppHandle) -> Result<Option<String
 #[tauri::command]
 pub(crate) async fn pick_file_uris(app: tauri::AppHandle) -> Result<Vec<String>, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let picked = app.dialog().file().blocking_pick_files();
-        let mut uris = Vec::new();
-        if let Some(files) = picked {
-            for file_path in files {
-                if let Ok(os_path) = file_path.into_path() {
-                    if let Ok(uri) = uri_from_local_path(&os_path) {
-                        uris.push(uri.as_str().to_string());
-                    }
-                }
-            }
-        }
-        Ok(uris)
+        let picked = app.dialog().file().blocking_pick_files().map(|files| {
+            files
+                .into_iter()
+                .filter_map(|file_path| file_path.into_path().ok())
+                .collect::<Vec<_>>()
+        });
+        Ok(picked_paths_to_uris(picked))
     })
     .await
     .map_err(|e| AppError::internal(format!("task join: {e}")))?
@@ -131,11 +197,7 @@ pub(crate) async fn pick_file_uris(app: tauri::AppHandle) -> Result<Vec<String>,
 /// Returns and consumes the initial file URI passed via CLI / OS "Open with", if any.
 #[tauri::command]
 pub(crate) fn take_launch_file_uri(state: State<'_, AppState>) -> Option<String> {
-    state
-        .launch_uri
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take()
+    take_launch_uri_slot(&state.launch_uri)
 }
 
 /// Opens validated external `http`/`https`/`mailto` URLs in the system default browser/handler.

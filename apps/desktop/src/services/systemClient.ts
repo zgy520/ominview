@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { type UnlistenFn } from '@tauri-apps/api/event';
 import { CORE_COMMANDS, type JsonValue } from '../generated/core';
+import { DESKTOP_EVENTS, DESKTOP_SYSTEM_COMMANDS } from '../generated/desktop/system';
 import type {
   AdSlotConfig,
   EngineEventPayload,
@@ -8,60 +8,61 @@ import type {
   PluginStatus,
   TrayLabels,
 } from '../types/core';
+import { invokeDesktopCommand, listenDesktopEvent } from './contractClient';
 import { invokeCoreCommand } from './coreContractClient';
 import { isTauriRuntime } from './transport';
 
 export const systemClient = {
   async takeLaunchFileUri(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<string | null>('take_launch_file_uri');
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.takeLaunchFileUri);
   },
 
   async pickFileUri(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
-    return invoke<string | null>('pick_file_uri');
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.pickFileUri);
   },
 
   async pickFileUris(): Promise<string[]> {
     if (!isTauriRuntime()) return [];
-    return invoke<string[]>('pick_file_uris');
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.pickFileUris);
   },
 
   async openExternalUrl(url: string): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('open_external_url', { url });
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.openExternalUrl, { url });
   },
 
   async revealInFileManager(uri: string): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('reveal_in_file_manager', { uri });
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.revealInFileManager, { uri });
   },
 
   async windowMinimize(): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('window_minimize');
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowMinimize);
   },
 
   async windowToggleMaximize(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
-    return invoke<boolean>('window_toggle_maximize');
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowToggleMaximize);
   },
 
   async windowClose(): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('window_close');
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowClose);
   },
 
   /** Hides the main window to the system tray. `false` means there is no tray to hide to. */
   async windowHideToTray(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
-    return invoke<boolean>('window_hide_to_tray');
+    return invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.windowHideToTray);
   },
 
   /** Creates the tray icon on the first call and sets its texts on every call. */
   async traySetLabels(labels: TrayLabels): Promise<void> {
     if (!isTauriRuntime()) return;
-    await invoke('tray_set_labels', { labels });
+    await invokeDesktopCommand(DESKTOP_SYSTEM_COMMANDS.traySetLabels, { labels });
   },
 
   async pluginStatus(pluginId: string): Promise<PluginStatus> {
@@ -112,8 +113,8 @@ export const systemClient = {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen<string>('omniview://open-external-uri', (e) => {
-      handler(e.payload);
+    return listenDesktopEvent(DESKTOP_EVENTS.openExternalUri, (uri) => {
+      handler(uri);
     });
   },
 
@@ -121,8 +122,8 @@ export const systemClient = {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen<boolean>('omniview://drag-state', (e) => {
-      handler(Boolean(e.payload));
+    return listenDesktopEvent(DESKTOP_EVENTS.dragState, (dragging) => {
+      handler(Boolean(dragging));
     });
   },
 
@@ -130,8 +131,8 @@ export const systemClient = {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen<EngineEventPayload>('omniview://engine-event', (e) => {
-      handler(e.payload);
+    return listenDesktopEvent(DESKTOP_EVENTS.engineEvent, (event) => {
+      handler(event);
     });
   },
 
@@ -139,7 +140,7 @@ export const systemClient = {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen('omniview://close-requested', () => {
+    return listenDesktopEvent(DESKTOP_EVENTS.closeRequested, () => {
       handler();
     });
   },
@@ -149,7 +150,7 @@ export const systemClient = {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen('omniview://quit-requested', () => {
+    return listenDesktopEvent(DESKTOP_EVENTS.quitRequested, () => {
       handler();
     });
   },

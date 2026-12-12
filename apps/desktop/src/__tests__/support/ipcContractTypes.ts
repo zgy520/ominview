@@ -1,6 +1,13 @@
-import { invokeDesktopCommand, invokeDocumentAction, invokeProviderAction } from '../../services/contractClient';
+import { invokeDesktopCommand, invokeDocumentAction, invokeProviderAction, listenDesktopEvent } from '../../services/contractClient';
 import { invokeCoreCommand } from '../../services/coreContractClient';
 import type { DesktopPdfCommandMap, PdfAttachmentArgs, PdfPrintDocumentArgs, PdfPrintResult } from '../../generated/desktop/pdf';
+import type {
+  DesktopSystemCommandMap,
+  OpenExternalUrlArgs,
+  RevealInFileManagerArgs,
+  TrayLabels,
+  TraySetLabelsArgs,
+} from '../../generated/desktop/system';
 import type { TextSaveExcerptArgs, TextSaveExcerptResponse } from '../../generated/desktop/text';
 import type {
   AdSlotConfig,
@@ -441,4 +448,67 @@ export function checkPluginContractTypes(status: PluginStatus): void {
   const badPolicy: PluginStatus = { ...status, policy: 'remote_eval' };
   void st; void installedOmitted; void installedNull; void installedUri;
   void missingVersion; void missingAbi; void missingSha; void badPolicy;
+}
+
+export function checkDesktopSystemContractTypes(labels: TrayLabels): void {
+  const _mapCheck: keyof DesktopSystemCommandMap = 'tray_set_labels';
+  const picked: Promise<string | null> = invokeDesktopCommand('pick_file_uri');
+  const pickedMany: Promise<string[]> = invokeDesktopCommand('pick_file_uris');
+  const launchUri: Promise<string | null> = invokeDesktopCommand('take_launch_file_uri');
+  const openedExt: Promise<null> = invokeDesktopCommand('open_external_url', {
+    url: 'https://omniview.dev',
+  });
+  const revealed: Promise<null> = invokeDesktopCommand('reveal_in_file_manager', {
+    uri: 'file:///C:/doc.pdf',
+  });
+  const minimized: Promise<null> = invokeDesktopCommand('window_minimize');
+  const maximized: Promise<boolean> = invokeDesktopCommand('window_toggle_maximize');
+  const closed: Promise<null> = invokeDesktopCommand('window_close');
+  const hidden: Promise<boolean> = invokeDesktopCommand('window_hide_to_tray');
+  const setLabels: Promise<null> = invokeDesktopCommand('tray_set_labels', { labels });
+  const extArgs: OpenExternalUrlArgs = { url: 'mailto:hi@omniview.dev' };
+  const revArgs: RevealInFileManagerArgs = { uri: 'file:///C:/doc.pdf' };
+  const trayArgs: TraySetLabelsArgs = { labels };
+
+  void listenDesktopEvent('omniview://open-external-uri', (uri) => {
+    const _u: string = uri;
+    void _u;
+  });
+  void listenDesktopEvent('omniview://drag-state', (dragging) => {
+    const _d: boolean = dragging;
+    void _d;
+  });
+  void listenDesktopEvent('omniview://close-requested', (payload) => {
+    const _n: null = payload;
+    void _n;
+  });
+  void listenDesktopEvent('omniview://quit-requested', (payload) => {
+    const _n: null = payload;
+    void _n;
+  });
+
+  // @ts-expect-error zero-argument desktop commands reject arguments
+  invokeDesktopCommand('pick_file_uri', {});
+  // @ts-expect-error zero-argument desktop commands reject null
+  invokeDesktopCommand('window_hide_to_tray', null);
+  // @ts-expect-error open_external_url requires url field
+  invokeDesktopCommand('open_external_url', {});
+  // @ts-expect-error reveal_in_file_manager uri cannot be null
+  invokeDesktopCommand('reveal_in_file_manager', { uri: null });
+  // @ts-expect-error TrayLabels fields are all required
+  invokeDesktopCommand('tray_set_labels', { labels: { tooltip: 'OmniView' } });
+  // @ts-expect-error desktop event channels are a closed generated union
+  void listenDesktopEvent('omniview://unknown-event', () => {});
+  // @ts-expect-error drag-state payload is boolean, not string
+  void listenDesktopEvent('omniview://drag-state', (dragging: string) => {
+    void dragging;
+  });
+  // @ts-expect-error close-requested emits null, not a string payload
+  void listenDesktopEvent('omniview://close-requested', (payload: string) => {
+    void payload;
+  });
+
+  void _mapCheck; void picked; void pickedMany; void launchUri;
+  void openedExt; void revealed; void minimized; void maximized;
+  void closed; void hidden; void setLabels; void extArgs; void revArgs; void trayArgs;
 }
