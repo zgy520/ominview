@@ -13,10 +13,12 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 const MAX_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_GLOBAL_RENDER_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_BITMAP_DIM_F: f32 = 4096.0;
 const MAX_TEXT_CACHE_PAGES: usize = 64;
 const MAX_CONTENT_BOX_CACHE_PAGES: usize = 256;
 const MAX_LINKS_CACHE_PAGES: usize = 128;
@@ -363,15 +365,59 @@ impl PagePngLruCache {
     }
 }
 
-/// Shared multi-tab PDF page render LRU cache enforcing a global memory budget across all open PDFs.
+enum InFlightState {
+    Running,
+    Done(Result<(Arc<[u8]>, &'static str), AppError>),
+}
+
+struct InFlightRender {
+    state: Mutex<InFlightState>,
+    cvar: Condvar,
+}
+
+enum SingleFlightTicket {
+    Leader(Arc<InFlightRender>),
+    Follower(Arc<InFlightRender>),
+}
+
+struct InFlightGuard<'a> {
+    cache: &'a GlobalPdfRenderCache,
+    key: GlobalRenderKey,
+    slot: Arc<InFlightRender>,
+    completed: bool,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn complete(mut self, result: Result<(Arc<[u8]>, &'static str), AppError>) {
+        self.completed = true;
+        self.cache.finish_in_flight(self.key, &self.slot, result);
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.cache.finish_in_flight(
+                self.key,
+                &self.slot,
+                Err(AppError::internal("render_aborted")),
+            );
+        }
+    }
+}
+
+/// Shared multi-tab PDF page render LRU cache enforcing a global memory budget across all open PDFs,
+/// with per-key in-flight single-flight deduplication.
 pub struct GlobalPdfRenderCache {
     inner: Mutex<PagePngLruCache>,
+    in_flight: Mutex<HashMap<GlobalRenderKey, Arc<InFlightRender>>>,
 }
 
 impl GlobalPdfRenderCache {
     pub fn new(budget_bytes: usize) -> Self {
         Self {
             inner: Mutex::new(PagePngLruCache::new(budget_bytes)),
+            in_flight: Mutex::new(HashMap::new()),
         }
     }
 
@@ -399,6 +445,10 @@ impl GlobalPdfRenderCache {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .evict_session(session_id);
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k, _| k.session_id != session_id);
     }
 
     fn contains(&self, key: GlobalRenderKey) -> bool {
@@ -406,6 +456,16 @@ impl GlobalPdfRenderCache {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .contains(key)
+    }
+
+    fn is_cached_or_in_flight(&self, key: GlobalRenderKey) -> bool {
+        if self.contains(key) {
+            return true;
+        }
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(&key)
     }
 
     fn get(&self, key: GlobalRenderKey) -> Option<(Arc<[u8]>, &'static str)> {
@@ -420,6 +480,111 @@ impl GlobalPdfRenderCache {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key, bytes, mime);
+    }
+
+    fn begin_or_join(&self, key: GlobalRenderKey) -> SingleFlightTicket {
+        let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = map.get(&key) {
+            return SingleFlightTicket::Follower(Arc::clone(existing));
+        }
+        let slot = Arc::new(InFlightRender {
+            state: Mutex::new(InFlightState::Running),
+            cvar: Condvar::new(),
+        });
+        map.insert(key, Arc::clone(&slot));
+        SingleFlightTicket::Leader(slot)
+    }
+
+    fn finish_in_flight(
+        &self,
+        key: GlobalRenderKey,
+        slot: &Arc<InFlightRender>,
+        result: Result<(Arc<[u8]>, &'static str), AppError>,
+    ) {
+        {
+            let mut map = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cur) = map.get(&key) {
+                if Arc::ptr_eq(cur, slot) {
+                    map.remove(&key);
+                }
+            }
+        }
+        {
+            let mut st = slot.state.lock().unwrap_or_else(|p| p.into_inner());
+            *st = InFlightState::Done(result);
+        }
+        slot.cvar.notify_all();
+    }
+
+    fn get_or_render_with<F>(
+        &self,
+        key: GlobalRenderKey,
+        cancel: &CancelToken,
+        render_fn: F,
+    ) -> Result<(Arc<[u8]>, &'static str), AppError>
+    where
+        F: Fn() -> Result<(Vec<u8>, &'static str), AppError>,
+    {
+        loop {
+            if cancel.is_cancelled() {
+                return Err(AppError::internal("cancelled"));
+            }
+            if let Some((hit_bytes, hit_mime)) = self.get(key) {
+                return Ok((hit_bytes, hit_mime));
+            }
+            match self.begin_or_join(key) {
+                SingleFlightTicket::Leader(slot) => {
+                    let guard = InFlightGuard {
+                        cache: self,
+                        key,
+                        slot: Arc::clone(&slot),
+                        completed: false,
+                    };
+                    let outcome = match render_fn() {
+                        Ok((encoded_vec, mime)) => {
+                            let encoded: Arc<[u8]> = Arc::from(encoded_vec);
+                            self.insert(key, Arc::clone(&encoded), mime);
+                            Ok((encoded, mime))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    guard.complete(outcome.clone());
+                    return outcome;
+                }
+                SingleFlightTicket::Follower(slot) => {
+                    let mut st = slot.state.lock().unwrap_or_else(|p| p.into_inner());
+                    let retry_after_leader_cancel = loop {
+                        match &*st {
+                            InFlightState::Done(res) => {
+                                let is_leader_cancel = res.as_ref().is_err_and(|e| {
+                                    e.params
+                                        .get("detail")
+                                        .and_then(|v| v.as_str())
+                                        .is_some_and(|d| d == "cancelled" || d == "render_aborted")
+                                });
+                                if is_leader_cancel && !cancel.is_cancelled() {
+                                    break true;
+                                }
+                                return res.clone();
+                            }
+                            InFlightState::Running => {
+                                if cancel.is_cancelled() {
+                                    return Err(AppError::internal("cancelled"));
+                                }
+                                let (next, _) = slot
+                                    .cvar
+                                    .wait_timeout(st, Duration::from_millis(15))
+                                    .unwrap_or_else(|p| p.into_inner());
+                                st = next;
+                            }
+                        }
+                    };
+                    if retry_after_leader_cancel {
+                        continue;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -487,6 +652,7 @@ pub struct PdfViewerSession {
     stream_threshold_bytes: u64,
     state: Mutex<PdfState>,
     info_cache: Mutex<Option<PdfDocumentInfo>>,
+    info_build_lock: Mutex<()>,
     render_cache: Arc<GlobalPdfRenderCache>,
     text_cache: Mutex<BoundedPageLru<Vec<PdfTextSpan>>>,
     content_box_cache: Mutex<BoundedPageLru<PdfContentBox>>,
@@ -627,6 +793,7 @@ impl PdfViewerSession {
             stream_threshold_bytes,
             state: Mutex::new(initial_state),
             info_cache: Mutex::new(None),
+            info_build_lock: Mutex::new(()),
             render_cache,
             text_cache: Mutex::new(BoundedPageLru::new(MAX_TEXT_CACHE_PAGES)),
             content_box_cache: Mutex::new(BoundedPageLru::new(MAX_CONTENT_BOX_CACHE_PAGES)),
@@ -801,8 +968,20 @@ impl PdfViewerSession {
             }
         }
 
+        // Single-flight info construction so concurrent callers share one full scan.
+        let _build_guard = self
+            .info_build_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        {
+            let cached = self.info_cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(info) = cached.as_ref() {
+                return Ok(info.clone());
+            }
+        }
+
         let pages = doc_opt.page_metrics()?;
-        let outline = doc_opt.outline()?;
+        let outline = doc_opt.outline_with_metrics(&pages)?;
         let attachments = doc_opt.list_attachments().unwrap_or_default();
         let mut metadata = doc_opt.metadata()?;
         if *self.was_encrypted.lock().unwrap_or_else(|p| p.into_inner()) {
@@ -842,20 +1021,42 @@ impl PdfViewerSession {
         }
     }
 
-    fn build_render_key(req: PdfRenderRequest) -> RenderKey {
+    fn build_render_key_with_page_dims(
+        req: PdfRenderRequest,
+        page_max_dim_pt: Option<f32>,
+    ) -> RenderKey {
         let max_scale = if req.crop.is_some() { 8.0 } else { 4.0 };
+        let mut effective_scale = req.scale.clamp(0.2, max_scale);
+        if req.crop.is_none() {
+            if let Some(max_pt) = page_max_dim_pt {
+                if max_pt > 1.0 {
+                    let max_dim_scale = MAX_BITMAP_DIM_F / max_pt;
+                    effective_scale = effective_scale.min(max_dim_scale).max(0.2);
+                }
+            }
+        }
         RenderKey {
             page_index: req.page_index,
-            scale_milli: (req.scale.clamp(0.2, max_scale) * 1000.0).round() as u32,
+            scale_milli: (effective_scale * 1000.0).round() as u32,
             rotation_code: normalize_rotation_code(req.rotation_deg) as u8,
             crop: req.crop.map(QuantizedCrop::from_crop),
         }
     }
 
     fn global_render_key(&self, req: PdfRenderRequest) -> GlobalRenderKey {
+        let page_max_dim_pt = if req.crop.is_none() {
+            self.info_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .and_then(|info| info.pages.get(req.page_index as usize))
+                .map(|m| m.width_pt.max(m.height_pt))
+        } else {
+            None
+        };
         GlobalRenderKey {
             session_id: self.session_id,
-            key: Self::build_render_key(req),
+            key: Self::build_render_key_with_page_dims(req, page_max_dim_pt),
         }
     }
 
@@ -893,18 +1094,16 @@ impl PdfViewerSession {
         }
 
         let doc = self.get_ready_doc()?;
-        let (encoded_vec, mime) = doc.render_page_encoded(
-            req.page_index,
-            req.scale,
-            req.rotation_deg,
-            req.crop,
-            req.priority,
-            cancel,
-        )?;
-        let encoded: Arc<[u8]> = Arc::from(encoded_vec);
-
-        self.render_cache.insert(key, Arc::clone(&encoded), mime);
-        Ok((encoded, mime))
+        self.render_cache.get_or_render_with(key, cancel, || {
+            doc.render_page_encoded(
+                req.page_index,
+                req.scale,
+                req.rotation_deg,
+                req.crop,
+                req.priority,
+                cancel,
+            )
+        })
     }
 
     /// Cancels any previous prefetch batch for this session and returns a fresh token.
@@ -942,25 +1141,25 @@ impl PdfViewerSession {
             }
             let req = PdfRenderRequest {
                 page_index,
-                scale: scale.clamp(0.2, 3.0),
+                scale: scale.clamp(0.2, 4.0),
                 rotation_deg,
                 crop: None,
                 priority: RenderPriority::Normal,
             };
             let key = self.global_render_key(req);
-            if self.render_cache.contains(key) {
+            if self.render_cache.is_cached_or_in_flight(key) {
                 continue;
             }
-            if let Ok((encoded_vec, mime)) = doc.render_page_encoded(
-                req.page_index,
-                req.scale,
-                req.rotation_deg,
-                None,
-                RenderPriority::Normal,
-                cancel,
-            ) {
-                self.render_cache.insert(key, Arc::from(encoded_vec), mime);
-            }
+            let _ = self.render_cache.get_or_render_with(key, cancel, || {
+                doc.render_page_encoded(
+                    req.page_index,
+                    req.scale,
+                    req.rotation_deg,
+                    None,
+                    RenderPriority::Normal,
+                    cancel,
+                )
+            });
         }
     }
 
@@ -1008,8 +1207,16 @@ impl PdfViewerSession {
                 return Ok(Arc::clone(ctx));
             }
         }
+        // Populate via single-flight info() first so we never duplicate page_metrics + outline scans.
+        let _ = self.info();
+        {
+            let guard = self.link_context.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(ctx) = &*guard {
+                return Ok(Arc::clone(ctx));
+            }
+        }
         let pages = doc.page_metrics()?;
-        let outline = doc.outline()?;
+        let outline = doc.outline_with_metrics(&pages)?;
         let built = Arc::new(DocumentLinkContext::from_outline(
             &outline,
             pages.len() as u32,
@@ -2668,5 +2875,150 @@ mod tests {
             .expect("search");
         assert_eq!(search_res.total_matches, 0);
         assert!(search_res.scanned_no_text);
+    }
+
+    #[test]
+    fn single_flight_deduplicates_concurrent_renders_and_retries_after_leader_cancel() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = Arc::new(GlobalPdfRenderCache::new(1024 * 1024));
+        let key = GlobalRenderKey {
+            session_id: 99,
+            key: PdfViewerSession::build_render_key_with_page_dims(
+                PdfRenderRequest {
+                    page_index: 0,
+                    scale: 1.5,
+                    rotation_deg: 0,
+                    crop: None,
+                    priority: RenderPriority::High,
+                },
+                None,
+            ),
+        };
+
+        // 1) Concurrent non-cancelled callers share a single render execution.
+        let render_calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let c1 = Arc::clone(&cache);
+        let calls1 = Arc::clone(&render_calls);
+        let b1 = Arc::clone(&entered);
+        let t1 = std::thread::spawn(move || {
+            c1.get_or_render_with(key, &CancelToken::new(), || {
+                calls1.fetch_add(1, Ordering::SeqCst);
+                b1.wait();
+                std::thread::sleep(Duration::from_millis(30));
+                Ok((vec![1, 2, 3, 4], "image/png"))
+            })
+        });
+
+        let c2 = Arc::clone(&cache);
+        let calls2 = Arc::clone(&render_calls);
+        let b2 = Arc::clone(&entered);
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            c2.get_or_render_with(key, &CancelToken::new(), || {
+                calls2.fetch_add(1, Ordering::SeqCst);
+                Ok((vec![9, 9, 9], "image/png"))
+            })
+        });
+
+        let (b_a, m_a) = t1.join().unwrap().unwrap();
+        let (b_b, m_b) = t2.join().unwrap().unwrap();
+        assert_eq!(render_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(m_a, "image/png");
+        assert_eq!(m_b, "image/png");
+        assert_eq!(&*b_a, &[1, 2, 3, 4]);
+        assert_eq!(&*b_b, &[1, 2, 3, 4]);
+
+        // 2) If leader is cancelled, non-cancelled follower retries cleanly instead of failing.
+        let key2 = GlobalRenderKey {
+            session_id: 100,
+            ..key
+        };
+        let leader_cancel = CancelToken::new();
+        let lc_clone = leader_cancel.clone();
+        let entered2 = Arc::new(std::sync::Barrier::new(2));
+        let e2_a = Arc::clone(&entered2);
+        let cache_l = Arc::clone(&cache);
+        let t_leader = std::thread::spawn(move || {
+            cache_l.get_or_render_with(key2, &lc_clone, || {
+                e2_a.wait();
+                std::thread::sleep(Duration::from_millis(25));
+                Err(AppError::internal("cancelled"))
+            })
+        });
+
+        let cache_f = Arc::clone(&cache);
+        let e2_b = Arc::clone(&entered2);
+        let t_follower = std::thread::spawn(move || {
+            e2_b.wait();
+            std::thread::sleep(Duration::from_millis(5));
+            leader_cancel.cancel();
+            cache_f.get_or_render_with(key2, &CancelToken::new(), || {
+                Ok((vec![7, 8, 9], "image/jpeg"))
+            })
+        });
+
+        assert!(t_leader.join().unwrap().is_err());
+        let (f_bytes, f_mime) = t_follower.join().unwrap().unwrap();
+        assert_eq!(f_mime, "image/jpeg");
+        assert_eq!(&*f_bytes, &[7, 8, 9]);
+    }
+
+    #[test]
+    fn canonical_render_key_deduplicates_oversized_pages_and_aligns_high_scale_prefetch() {
+        // Oversized 5000x7000 pt CAD page clamps at 4096 / 7000 ≈ 0.585x,
+        // so 1.5x, 2.5x, and 4.0x must all share the exact same canonical RenderKey.
+        let make_req = |scale: f32| PdfRenderRequest {
+            page_index: 0,
+            scale,
+            rotation_deg: 0,
+            crop: None,
+            priority: RenderPriority::High,
+        };
+        let k1 = PdfViewerSession::build_render_key_with_page_dims(make_req(1.5), Some(7000.0));
+        let k2 = PdfViewerSession::build_render_key_with_page_dims(make_req(2.5), Some(7000.0));
+        let k3 = PdfViewerSession::build_render_key_with_page_dims(make_req(4.0), Some(7000.0));
+        assert_eq!(k1, k2);
+        assert_eq!(k2, k3);
+
+        // Normal A4 (792 pt) keeps distinct scales up to 4.0x.
+        let a4_3 = PdfViewerSession::build_render_key_with_page_dims(make_req(3.0), Some(792.0));
+        let a4_35 = PdfViewerSession::build_render_key_with_page_dims(make_req(3.5), Some(792.0));
+        assert_ne!(a4_3, a4_35);
+
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/pdfium.dll");
+        if !dll.exists() {
+            return;
+        }
+        let pdf = build_xyz_dest_test_pdf();
+        let session = PdfViewerSession::open(
+            Arc::new(MemPdf {
+                uri: ResourceUri::parse("file:///D:/prefetch_scale_4x.pdf").unwrap(),
+                bytes: pdf,
+            }),
+            "prefetch_scale_4x.pdf".into(),
+            Some(&dll),
+        )
+        .expect("open");
+
+        let cancel = CancelToken::new();
+        // Best-effort prefetch yields while parallel tests hold High-priority PDFium permits.
+        for _ in 0..20 {
+            session.prefetch_pages_with_cancel(&[0], 3.5, 0, &cancel);
+            if session.render_cache.entry_count() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let entries_after_prefetch = session.render_cache.entry_count();
+        assert_eq!(entries_after_prefetch, 1);
+
+        // High-DPI request at 3.5x hits the prefetched entry without creating a second cache entry.
+        let (_bytes, mime) = session
+            .render_page_with_options(make_req(3.5), &cancel)
+            .expect("render 3.5x hit");
+        assert_eq!(mime, "image/png");
+        assert_eq!(session.render_cache.entry_count(), 1);
     }
 }

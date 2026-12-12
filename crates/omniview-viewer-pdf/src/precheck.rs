@@ -27,7 +27,8 @@ pub fn validate_pdf_stream(reader: &mut dyn ReadSeek, total_len: u64) -> Result<
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|e| AppError::internal(format!("seek pdf head: {e}")))?;
-    read_exact_or_eof(reader, &mut head_buf)?;
+    let head_read = read_exact_or_eof(reader, &mut head_buf)?;
+    head_buf.truncate(head_read);
 
     let tail_len = (total_len.min(OBJ_TAIL_SCAN_BYTES as u64)) as usize;
     let tail_start = total_len.saturating_sub(tail_len as u64);
@@ -35,7 +36,8 @@ pub fn validate_pdf_stream(reader: &mut dyn ReadSeek, total_len: u64) -> Result<
     reader
         .seek(SeekFrom::Start(tail_start))
         .map_err(|e| AppError::internal(format!("seek pdf tail: {e}")))?;
-    read_exact_or_eof(reader, &mut tail_buf)?;
+    let tail_read = read_exact_or_eof(reader, &mut tail_buf)?;
+    tail_buf.truncate(tail_read);
 
     // Reset cursor cleanly to start for downstream consumers.
     let _ = reader.seek(SeekFrom::Start(0));
@@ -124,5 +126,14 @@ mod tests {
             b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n10\n%%EOF\n".to_vec();
         bytes.extend(vec![b' '; 6000]);
         assert!(validate_pdf_structure(&bytes).is_ok());
+    }
+
+    #[test]
+    fn stream_precheck_truncates_short_reads_instead_of_reading_zero_padding() {
+        let truncated = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let mut cursor = std::io::Cursor::new(truncated);
+        // Reported total_len is larger than actual readable bytes; tail window hits EOF early.
+        let res = validate_pdf_stream(&mut cursor, 4096);
+        assert!(res.is_err());
     }
 }

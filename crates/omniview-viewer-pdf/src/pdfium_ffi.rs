@@ -29,6 +29,7 @@ const RENDER_FLAGS_PRINT: c_int = FPDF_ANNOT | FPDF_PRINTING;
 const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BITMAP_DIM: u32 = 4096;
 const STREAM_CACHE_BYTES: usize = 64 * 1024;
+const STREAM_CACHE_BLOCKS: usize = 8;
 const ADAPTIVE_JPEG_PNG_THRESHOLD_BYTES: usize = 260 * 1024;
 const ADAPTIVE_JPEG_MIN_PIXELS: usize = 400_000;
 const ADAPTIVE_JPEG_QUALITY: u8 = 88;
@@ -40,12 +41,18 @@ struct FpdfFileAccess {
     m_param: *mut c_void,
 }
 
+struct StreamBlock {
+    block_idx: u64,
+    data: Vec<u8>,
+    len: usize,
+    last_used: u64,
+}
+
 struct CustomStreamState {
     reader: Box<dyn ReadSeek + Send>,
     total_len: u64,
-    cache: Vec<u8>,
-    cache_start: u64,
-    cache_len: usize,
+    blocks: Vec<StreamBlock>,
+    tick: u64,
 }
 
 impl CustomStreamState {
@@ -53,53 +60,92 @@ impl CustomStreamState {
         Self {
             reader,
             total_len,
-            cache: vec![0u8; STREAM_CACHE_BYTES],
-            cache_start: 0,
-            cache_len: 0,
+            blocks: Vec::with_capacity(STREAM_CACHE_BLOCKS),
+            tick: 0,
         }
+    }
+
+    fn load_block(&mut self, block_idx: u64) -> Option<usize> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if let Some(pos) = self.blocks.iter().position(|b| b.block_idx == block_idx) {
+            self.blocks[pos].last_used = tick;
+            return Some(pos);
+        }
+
+        let block_start = block_idx.saturating_mul(STREAM_CACHE_BYTES as u64);
+        if block_start >= self.total_len {
+            return None;
+        }
+        let want = (self.total_len - block_start).min(STREAM_CACHE_BYTES as u64) as usize;
+        if self.reader.seek(SeekFrom::Start(block_start)).is_err() {
+            return None;
+        }
+
+        let slot_idx = if self.blocks.len() < STREAM_CACHE_BLOCKS {
+            self.blocks.push(StreamBlock {
+                block_idx,
+                data: vec![0u8; STREAM_CACHE_BYTES],
+                len: 0,
+                last_used: tick,
+            });
+            self.blocks.len() - 1
+        } else {
+            let lru_idx = self
+                .blocks
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, b)| b.last_used)
+                .map_or(0, |(idx, _)| idx);
+            lru_idx
+        };
+
+        let buf = &mut self.blocks[slot_idx].data;
+        let mut filled = 0usize;
+        while filled < want {
+            match self.reader.read(&mut buf[filled..want]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(_) => return None,
+            }
+        }
+        self.blocks[slot_idx].block_idx = block_idx;
+        self.blocks[slot_idx].len = filled;
+        self.blocks[slot_idx].last_used = tick;
+        Some(slot_idx)
     }
 
     fn read_at(&mut self, pos: u64, dst: &mut [u8]) -> bool {
         if dst.is_empty() {
             return true;
         }
-        let end = match pos.checked_add(dst.len() as u64) {
-            Some(e) if e <= self.total_len => e,
-            _ => return false,
-        };
-        let _ = end;
-
-        // Fast path: served completely from our 64 KiB read-ahead cache.
-        if self.cache_len > 0
-            && pos >= self.cache_start
-            && pos.saturating_add(dst.len() as u64)
-                <= self.cache_start.saturating_add(self.cache_len as u64)
+        if pos
+            .checked_add(dst.len() as u64)
+            .is_none_or(|e| e > self.total_len)
         {
-            let rel = (pos - self.cache_start) as usize;
-            dst.copy_from_slice(&self.cache[rel..rel + dst.len()]);
-            return true;
+            return false;
         }
 
-        // Small reads refill the 64 KiB read-ahead window to minimize OS syscalls.
-        if dst.len() <= STREAM_CACHE_BYTES / 2 {
-            if self.reader.seek(SeekFrom::Start(pos)).is_err() {
-                return false;
-            }
-            let want = (self.total_len - pos).min(STREAM_CACHE_BYTES as u64) as usize;
-            let mut filled = 0usize;
-            while filled < want {
-                match self.reader.read(&mut self.cache[filled..want]) {
-                    Ok(0) => break,
-                    Ok(n) => filled += n,
-                    Err(_) => return false,
+        // Small/medium reads (<= 64 KiB) are served through the 8-block (512 KiB) aligned LRU cache
+        // so jumping between xref, catalog, fonts, and page streams avoids syscall thrashing.
+        if dst.len() <= STREAM_CACHE_BYTES {
+            let mut copied = 0usize;
+            while copied < dst.len() {
+                let cur_pos = pos + copied as u64;
+                let block_idx = cur_pos / (STREAM_CACHE_BYTES as u64);
+                let block_off = (cur_pos % (STREAM_CACHE_BYTES as u64)) as usize;
+                let need = (STREAM_CACHE_BYTES - block_off).min(dst.len() - copied);
+                let Some(slot_idx) = self.load_block(block_idx) else {
+                    return false;
+                };
+                let block = &self.blocks[slot_idx];
+                if block.len < block_off + need {
+                    return false;
                 }
+                dst[copied..copied + need]
+                    .copy_from_slice(&block.data[block_off..block_off + need]);
+                copied += need;
             }
-            self.cache_start = pos;
-            self.cache_len = filled;
-            if filled < dst.len() {
-                return false;
-            }
-            dst.copy_from_slice(&self.cache[..dst.len()]);
             return true;
         }
 
@@ -1025,6 +1071,7 @@ impl PdfiumDoc {
                 let mut text_page: FpdfTextPage = std::ptr::null_mut();
                 let mut text_loaded = false;
                 let mut u16_buf: Vec<u16> = Vec::new();
+                let mut dest_cache = DestPageCache::new(&[]);
 
                 for _ in 0..1000 {
                     let mut link_ptr: FpdfLink = std::ptr::null_mut();
@@ -1038,7 +1085,7 @@ impl PdfiumDoc {
                         continue;
                     }
 
-                    let target = resolve_link_target(a, self.doc, link_ptr);
+                    let target = resolve_link_target(a, self.doc, link_ptr, Some(&mut dest_cache));
                     let Some(target) = target else {
                         continue;
                     };
@@ -1101,6 +1148,7 @@ impl PdfiumDoc {
                     });
                 }
 
+                dest_cache.close_all(a);
                 if !text_page.is_null() {
                     unsafe { (a.text_close_page)(text_page) };
                 }
@@ -1222,6 +1270,14 @@ impl PdfiumDoc {
     }
 
     pub fn outline(&self) -> Result<Vec<PdfOutlineItem>, AppError> {
+        self.outline_with_metrics(&[])
+    }
+
+    pub fn outline_with_metrics(
+        &self,
+        page_metrics: &[PdfPageMetric],
+    ) -> Result<Vec<PdfOutlineItem>, AppError> {
+        let page_heights: Vec<f32> = page_metrics.iter().map(|m| m.height_pt).collect();
         guarded_ffi(
             RenderPriority::High,
             None,
@@ -1230,20 +1286,16 @@ impl PdfiumDoc {
                 if self.doc.is_null() {
                     return Ok(out);
                 }
-                let mut page_cache: Option<(u32, FpdfPage)> = None;
+                let mut dest_cache = DestPageCache::new(&page_heights);
                 walk_bookmarks(
                     a,
                     self.doc,
                     std::ptr::null_mut(),
                     1,
                     &mut out,
-                    &mut page_cache,
+                    &mut dest_cache,
                 );
-                if let Some((_, cached_page)) = page_cache.take() {
-                    if !cached_page.is_null() {
-                        unsafe { (a.close_page)(cached_page) };
-                    }
-                }
+                dest_cache.close_all(a);
                 Ok(out)
             },
             &self.api,
@@ -1251,9 +1303,8 @@ impl PdfiumDoc {
     }
 
     /// Renders a full page or a normalized high-zoom cropped viewport tile (Scheme A)
-    /// with `FPDF_ANNOT | FPDF_LCD_TEXT`, AcroForm `FPDF_FFLDraw`, native 90° rotation,
-    /// and adaptive PNG / JPEG encoding (lossless RGB8 PNG for text/vector pages,
-    /// high-quality JPEG fallback for large high-entropy scanned/photo pages).
+    /// with `FPDF_ANNOT` (plus `FPDF_LCD_TEXT` for unrotated non-thumbnail pages),
+    /// AcroForm `FPDF_FFLDraw`, native 90° rotation, and fast-path adaptive PNG / JPEG encoding.
     pub fn render_page_encoded(
         &self,
         page_index: u32,
@@ -1269,8 +1320,14 @@ impl PdfiumDoc {
         let max_scale = if crop.is_some() { 8.0 } else { 4.0 };
         let clamped_scale = scale.clamp(0.2, max_scale);
         let rotate_code = normalize_rotation_code(rotation_deg);
+        // Subpixel LCD antialiasing only aligns with horizontal RGB panels at rotation 0 and >0.35x.
+        let render_flags = if rotate_code == 0 && clamped_scale > 0.35 {
+            RENDER_FLAGS_DEFAULT
+        } else {
+            FPDF_ANNOT
+        };
 
-        let (width_px, height_px, rgb) = guarded_ffi(
+        let (width_px, height_px, bgra) = guarded_ffi(
             priority,
             Some(cancel),
             |a| {
@@ -1324,10 +1381,10 @@ impl PdfiumDoc {
                     let crop_y = ((cy * fh as f32).floor() as u32).min(fh.saturating_sub(1));
                     let crop_w = ((cw * fw as f32).ceil() as u32)
                         .min(fw.saturating_sub(crop_x))
-                        .clamp(16, MAX_BITMAP_DIM);
+                        .clamp(1, MAX_BITMAP_DIM);
                     let crop_h = ((ch * fh as f32).ceil() as u32)
                         .min(fh.saturating_sub(crop_y))
-                        .clamp(16, MAX_BITMAP_DIM);
+                        .clamp(1, MAX_BITMAP_DIM);
 
                     (
                         crop_w,
@@ -1373,7 +1430,7 @@ impl PdfiumDoc {
                         full_w,
                         full_h,
                         rotate_code,
-                        RENDER_FLAGS_DEFAULT,
+                        render_flags,
                     );
                     if form_active {
                         if let Some(ffl_draw) = a.form_ffl_draw {
@@ -1386,7 +1443,7 @@ impl PdfiumDoc {
                                 full_w,
                                 full_h,
                                 rotate_code,
-                                RENDER_FLAGS_DEFAULT,
+                                render_flags,
                             );
                         }
                     }
@@ -1394,31 +1451,24 @@ impl PdfiumDoc {
 
                 let buf_ptr = unsafe { (a.bitmap_get_buffer)(bmp) }.cast::<u8>();
                 let stride = unsafe { (a.bitmap_get_stride)(bmp) }.max(0) as usize;
-                // PDF pages are filled with an opaque white background, so RGB8 drops the
-                // redundant alpha channel (25% less pixel RAM and smaller PNG payloads).
-                let row_rgb_len = (bmp_w as usize) * 3;
-                let mut rgb_out = vec![255u8; row_rgb_len * (bmp_h as usize)];
-                if !buf_ptr.is_null() && stride >= (bmp_w as usize) * 4 {
-                    for y in 0..(bmp_h as usize) {
-                        let src_row = unsafe {
-                            std::slice::from_raw_parts(
-                                buf_ptr.add(y * stride),
-                                (bmp_w as usize) * 4,
-                            )
+                let row_bgra_len = (bmp_w as usize) * 4;
+                let mut bgra_out = Vec::with_capacity(row_bgra_len * (bmp_h as usize));
+                if !buf_ptr.is_null() && stride >= row_bgra_len {
+                    if stride == row_bgra_len {
+                        let all = unsafe {
+                            std::slice::from_raw_parts(buf_ptr, row_bgra_len * (bmp_h as usize))
                         };
-                        let dst_row = &mut rgb_out[y * row_rgb_len..(y + 1) * row_rgb_len];
-                        for (src_px, dst_px) in src_row
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .zip(dst_row.as_chunks_mut::<3>().0.iter_mut())
-                        {
-                            // BGRA -> RGB
-                            dst_px[0] = src_px[2];
-                            dst_px[1] = src_px[1];
-                            dst_px[2] = src_px[0];
+                        bgra_out.extend_from_slice(all);
+                    } else {
+                        for y in 0..(bmp_h as usize) {
+                            let src_row = unsafe {
+                                std::slice::from_raw_parts(buf_ptr.add(y * stride), row_bgra_len)
+                            };
+                            bgra_out.extend_from_slice(src_row);
                         }
                     }
+                } else {
+                    bgra_out.resize(row_bgra_len * (bmp_h as usize), 255);
                 }
 
                 unsafe {
@@ -1430,7 +1480,7 @@ impl PdfiumDoc {
                     }
                     (a.close_page)(page);
                 }
-                Ok((bmp_w, bmp_h, rgb_out))
+                Ok((bmp_w, bmp_h, bgra_out))
             },
             &self.api,
         )?;
@@ -1439,10 +1489,26 @@ impl PdfiumDoc {
             return Err(AppError::internal("cancelled"));
         }
 
+        // Convert BGRA -> RGB8 outside the global PDFium lock so other FFI requests are not blocked.
+        let rgb = bgra_to_rgb(&bgra);
+        drop(bgra);
+
+        if is_likely_high_entropy_photo(&rgb, width_px, height_px) {
+            let mut jpg_bytes =
+                Vec::with_capacity(((width_px as usize) * (height_px as usize) / 8).max(8192));
+            let jpeg_encoder = JpegEncoder::new_with_quality(&mut jpg_bytes, ADAPTIVE_JPEG_QUALITY);
+            if jpeg_encoder
+                .write_image(&rgb, width_px, height_px, ColorType::Rgb8.into())
+                .is_ok()
+            {
+                return Ok((jpg_bytes, "image/jpeg"));
+            }
+        }
+
         let mut png_bytes =
             Vec::with_capacity(((width_px as usize) * (height_px as usize) / 16).max(8192));
         let encoder =
-            PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Default, FilterType::Sub);
+            PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, FilterType::Sub);
         encoder
             .write_image(&rgb, width_px, height_px, ColorType::Rgb8.into())
             .map_err(|e| AppError::internal(format!("encode pdf png: {e}")))?;
@@ -1858,6 +1924,7 @@ impl PdfiumDoc {
                 break;
             }
 
+            let remaining_budget = MAX_MATCHES.saturating_sub(matches.len());
             let (page_matches, page_char_count) = match guarded_ffi(
                 RenderPriority::Low,
                 Some(cancel),
@@ -1878,6 +1945,9 @@ impl PdfiumDoc {
                             unsafe { (a.text_find_start)(text_page, query_u16.as_ptr(), flags, 0) };
                         if !sch.is_null() {
                             while unsafe { (a.text_find_next)(sch) } != 0 {
+                                if cancel.is_cancelled() || found.len() >= remaining_budget {
+                                    break;
+                                }
                                 let start_idx = unsafe { (a.text_get_sch_result_index)(sch) };
                                 let count = unsafe { (a.text_get_sch_count)(sch) };
                                 if start_idx < 0 || count <= 0 {
@@ -2238,12 +2308,138 @@ fn page_rect_to_normalized(
     (x, y, w, h)
 }
 
+struct DestPageCache<'a> {
+    page_heights: &'a [f32],
+    loaded: Vec<(u32, FpdfPage)>,
+    verified_standard: usize,
+    saw_nonstandard: bool,
+}
+
+impl<'a> DestPageCache<'a> {
+    const MAX_CACHED_PAGES: usize = 16;
+    const STANDARD_VERIFY_BUDGET: usize = 64;
+
+    fn new(page_heights: &'a [f32]) -> Self {
+        Self {
+            page_heights,
+            loaded: Vec::with_capacity(Self::MAX_CACHED_PAGES),
+            verified_standard: 0,
+            saw_nonstandard: false,
+        }
+    }
+
+    fn can_use_fast_path(&self, page_index: u32) -> bool {
+        !self.saw_nonstandard
+            && self.verified_standard >= Self::STANDARD_VERIFY_BUDGET
+            && (page_index as usize) < self.page_heights.len()
+    }
+
+    fn fast_height(&self, page_index: u32) -> Option<f32> {
+        self.page_heights
+            .get(page_index as usize)
+            .copied()
+            .filter(|&h| h > 1.0)
+    }
+
+    fn get_or_load(&mut self, api: &PdfiumApi, doc: FpdfDocument, page_index: u32) -> FpdfPage {
+        if let Some(pos) = self.loaded.iter().position(|(idx, _)| *idx == page_index) {
+            let entry = self.loaded.remove(pos);
+            let ptr = entry.1;
+            self.loaded.push(entry);
+            return ptr;
+        }
+        let loaded = unsafe { (api.load_page)(doc, page_index as c_int) };
+        if !loaded.is_null() {
+            if self.loaded.len() >= Self::MAX_CACHED_PAGES {
+                let (_, oldest) = self.loaded.remove(0);
+                if !oldest.is_null() {
+                    unsafe { (api.close_page)(oldest) };
+                }
+            }
+            self.loaded.push((page_index, loaded));
+        }
+        loaded
+    }
+
+    fn close_all(&mut self, api: &PdfiumApi) {
+        for (_, page) in self.loaded.drain(..) {
+            if !page.is_null() {
+                unsafe { (api.close_page)(page) };
+            }
+        }
+    }
+}
+
+fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((bgra.len() / 4) * 3);
+    for px in bgra.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+    }
+    rgb
+}
+
+/// Samples up to 24 scanlines to detect photographic/scanned pages before running PNG deflate.
+fn is_likely_high_entropy_photo(rgb: &[u8], width: u32, height: u32) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 64 || h < 64 || w.saturating_mul(h) < ADAPTIVE_JPEG_MIN_PIXELS || rgb.len() < w * h * 3 {
+        return false;
+    }
+    let row_stride = w * 3;
+    let row_step = (h / 24).max(1);
+    let col_step = (w / 96).max(1);
+    let mut total_samples = 0usize;
+    let mut non_white = 0usize;
+    let mut total_transitions = 0usize;
+    let mut varied_transitions = 0usize;
+
+    for y in (0..h).step_by(row_step) {
+        let row = &rgb[y * row_stride..(y + 1) * row_stride];
+        let mut prev_px: Option<[u8; 3]> = None;
+        for x in (0..w).step_by(col_step) {
+            let off = x * 3;
+            let px = [row[off], row[off + 1], row[off + 2]];
+            total_samples += 1;
+            if px[0] < 245 || px[1] < 245 || px[2] < 245 {
+                non_white += 1;
+            }
+            if let Some(prev) = prev_px {
+                total_transitions += 1;
+                let diff = px[0].abs_diff(prev[0]) as u16
+                    + px[1].abs_diff(prev[1]) as u16
+                    + px[2].abs_diff(prev[2]) as u16;
+                if diff >= 2 {
+                    varied_transitions += 1;
+                }
+            }
+            prev_px = Some(px);
+        }
+    }
+
+    total_samples > 0
+        && total_transitions > 0
+        && non_white * 100 >= total_samples * 45
+        && varied_transitions * 100 >= total_transitions * 35
+}
+
+fn trim_unpaired_surrogates(units: &[u16]) -> &[u16] {
+    let mut start = 0usize;
+    let mut end = units.len();
+    if start < end && (0xDC00..=0xDFFF).contains(&units[start]) {
+        start += 1;
+    }
+    if end > start && (0xD800..=0xDBFF).contains(&units[end - 1]) {
+        end -= 1;
+    }
+    &units[start..end]
+}
+
 fn read_dest_target_y(
     api: &PdfiumApi,
     doc: FpdfDocument,
     dest: FpdfDest,
     page_index: u32,
-    page_cache: Option<&mut Option<(u32, FpdfPage)>>,
+    page_cache: Option<&mut DestPageCache<'_>>,
 ) -> Option<f32> {
     let get_loc = api.dest_get_location_in_page?;
     if dest.is_null() {
@@ -2266,31 +2462,22 @@ fn read_dest_target_y(
         return None;
     }
 
+    let mut cache_opt = page_cache;
+    if let Some(cache) = cache_opt.as_deref() {
+        if cache.can_use_fast_path(page_index) {
+            if let Some(h) = cache.fast_height(page_index) {
+                if y < -2.0 || y > h + 2.0 {
+                    return None;
+                }
+                return Some(((h - y) / h).clamp(0.0, 1.0));
+            }
+        }
+    }
+
     if let Some(p2d) = api.page_to_device {
         let mut owned_page: FpdfPage = std::ptr::null_mut();
-        let page = if let Some(cache) = page_cache {
-            if let Some((cached_idx, cached_ptr)) = *cache {
-                if cached_idx == page_index && !cached_ptr.is_null() {
-                    cached_ptr
-                } else {
-                    if !cached_ptr.is_null() {
-                        unsafe { (api.close_page)(cached_ptr) };
-                    }
-                    let loaded = unsafe { (api.load_page)(doc, page_index as c_int) };
-                    *cache = if loaded.is_null() {
-                        None
-                    } else {
-                        Some((page_index, loaded))
-                    };
-                    loaded
-                }
-            } else {
-                let loaded = unsafe { (api.load_page)(doc, page_index as c_int) };
-                if !loaded.is_null() {
-                    *cache = Some((page_index, loaded));
-                }
-                loaded
-            }
+        let page = if let Some(cache) = cache_opt.as_deref_mut() {
+            cache.get_or_load(api, doc, page_index)
         } else {
             owned_page = unsafe { (api.load_page)(doc, page_index as c_int) };
             owned_page
@@ -2315,7 +2502,18 @@ fn read_dest_target_y(
             if mapped != 0 {
                 let norm_y = f64::from(dy) / f64::from(dev_h);
                 if (-0.05..=1.05).contains(&norm_y) {
-                    return Some((norm_y as f32).clamp(0.0, 1.0));
+                    let clamped = (norm_y as f32).clamp(0.0, 1.0);
+                    if let Some(cache) = cache_opt {
+                        if let Some(h_fast) = cache.fast_height(page_index) {
+                            let approx = ((h_fast - y) / h_fast).clamp(0.0, 1.0);
+                            if (clamped - approx).abs() > 0.01 {
+                                cache.saw_nonstandard = true;
+                            } else {
+                                cache.verified_standard += 1;
+                            }
+                        }
+                    }
+                    return Some(clamped);
                 }
                 return None;
             }
@@ -2340,6 +2538,7 @@ fn resolve_link_target(
     api: &PdfiumApi,
     doc: FpdfDocument,
     link: FpdfLink,
+    mut dest_cache: Option<&mut DestPageCache<'_>>,
 ) -> Option<PdfLinkTarget> {
     if let Some(get_dest) = api.link_get_dest {
         let dest = unsafe { get_dest(doc, link) };
@@ -2347,7 +2546,8 @@ fn resolve_link_target(
             let idx = unsafe { (api.dest_get_dest_page_index)(doc, dest) };
             if idx >= 0 {
                 let page_index = idx as u32;
-                let target_y = read_dest_target_y(api, doc, dest, page_index, None);
+                let target_y =
+                    read_dest_target_y(api, doc, dest, page_index, dest_cache.as_deref_mut());
                 return Some(PdfLinkTarget::InternalPage {
                     page_index,
                     target_y,
@@ -2370,7 +2570,7 @@ fn resolve_link_target(
                 let idx = unsafe { (api.dest_get_dest_page_index)(doc, dest) };
                 if idx >= 0 {
                     let page_index = idx as u32;
-                    let target_y = read_dest_target_y(api, doc, dest, page_index, None);
+                    let target_y = read_dest_target_y(api, doc, dest, page_index, dest_cache);
                     return Some(PdfLinkTarget::InternalPage {
                         page_index,
                         target_y,
@@ -2412,7 +2612,13 @@ fn read_text_range(api: &PdfiumApi, text_page: FpdfTextPage, start: c_int, count
     if written <= 0 {
         return String::new();
     }
-    decode_utf16_cstr(&buf[..(written as usize).min(buf.len())])
+    let raw_slice = &buf[..(written as usize).min(buf.len())];
+    let nul_end = raw_slice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(raw_slice.len());
+    let safe_units = trim_unpaired_surrogates(&raw_slice[..nul_end]);
+    String::from_utf16_lossy(safe_units)
 }
 
 fn normalize_snippet_ws(raw: &str) -> String {
@@ -2500,13 +2706,16 @@ fn walk_bookmarks(
     parent: FpdfBookmark,
     level: u16,
     out: &mut Vec<PdfOutlineItem>,
-    page_cache: &mut Option<(u32, FpdfPage)>,
+    dest_cache: &mut DestPageCache<'_>,
 ) {
-    if level > 8 || out.len() > 2000 {
+    if level > 8 || out.len() >= 2000 {
         return;
     }
     let mut cur = unsafe { (api.bookmark_get_first_child)(doc, parent) };
     while !cur.is_null() {
+        if out.len() >= 2000 {
+            break;
+        }
         let title_bytes = unsafe { (api.bookmark_get_title)(cur, std::ptr::null_mut(), 0) };
         let mut title = String::new();
         if title_bytes >= 2 {
@@ -2525,7 +2734,7 @@ fn walk_bookmarks(
                 (None, None)
             } else {
                 let pi = pi_raw as u32;
-                let ty = read_dest_target_y(api, doc, dest, pi, Some(page_cache));
+                let ty = read_dest_target_y(api, doc, dest, pi, Some(dest_cache));
                 (Some(pi), ty)
             }
         };
@@ -2537,7 +2746,7 @@ fn walk_bookmarks(
                 target_y,
             });
         }
-        walk_bookmarks(api, doc, cur, level + 1, out, page_cache);
+        walk_bookmarks(api, doc, cur, level + 1, out, dest_cache);
         cur = unsafe { (api.bookmark_get_next_sibling)(doc, cur) };
     }
 }
@@ -2864,4 +3073,112 @@ fn extract_text_spans_by_rects(
         }
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct CountingReader {
+        data: Vec<u8>,
+        pos: u64,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl Read for CountingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            let start = (self.pos as usize).min(self.data.len());
+            let n = buf.len().min(self.data.len() - start);
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            self.pos += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl std::io::Seek for CountingReader {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            let next = match pos {
+                SeekFrom::Start(p) => p as i64,
+                SeekFrom::End(d) => self.data.len() as i64 + d,
+                SeekFrom::Current(d) => self.pos as i64 + d,
+            };
+            self.pos = next.max(0) as u64;
+            Ok(self.pos)
+        }
+    }
+
+    #[test]
+    fn custom_stream_lru_caches_multiple_distant_blocks() {
+        let total = STREAM_CACHE_BYTES * 12;
+        let mut data = vec![0u8; total];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut state = CustomStreamState::new(
+            Box::new(CountingReader {
+                data: data.clone(),
+                pos: 0,
+                reads: Arc::clone(&reads),
+            }),
+            total as u64,
+        );
+
+        let mut buf0 = [0u8; 256];
+        let mut buf10 = [0u8; 256];
+        // Alternate reading block 0 and block 10 repeatedly: only 2 underlying reads should occur.
+        for _ in 0..5 {
+            assert!(state.read_at(128, &mut buf0));
+            assert_eq!(&buf0[..], &data[128..128 + 256]);
+            let off10 = STREAM_CACHE_BYTES * 10 + 64;
+            assert!(state.read_at(off10 as u64, &mut buf10));
+            assert_eq!(&buf10[..], &data[off10..off10 + 256]);
+        }
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn high_entropy_probe_distinguishes_text_from_photos() {
+        let w = 800u32;
+        let h = 800u32;
+        let mut white_page = vec![255u8; (w * h * 3) as usize];
+        // Simulate crisp dark text stripes covering ~5% of the page.
+        for y in 40..80 {
+            for x in 40..600 {
+                let off = ((y * w + x) * 3) as usize;
+                white_page[off..off + 3].copy_from_slice(&[20, 20, 20]);
+            }
+        }
+        assert!(!is_likely_high_entropy_photo(&white_page, w, h));
+
+        // Simulate continuous-tone photographic gradient + subtle grain.
+        let mut photo = Vec::with_capacity((w * h * 3) as usize);
+        let mut rng: u32 = 0x1234_5678;
+        for y in 0..h {
+            for x in 0..w {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let g = ((rng >> 25) & 7) as u8;
+                photo.push(((x * 180 / w) as u8).saturating_add(g));
+                photo.push(((y * 180 / h) as u8).saturating_add(g));
+                photo.push((((x + y) * 90 / (w + h)) as u8).saturating_add(g));
+            }
+        }
+        assert!(is_likely_high_entropy_photo(&photo, w, h));
+    }
+
+    #[test]
+    fn trims_unpaired_utf16_surrogates_at_snippet_boundaries() {
+        // High surrogate 0xD83D + Low surrogate 0xDE00 ('😀'), flanked by ASCII.
+        let units: [u16; 4] = [0x0041, 0xD83D, 0xDE00, 0x0042];
+        // Window ending right after high surrogate drops the dangling 0xD83D.
+        assert_eq!(trim_unpaired_surrogates(&units[..2]), &[0x0041]);
+        // Window starting right on low surrogate drops the dangling 0xDE00.
+        assert_eq!(trim_unpaired_surrogates(&units[2..]), &[0x0042]);
+        // Intact surrogate pair stays untouched.
+        assert_eq!(trim_unpaired_surrogates(&units), &units);
+    }
 }
