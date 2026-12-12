@@ -823,6 +823,12 @@ export function ImageViewer({
     };
     const onBlur = () => setAltHeld(false);
     const unregisterKeys = registerViewerKeyHandler((e, ctx) => {
+      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter' && !ctx.isEditable) {
+        e.preventDefault();
+        setAltHeld(false);
+        setShowInfo(!showInfo);
+        return true;
+      }
       if (ctx.isEditable) return false;
       if (e.key === 'Alt' && !e.ctrlKey && !e.metaKey) {
         setAltHeld(true);
@@ -1959,22 +1965,22 @@ export function ImageViewer({
       {/* Document-Specific Bottom Status Items */}
       <ViewerStatusItems>
         {info?.is_tiled && (
-          <span className="rounded-full bg-[var(--ov-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--ov-fg)]">
+          <span className="hidden rounded-full bg-[var(--ov-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--ov-fg)] md:inline-flex">
             {t('image_viewer.tiled_badge')}
           </span>
         )}
         {info?.is_animated && (
-          <span className="rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px]">
+          <span className="hidden rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px] md:inline-flex">
             {t('image_viewer.animated_badge')}
           </span>
         )}
         {info?.is_svg && (
-          <span className="rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px]">
+          <span className="hidden rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px] md:inline-flex">
             {t('image_viewer.svg_badge')}
           </span>
         )}
         {info?.has_alpha && !info.is_svg && (
-          <span className="rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px]">
+          <span className="hidden rounded-full border border-[var(--ov-border)] px-2 py-0.5 text-[10px] md:inline-flex">
             {t('image_viewer.alpha_badge')}
           </span>
         )}

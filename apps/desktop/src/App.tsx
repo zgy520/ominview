@@ -1615,18 +1615,18 @@ export function App() {
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {activeTab ? (
             <>
-              <span className="rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-fg)]">
+              <span className="shrink-0 rounded bg-[var(--ov-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--ov-fg)]">
                 {(activeTab.metadata.mime_or_ext || activeTab.viewer_kind).toUpperCase()}
               </span>
               {activeTab.metadata.size_bytes !== null && (
-                <span className="ov-num">
+                <span className="ov-num shrink-0">
                   {formatHumanFileSize(activeTab.metadata.size_bytes, locale)}
                 </span>
               )}
-              <span className="ov-num">
+              <span data-testid="status-open-ms" className="ov-num hidden shrink-0 sm:inline">
                 {t('status.ms_unit', { ms: activeTab.open_ms })}
               </span>
-              <div className="ov-divider ov-slot-divider" />
+              <div className="ov-divider ov-slot-divider shrink-0" />
               <div
                 ref={setStatusSlotEl}
                 data-testid="contextual-status-slot"
@@ -1648,10 +1648,10 @@ export function App() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <span>{t(`themes.${theme}`)}</span>
-          <span className="ov-divider" />
-          <span>{activeLocaleEntry.native_name}</span>
-          <span className="ov-divider" />
+          <span className="hidden md:inline">{t(`themes.${theme}`)}</span>
+          <span className="ov-divider hidden md:inline" />
+          <span className="hidden md:inline">{activeLocaleEntry.native_name}</span>
+          <span className="ov-divider hidden md:inline" />
           <button
             type="button"
             onClick={() => setEntitlementOpen(true)}

@@ -33,6 +33,9 @@ interface EpubNavigationOptions {
   closeFootnote: (restoreFocus?: boolean) => void;
   setSearchOpen: (open: boolean) => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
+  onFindStep?: (delta: -1 | 1) => void;
+  onPrint?: () => void;
+  onToggleProperties?: () => void;
 }
 
 /**
@@ -52,6 +55,9 @@ export function useEpubNavigation({
   closeFootnote,
   setSearchOpen,
   searchInputRef,
+  onFindStep,
+  onPrint,
+  onToggleProperties,
 }: EpubNavigationOptions) {
   const {
     layout,
@@ -93,6 +99,8 @@ export function useEpubNavigation({
 
   const history = useEpubNavigationHistory();
   const lastWheelFlipRef = useRef<number>(0);
+  const actionsRef = useRef({ onFindStep, onPrint, onToggleProperties });
+  actionsRef.current = { onFindStep, onPrint, onToggleProperties };
 
   const currentNavLocation = useCallback(
     () => ({
@@ -380,6 +388,21 @@ export function useEpubNavigation({
           searchInputRef.current?.focus();
           searchInputRef.current?.select();
         }, 0);
+        return true;
+      }
+      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
+        e.preventDefault();
+        actionsRef.current.onFindStep?.(e.shiftKey ? -1 : 1);
+        return true;
+      }
+      if (ctx.mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        actionsRef.current.onPrint?.();
+        return true;
+      }
+      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter') {
+        e.preventDefault();
+        actionsRef.current.onToggleProperties?.();
         return true;
       }
       if (ctx.isEditable) {

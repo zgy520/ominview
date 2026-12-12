@@ -71,6 +71,16 @@ export function DocxReaderView({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [matchRanges, setMatchRanges] = useState<Range[]>([]);
   const [activeHitIdx, setActiveHitIdx] = useState<number>(0);
+  const pendingF3DeltaRef = useRef<number | null>(null);
+  const lastActiveHitIdxRef = useRef<number>(0);
+  const prevSearchQueryRef = useRef<string>('');
+  if (searchQuery !== prevSearchQueryRef.current) {
+    prevSearchQueryRef.current = searchQuery;
+    lastActiveHitIdxRef.current = 0;
+  }
+  if (searchOpen) {
+    lastActiveHitIdxRef.current = activeHitIdx;
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -156,16 +166,31 @@ export function DocxReaderView({
       }
       node = walker.nextNode();
     }
+    const targetIdx =
+      pendingF3DeltaRef.current !== null && ranges.length > 0
+        ? (((lastActiveHitIdxRef.current + pendingF3DeltaRef.current) % ranges.length) + ranges.length) %
+          ranges.length
+        : 0;
+    pendingF3DeltaRef.current = null;
+    lastActiveHitIdxRef.current = targetIdx;
     setMatchRanges(ranges);
-    setActiveHitIdx(0);
+    setActiveHitIdx(targetIdx);
 
     if (typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined') {
       if (ranges.length > 0) {
         CSS.highlights.set('ov-office-hit', new Highlight(...ranges));
-        CSS.highlights.set('ov-office-hit-active', new Highlight(ranges[0]));
+        CSS.highlights.set('ov-office-hit-active', new Highlight(ranges[targetIdx]));
       } else {
         clearHighlights();
       }
+    }
+    if (ranges.length > 0 && targetIdx > 0) {
+      const targetRange = ranges[targetIdx];
+      const el =
+        targetRange.startContainer.nodeType === Node.TEXT_NODE
+          ? targetRange.startContainer.parentElement
+          : (targetRange.startContainer as HTMLElement);
+      el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     }
   }, [searchOpen, searchQuery, docxHtmlWithMedia]);
 
@@ -187,6 +212,21 @@ export function DocxReaderView({
     [matchRanges],
   );
 
+  const f3StepRef = useRef<(delta: -1 | 1) => void>(() => {});
+  f3StepRef.current = (delta) => {
+    if (searchQuery.trim()) {
+      if (!searchOpen) {
+        pendingF3DeltaRef.current = delta;
+        setSearchOpen(true);
+      } else if (matchRanges.length > 0) {
+        jumpToMatch(activeHitIdx + delta);
+      }
+      return;
+    }
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
+
   useEffect(() => {
     if (!searchOpen) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
@@ -195,13 +235,23 @@ export function DocxReaderView({
     });
   }, [searchOpen]);
 
-  // Keyboard shortcuts: Ctrl+F search, Ctrl++/-/0 zoom
+  // Keyboard shortcuts: Ctrl+F search, F3/Shift+F3 find step, Ctrl+P print, Ctrl++/-/0 zoom
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
       if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return true;
+      }
+      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
+        e.preventDefault();
+        f3StepRef.current(e.shiftKey ? -1 : 1);
+        return true;
+      }
+      if (ctx.mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        printReaderArticle('office');
         return true;
       }
       if (ctx.isEditable) return false;
@@ -455,7 +505,10 @@ export function DocxReaderView({
       <ViewerStatusItems>
         <span className="ov-num font-mono text-[11px]">{zoomPct}%</span>
         {info.has_complex_elements && (
-          <span data-testid="office-complex-notice" className="text-[11px]">
+          <span
+            data-testid="office-complex-notice"
+            className="hidden min-w-0 truncate text-[11px] md:inline"
+          >
             {t('office_viewer.complex_notice')}
           </span>
         )}

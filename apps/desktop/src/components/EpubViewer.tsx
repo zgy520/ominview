@@ -161,6 +161,12 @@ export function EpubViewer({
 
   useEpubPersistence({ docId: tab.doc_id, view, pos, book, chapter });
 
+  const navActionsRef = useRef<{
+    onFindStep?: (delta: -1 | 1) => void;
+    onPrint?: () => void;
+    onToggleProperties?: () => void;
+  }>({});
+
   const nav = useEpubNavigation({
     view,
     pos,
@@ -173,6 +179,9 @@ export function EpubViewer({
     closeFootnote: footnotes.closeFootnote,
     setSearchOpen: search.setSearchOpen,
     searchInputRef: search.searchInputRef,
+    onFindStep: (delta) => navActionsRef.current.onFindStep?.(delta),
+    onPrint: () => navActionsRef.current.onPrint?.(),
+    onToggleProperties: () => navActionsRef.current.onToggleProperties?.(),
   });
   const { navigateWithHistory } = nav;
 
@@ -213,6 +222,45 @@ export function EpubViewer({
     setSearchQuery('');
     search.setSearchHits([]);
   }, [setSearchOpen, setSearchMaxHits, search, setSearchQuery]);
+
+  const lastSearchQueryRef = useRef<string>('');
+  if (searchQuery.trim()) {
+    lastSearchQueryRef.current = searchQuery.trim();
+  }
+  useEffect(() => {
+    lastSearchQueryRef.current = '';
+  }, [tab.doc_id]);
+
+  const handlePrintEpub = useCallback(() => {
+    // The chapter is printed from its own frame, with the frame's print rules.
+    printReaderArticle('epub', pos.contentRef.current?.ownerDocument.defaultView ?? window);
+  }, [pos.contentRef]);
+
+  navActionsRef.current = {
+    onFindStep: (delta) => {
+      if (searchOpen) {
+        if (searchHits.length > 0) {
+          searchApi.jumpToSearchHit(activeSearchHitIndex + delta);
+        } else {
+          search.searchInputRef.current?.focus();
+        }
+        return;
+      }
+      const historyQuery = searchQuery.trim() || lastSearchQueryRef.current;
+      if (historyQuery) {
+        setSearchOpen(true);
+        setSearchQuery(historyQuery);
+        return;
+      }
+      setSearchOpen(true);
+      window.setTimeout(() => {
+        search.searchInputRef.current?.focus();
+        search.searchInputRef.current?.select();
+      }, 0);
+    },
+    onPrint: handlePrintEpub,
+    onToggleProperties: () => setPropertiesOpen((v) => !v),
+  };
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -632,10 +680,7 @@ export function EpubViewer({
         setSearchOpen={setSearchOpen}
         searchInputRef={search.searchInputRef}
         onOpenProperties={() => setPropertiesOpen(true)}
-        onPrint={() =>
-          // The chapter is printed from its own frame, with the frame's print rules.
-          printReaderArticle('epub', pos.contentRef.current?.ownerDocument.defaultView ?? window)
-        }
+        onPrint={handlePrintEpub}
       />
 
       {/* Document-Specific Bottom Status Items */}

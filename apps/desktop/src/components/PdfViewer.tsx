@@ -1210,11 +1210,14 @@ export function PdfViewer({
       if (e.key === 'F3' && !ctx.mod && !e.altKey) {
         if (!latestRef.current.ready) return false;
         e.preventDefault();
-        if (!latestRef.current.searchOpen) {
-          search.openSearchAndFocus();
-        } else {
-          search.stepSearchHit(e.shiftKey ? -1 : 1);
-        }
+        search.handleF3Step(e.shiftKey ? -1 : 1);
+        return true;
+      }
+
+      if (e.altKey && !ctx.mod && !e.shiftKey && e.key === 'Enter') {
+        if (!latestRef.current.ready) return false;
+        e.preventDefault();
+        setPropertiesOpen((v) => !v);
         return true;
       }
 
@@ -1435,7 +1438,7 @@ export function PdfViewer({
     isDocReady,
     isContinuousLayout,
     search.openSearchAndFocus,
-    search.stepSearchHit,
+    search.handleF3Step,
     toggleSidebar,
     nav.navigateWithHistory,
     nav.goBack,

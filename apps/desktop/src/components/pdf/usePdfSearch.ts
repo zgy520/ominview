@@ -61,7 +61,11 @@ export function usePdfSearch({
   const restoredSearchTriggeredRef = useRef<boolean>(false);
   const userSelectedMatchRef = useRef<boolean>(false);
   const activeMatchIdxRef = useRef<number>(0);
+  const lastNonEmptyQueryRef = useRef<string>('');
   activeMatchIdxRef.current = activeMatchIdx;
+  if (searchQuery.trim()) {
+    lastNonEmptyQueryRef.current = searchQuery.trim();
+  }
 
   useEffect(() => {
     return () => {
@@ -86,6 +90,7 @@ export function usePdfSearch({
     setActiveMatchIdx(0);
     userSelectedMatchRef.current = false;
     lastExecutedSearchRef.current = null;
+    lastNonEmptyQueryRef.current = '';
     restoredSearchTriggeredRef.current = false;
   }, [docId, nextReqId]);
 
@@ -240,6 +245,44 @@ export function usePdfSearch({
     [searchMatches, activeMatchIdx, focusSearchMatch],
   );
 
+  const openSearchAndFocus = useCallback(() => {
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  }, []);
+
+  const handleF3Step = useCallback(
+    (delta: -1 | 1) => {
+      if (searchOpen) {
+        if (searchMatches.length > 0) {
+          stepSearchHit(delta);
+        } else if (searchQuery.trim()) {
+          void executeDetailedSearch(searchQuery, searchCaseSensitive, searchWholeWord);
+        } else {
+          openSearchAndFocus();
+        }
+        return;
+      }
+      const historyQuery = searchQuery.trim() || lastNonEmptyQueryRef.current;
+      if (historyQuery) {
+        setSearchOpen(true);
+        setSearchQuery(historyQuery);
+        void executeDetailedSearch(historyQuery, searchCaseSensitive, searchWholeWord);
+        return;
+      }
+      openSearchAndFocus();
+    },
+    [
+      searchOpen,
+      searchMatches.length,
+      searchQuery,
+      searchCaseSensitive,
+      searchWholeWord,
+      stepSearchHit,
+      executeDetailedSearch,
+      openSearchAndFocus,
+    ],
+  );
+
   const handleSearchEnter = useCallback(
     (shiftKey = false) => {
       const trimmed = searchQuery.trim();
@@ -290,11 +333,6 @@ export function usePdfSearch({
       scheduleSearch(searchQuery, searchCaseSensitive, next, true);
     }
   }, [searchWholeWord, searchQuery, searchCaseSensitive, scheduleSearch]);
-
-  const openSearchAndFocus = useCallback(() => {
-    setSearchOpen(true);
-    window.setTimeout(() => searchInputRef.current?.focus(), 0);
-  }, []);
 
   const toggleSearch = useCallback(() => {
     if (searchOpen) {
@@ -353,6 +391,7 @@ export function usePdfSearch({
     closeSearchAndReset,
     stopSearch,
     stepSearchHit,
+    handleF3Step,
     handleSearchEnter,
     handleQueryChange,
     toggleCaseSensitive,

@@ -83,6 +83,8 @@ export function PptxStageView({
     return undefined;
   }, []);
 
+  const f3StepRef = useRef<(delta: -1 | 1) => void>(() => {});
+
   useEffect(() => {
     if (!searchOpen) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
@@ -99,13 +101,18 @@ export function PptxStageView({
     });
   }, [presenting]);
 
-  // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, Ctrl++/-/0 zoom, presentation navigation
+  // Keyboard shortcuts: F5 presentation mode, Ctrl+F search, F3/Shift+F3 find step, Ctrl++/-/0 zoom, presentation navigation
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
       if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return true;
+      }
+      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
+        e.preventDefault();
+        f3StepRef.current(e.shiftKey ? -1 : 1);
         return true;
       }
       if (!ctx.isEditable && !ctx.mod && !e.altKey && !e.shiftKey && e.key === 'F5') {
@@ -178,6 +185,20 @@ export function PptxStageView({
     },
     [searchHits, onSelectSlide],
   );
+
+  f3StepRef.current = (delta) => {
+    if (searchQuery.trim()) {
+      if (!searchOpen) {
+        setSearchOpen(true);
+      }
+      if (searchHits.length > 0) {
+        jumpHit(activeHitIdx + delta);
+      }
+      return;
+    }
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
 
   const slideHtmlWithMedia = useMemo(() => {
     if (!activeSlide?.html) return '';
@@ -446,7 +467,10 @@ export function PptxStageView({
           })}
         </span>
         {info.has_complex_elements && (
-          <span data-testid="office-complex-notice" className="text-[11px]">
+          <span
+            data-testid="office-complex-notice"
+            className="hidden min-w-0 truncate text-[11px] md:inline"
+          >
             {t('office_viewer.complex_notice')}
           </span>
         )}

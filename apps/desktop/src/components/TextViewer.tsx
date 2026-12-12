@@ -412,6 +412,49 @@ export function TextViewer({
   closeSearchBarRef.current = searchFilter.closeSearchBarAndReset;
   const altLActionRef = useRef<() => void>(() => {});
   altLActionRef.current = searchFilter.handleAltLAction;
+  const lastSearchQueryRef = useRef<string>('');
+  if (searchFilter.searchQuery.trim()) {
+    lastSearchQueryRef.current = searchFilter.searchQuery.trim();
+  }
+  useEffect(() => {
+    lastSearchQueryRef.current = '';
+  }, [tab.doc_id]);
+  const handleF3StepRef = useRef<(delta: -1 | 1) => void>(() => {});
+  handleF3StepRef.current = (delta) => {
+    if (searchFilter.searchOpen) {
+      if (
+        searchFilter.searchQuery.trim() ||
+        searchFilter.searchHits.length > 0 ||
+        richViews.mdReaderHitCount > 0
+      ) {
+        searchFilter.stepSearchHit(delta);
+      } else {
+        searchFilter.searchInputRef.current?.focus();
+      }
+      return;
+    }
+    const historyQuery = searchFilter.searchQuery.trim() || lastSearchQueryRef.current;
+    if (historyQuery) {
+      searchFilter.setSearchOpen(true);
+      searchFilter.handleSearchQueryChange(historyQuery);
+      if (viewMode !== 'markdown') {
+        searchFilter.cancelPendingSearchTimers();
+        void searchFilter.runSearchOrFilter({
+          mode: 'find',
+          query: historyQuery,
+          exclude: searchFilter.excludeQuery,
+          caseSens: searchFilter.caseSensitive,
+          regex: searchFilter.useRegex,
+          levels: searchFilter.selectedLevels,
+        });
+      } else {
+        window.setTimeout(() => searchFilter.stepSearchHit(delta), 0);
+      }
+      return;
+    }
+    searchFilter.setSearchOpen(true);
+    window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+  };
 
   const loadViewport = useCallback(
     async (line: number, col: number) => {
@@ -1168,6 +1211,11 @@ export function TextViewer({
         e.preventDefault();
         searchFilter.setSearchOpen(true);
         window.setTimeout(() => searchFilter.searchInputRef.current?.focus(), 0);
+        return true;
+      }
+      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
+        e.preventDefault();
+        handleF3StepRef.current(e.shiftKey ? -1 : 1);
         return true;
       }
       if (e.altKey && e.key.toLowerCase() === 'l' && searchFilter.searchOpen) {

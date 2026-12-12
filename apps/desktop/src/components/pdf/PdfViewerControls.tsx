@@ -650,7 +650,7 @@ export function PdfViewerControls({
             data-testid="pdf-chapter-breadcrumb"
             title={activeChapterTitle}
             onClick={onOpenOutline}
-            className="max-w-44 truncate rounded px-1 py-0.5 text-start text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+            className="hidden max-w-44 truncate rounded px-1 py-0.5 text-start text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] md:inline-block"
           >
             {activeChapterTitle}
           </button>
@@ -661,7 +661,7 @@ export function PdfViewerControls({
             data-testid="pdf-trim-badge"
             title={t('pdf_viewer.trim_margins_tooltip')}
             onClick={onToggleTrimMargins}
-            className="rounded px-1 py-0.5 font-mono text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+            className="hidden rounded px-1 py-0.5 font-mono text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] md:inline"
           >
             {t('pdf_viewer.trim_margins')}
           </button>
@@ -672,7 +672,7 @@ export function PdfViewerControls({
             data-testid="pdf-rotation-badge"
             title={t('pdf_viewer.reset_rotation_tooltip')}
             onClick={onResetRotation}
-            className="ov-num rounded px-1 py-0.5 font-mono text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)]"
+            className="ov-num hidden rounded px-1 py-0.5 font-mono text-[11px] text-[var(--ov-muted)] transition-colors hover:bg-[var(--ov-surface-hover)] hover:text-[var(--ov-fg)] md:inline"
           >
             {t('pdf_viewer.rotation_deg', { deg: rotation })}
           </button>

@@ -299,6 +299,8 @@ export function SpreadsheetCanvasView({
     [totalRows, totalCols, rowStart, colStart, freezeRows, freezeCols, visibleRowCapacity, onStateChange],
   );
 
+  const f3StepRef = useRef<(delta: -1 | 1) => void>(() => {});
+
   useEffect(() => {
     if (!searchOpen) return;
     return registerDismissible(DISMISS_PRIORITY.BAR, () => {
@@ -307,13 +309,18 @@ export function SpreadsheetCanvasView({
     });
   }, [searchOpen]);
 
-  // Keyboard navigation + Ctrl+C + Ctrl+F
+  // Keyboard navigation + Ctrl+C + Ctrl+F + F3/Shift+F3
   useEffect(() => {
     return registerViewerKeyHandler((e, ctx) => {
       if (ctx.mod && !e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return true;
+      }
+      if (e.key === 'F3' && !ctx.mod && !e.altKey) {
+        e.preventDefault();
+        f3StepRef.current(e.shiftKey ? -1 : 1);
         return true;
       }
       if (ctx.isEditable) return false;
@@ -417,6 +424,20 @@ export function SpreadsheetCanvasView({
     },
     [searchHits],
   );
+
+  f3StepRef.current = (delta) => {
+    if (searchQuery.trim()) {
+      if (!searchOpen) {
+        setSearchOpen(true);
+      }
+      if (searchHits.length > 0) {
+        jumpHit(activeHitIdx + delta);
+      }
+      return;
+    }
+    setSearchOpen(true);
+    window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
 
   // Mouse column resize + drag-selection listeners
   useEffect(() => {
