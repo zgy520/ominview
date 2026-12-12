@@ -495,11 +495,15 @@ fn is_allowed_inline_css_prop(prop: &str) -> bool {
             | "font-family"
             | "text-decoration"
             | "text-align"
+            | "text-align-last"
             | "text-indent"
             | "line-height"
             | "vertical-align"
             | "list-style-type"
             | "white-space"
+            | "writing-mode"
+            | "pointer-events"
+            | "object-fit"
             | "letter-spacing"
             | "margin"
             | "margin-top"
@@ -578,6 +582,7 @@ fn is_safe_css_value(prop: &str, val: &str) -> bool {
             || lower.starts_with("rgb(")
             || lower.starts_with("rgba(")
             || lower.starts_with("linear-gradient(")
+            || lower.starts_with("radial-gradient(")
             || matches!(lower.as_str(), "transparent" | "none");
     }
     true
@@ -613,6 +618,19 @@ fn office_style_filter<'a>(
             None
         } else {
             Some(Cow::Owned(clean))
+        }
+    } else if matches!(attribute, "fill" | "stroke") && value.to_ascii_lowercase().contains("url(")
+    {
+        let trim = value.trim();
+        let ok = trim.starts_with("url(#")
+            && trim.ends_with(')')
+            && trim[5..trim.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        if ok {
+            Some(Cow::Borrowed(trim))
+        } else {
+            None
         }
     } else {
         Some(Cow::Borrowed(value))
@@ -660,6 +678,21 @@ pub(crate) fn sanitize_office_html(raw: &str) -> String {
         "footer",
         "figure",
         "figcaption",
+        "svg",
+        "g",
+        "defs",
+        "linearGradient",
+        "lineargradient",
+        "radialGradient",
+        "radialgradient",
+        "stop",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
     ]);
     let style_props: HashSet<&'static str> = HashSet::from([
         "color",
@@ -671,11 +704,14 @@ pub(crate) fn sanitize_office_html(raw: &str) -> String {
         "font-family",
         "text-decoration",
         "text-align",
+        "text-align-last",
         "text-indent",
         "line-height",
         "vertical-align",
         "list-style-type",
         "white-space",
+        "writing-mode",
+        "pointer-events",
         "letter-spacing",
         "margin",
         "margin-top",
@@ -709,9 +745,60 @@ pub(crate) fn sanitize_office_html(raw: &str) -> String {
         "border-radius",
         "opacity",
         "overflow",
+        "position",
+        "left",
+        "top",
+        "right",
+        "bottom",
+        "transform",
+        "transform-origin",
+        "display",
+        "flex-direction",
+        "justify-content",
+        "align-items",
+        "writing-mode",
+        "pointer-events",
+        "object-fit",
+        "z-index",
         "table-layout",
         "border-collapse",
     ]);
+    let office_svg_attrs = &[
+        "viewBox",
+        "viewbox",
+        "width",
+        "height",
+        "x",
+        "y",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "d",
+        "points",
+        "fill",
+        "fill-opacity",
+        "stroke",
+        "stroke-width",
+        "stroke-dasharray",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-opacity",
+        "opacity",
+        "offset",
+        "stop-color",
+        "stop-opacity",
+        "preserveAspectRatio",
+        "preserveaspectratio",
+        "gradientUnits",
+        "gradientunits",
+        "transform",
+    ];
     Builder::new()
         .tags(tags)
         .add_generic_attributes(&["id", "class", "style"])
@@ -721,6 +808,20 @@ pub(crate) fn sanitize_office_html(raw: &str) -> String {
         .add_tag_attributes("td", &["colspan", "rowspan"])
         .add_tag_attributes("th", &["colspan", "rowspan"])
         .add_tag_attributes("ol", &["start"])
+        .add_tag_attributes("svg", office_svg_attrs)
+        .add_tag_attributes("g", office_svg_attrs)
+        .add_tag_attributes("linearGradient", office_svg_attrs)
+        .add_tag_attributes("lineargradient", office_svg_attrs)
+        .add_tag_attributes("radialGradient", office_svg_attrs)
+        .add_tag_attributes("radialgradient", office_svg_attrs)
+        .add_tag_attributes("stop", office_svg_attrs)
+        .add_tag_attributes("path", office_svg_attrs)
+        .add_tag_attributes("rect", office_svg_attrs)
+        .add_tag_attributes("circle", office_svg_attrs)
+        .add_tag_attributes("ellipse", office_svg_attrs)
+        .add_tag_attributes("line", office_svg_attrs)
+        .add_tag_attributes("polyline", office_svg_attrs)
+        .add_tag_attributes("polygon", office_svg_attrs)
         .link_rel(Some("noopener noreferrer"))
         .attribute_filter(office_style_filter)
         .clean(raw)
@@ -759,7 +860,9 @@ pub(crate) fn sanitize_slide_html(raw: &str) -> String {
         "svg",
         "g",
         "defs",
+        "linearGradient",
         "lineargradient",
+        "radialGradient",
         "radialgradient",
         "stop",
         "path",
@@ -780,6 +883,7 @@ pub(crate) fn sanitize_slide_html(raw: &str) -> String {
         "font-family",
         "text-decoration",
         "text-align",
+        "text-align-last",
         "text-indent",
         "line-height",
         "vertical-align",
@@ -814,11 +918,15 @@ pub(crate) fn sanitize_slide_html(raw: &str) -> String {
         "flex-direction",
         "justify-content",
         "align-items",
+        "writing-mode",
+        "pointer-events",
+        "object-fit",
         "z-index",
         "table-layout",
         "border-collapse",
     ]);
     let svg_attrs = &[
+        "viewBox",
         "viewbox",
         "width",
         "height",
@@ -846,7 +954,9 @@ pub(crate) fn sanitize_slide_html(raw: &str) -> String {
         "offset",
         "stop-color",
         "stop-opacity",
+        "preserveAspectRatio",
         "preserveaspectratio",
+        "gradientUnits",
         "gradientunits",
         "transform",
     ];
@@ -860,7 +970,9 @@ pub(crate) fn sanitize_slide_html(raw: &str) -> String {
         .add_tag_attributes("th", &["colspan", "rowspan"])
         .add_tag_attributes("svg", svg_attrs)
         .add_tag_attributes("g", svg_attrs)
+        .add_tag_attributes("linearGradient", svg_attrs)
         .add_tag_attributes("lineargradient", svg_attrs)
+        .add_tag_attributes("radialGradient", svg_attrs)
         .add_tag_attributes("radialgradient", svg_attrs)
         .add_tag_attributes("stop", svg_attrs)
         .add_tag_attributes("path", svg_attrs)
@@ -1019,13 +1131,15 @@ mod tests {
     #[test]
     fn sanitizes_office_and_slide_html_styles_and_vectors() {
         let doc_html = sanitize_office_html(
-            r##"<p style="color:#1d4ed8;background-image:url(https://evil.test/x);position:fixed">Hello<script>alert(1)</script></p><a href="#ov-fn-1">1</a>"##,
+            r##"<p style="color:#1d4ed8;background-image:url(https://evil.test/x);position:fixed">Hello<script>alert(1)</script></p><a href="#ov-fn-1">1</a><svg viewBox="0 0 20 20"><defs><linearGradient id="ov-dg-1" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#FF0000" stop-opacity="0.8"/></linearGradient></defs><rect x="0" y="0" width="20" height="20" fill="url(#ov-dg-1)"/><rect x="0" y="0" width="5" height="5" fill="url(https://evil.test/g.svg#x)"/></svg>"##,
         );
         assert!(doc_html.contains("color:#1d4ed8"));
-        assert!(!doc_html.contains("url("));
+        assert!(!doc_html.contains("evil.test"));
         assert!(!doc_html.contains("position:fixed"));
         assert!(!doc_html.contains("<script>"));
         assert!(doc_html.contains("href=\"#ov-fn-1\""));
+        assert!(doc_html.contains("<linearGradient"), "got: {doc_html}");
+        assert!(doc_html.contains("url(#ov-dg-1)"), "got: {doc_html}");
 
         let slide_html = sanitize_slide_html(
             r##"<div style="position:absolute;left:10px;top:20px;width:200px;height:100px;background:linear-gradient(180deg,#fff,#ddd)"><svg viewBox="0 0 200 100" width="200" height="100"><rect x="0" y="0" width="200" height="100" rx="8" fill="#2563eb" stroke="#1e40af" stroke-width="2"/></svg></div>"##,

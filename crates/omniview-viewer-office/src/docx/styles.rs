@@ -16,6 +16,28 @@ pub struct ThemeData {
     pub colors: HashMap<String, String>,
     pub major_font: Option<String>,
     pub minor_font: Option<String>,
+    pub major_ea_font: Option<String>,
+    pub minor_ea_font: Option<String>,
+}
+
+fn extract_theme_ea_font(group: Node<'_, '_>) -> Option<String> {
+    group
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "ea")
+        .and_then(|n| n.attribute("typeface"))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            group
+                .children()
+                .find(|n| {
+                    n.is_element()
+                        && n.tag_name().name() == "font"
+                        && n.attribute("script") == Some("Hans")
+                })
+                .and_then(|n| n.attribute("typeface"))
+                .filter(|s| !s.is_empty())
+        })
+        .map(ToString::to_string)
 }
 
 impl ThemeData {
@@ -69,6 +91,7 @@ impl ThemeData {
                 .and_then(|n| n.attribute("typeface"))
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            data.major_ea_font = extract_theme_ea_font(maj);
         }
         if let Some(min) = doc
             .descendants()
@@ -80,6 +103,7 @@ impl ThemeData {
                 .and_then(|n| n.attribute("typeface"))
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            data.minor_ea_font = extract_theme_ea_font(min);
         }
         data
     }
@@ -91,6 +115,17 @@ impl ThemeData {
         }
         if lower.contains("minor") {
             return self.minor_font.clone();
+        }
+        None
+    }
+
+    pub fn resolve_ea_font(&self, name: &str) -> Option<String> {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("major") {
+            return self.major_ea_font.clone();
+        }
+        if lower.contains("minor") {
+            return self.minor_ea_font.clone();
         }
         None
     }
@@ -128,8 +163,72 @@ pub struct RunStyle {
     pub color: Option<String>,
     pub bg_color: Option<String>,
     pub font_size_pt: Option<f32>,
-    pub font_family: Option<String>,
+    pub font_ascii: Option<String>,
+    pub font_east_asia: Option<String>,
     pub vert_align: Option<VertAlign>,
+}
+
+fn sanitize_font_token(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .take(48)
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn push_unique_font(stack: &mut Vec<String>, name: &str) {
+    let quoted = format!("'{name}'");
+    if !stack.contains(&quoted) {
+        stack.push(quoted);
+    }
+}
+
+fn expand_east_asia_aliases(ea: &str, stack: &mut Vec<String>) -> bool {
+    push_unique_font(stack, ea);
+    let lower = ea.to_ascii_lowercase();
+    if ea.contains("仿宋") || lower.contains("fangsong") {
+        for alias in ["仿宋_GB2312", "仿宋", "FangSong", "STFangsong"] {
+            push_unique_font(stack, alias);
+        }
+        return true;
+    }
+    if ea.contains("楷体") || lower.contains("kaiti") {
+        for alias in ["楷体_GB2312", "楷体", "KaiTi", "STKaiti"] {
+            push_unique_font(stack, alias);
+        }
+        return true;
+    }
+    if ea.contains("宋体")
+        || ea.contains("新宋体")
+        || ea.contains("小标宋")
+        || lower.contains("simsun")
+    {
+        for alias in ["SimSun", "Songti SC"] {
+            push_unique_font(stack, alias);
+        }
+        return true;
+    }
+    if ea.contains("黑体") || lower.contains("simhei") {
+        for alias in ["SimHei", "Heiti SC"] {
+            push_unique_font(stack, alias);
+        }
+        return false;
+    }
+    if ea.contains("微软雅黑") {
+        push_unique_font(stack, "Microsoft YaHei");
+        return false;
+    }
+    if ea.contains("等线") {
+        push_unique_font(stack, "DengXian");
+        return false;
+    }
+    ea.contains('宋') || ea.contains('楷') || lower.contains("mincho") || lower.contains("batang")
 }
 
 impl RunStyle {
@@ -155,12 +254,45 @@ impl RunStyle {
         if other.font_size_pt.is_some() {
             self.font_size_pt = other.font_size_pt;
         }
-        if other.font_family.is_some() {
-            self.font_family = other.font_family.clone();
+        if other.font_ascii.is_some() {
+            self.font_ascii = other.font_ascii.clone();
+        }
+        if other.font_east_asia.is_some() {
+            self.font_east_asia = other.font_east_asia.clone();
         }
         if other.vert_align.is_some() {
             self.vert_align = other.vert_align;
         }
+    }
+
+    pub fn resolved_font_family_css(&self) -> Option<String> {
+        let mut stack = Vec::new();
+        let mut prefer_serif = false;
+        if let Some(ref ascii) = self.font_ascii {
+            if let Some(clean) = sanitize_font_token(ascii) {
+                let lower = clean.to_ascii_lowercase();
+                if lower.contains("times") || lower.contains("georgia") || lower.contains("song") {
+                    prefer_serif = true;
+                }
+                push_unique_font(&mut stack, &clean);
+            }
+        }
+        if let Some(ref ea) = self.font_east_asia {
+            if let Some(clean) = sanitize_font_token(ea) {
+                if expand_east_asia_aliases(&clean, &mut stack) {
+                    prefer_serif = true;
+                }
+            }
+        }
+        if stack.is_empty() {
+            return None;
+        }
+        stack.push(if prefer_serif {
+            "serif".to_string()
+        } else {
+            "sans-serif".to_string()
+        });
+        Some(stack.join(","))
     }
 
     pub fn to_inline_css(&self, base: &RunStyle) -> String {
@@ -179,16 +311,9 @@ impl RunStyle {
                 parts.push(format!("font-size:{sz:.1}pt"));
             }
         }
-        if let Some(ref ff) = self.font_family {
-            if base.font_family.as_ref() != Some(ff) {
-                let safe_ff: String = ff
-                    .chars()
-                    .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-                    .take(48)
-                    .collect();
-                if !safe_ff.trim().is_empty() {
-                    parts.push(format!("font-family:'{}',sans-serif", safe_ff.trim()));
-                }
+        if let Some(ff_css) = self.resolved_font_family_css() {
+            if base.resolved_font_family_css().as_ref() != Some(&ff_css) {
+                parts.push(format!("font-family:{ff_css}"));
             }
         }
         parts.join(";")
@@ -201,16 +326,24 @@ pub struct ParaStyle {
     pub align: Option<&'static str>,
     pub space_before_pt: Option<f32>,
     pub space_after_pt: Option<f32>,
+    pub space_before_lines: Option<f32>,
+    pub space_after_lines: Option<f32>,
     pub line_height: Option<f32>,
+    pub line_height_pt: Option<f32>,
     pub indent_left_pt: Option<f32>,
     pub indent_right_pt: Option<f32>,
     pub indent_first_pt: Option<f32>,
+    pub indent_left_chars: Option<f32>,
+    pub indent_right_chars: Option<f32>,
+    pub indent_first_chars: Option<f32>,
     pub page_break_before: bool,
     pub bg_color: Option<String>,
     pub bottom_border: Option<String>,
     pub num_id: Option<u32>,
     pub ilvl: Option<u32>,
     pub run: RunStyle,
+    /// Paragraph-mark run properties (`<w:pPr><w:rPr>`): applies to empty spacer height / list mark, never body runs.
+    pub mark_run: RunStyle,
 }
 
 impl ParaStyle {
@@ -227,8 +360,19 @@ impl ParaStyle {
         if other.space_after_pt.is_some() {
             self.space_after_pt = other.space_after_pt;
         }
+        if other.space_before_lines.is_some() {
+            self.space_before_lines = other.space_before_lines;
+        }
+        if other.space_after_lines.is_some() {
+            self.space_after_lines = other.space_after_lines;
+        }
         if other.line_height.is_some() {
             self.line_height = other.line_height;
+            self.line_height_pt = None;
+        }
+        if other.line_height_pt.is_some() {
+            self.line_height_pt = other.line_height_pt;
+            self.line_height = None;
         }
         if other.indent_left_pt.is_some() {
             self.indent_left_pt = other.indent_left_pt;
@@ -238,6 +382,15 @@ impl ParaStyle {
         }
         if other.indent_first_pt.is_some() {
             self.indent_first_pt = other.indent_first_pt;
+        }
+        if other.indent_left_chars.is_some() {
+            self.indent_left_chars = other.indent_left_chars;
+        }
+        if other.indent_right_chars.is_some() {
+            self.indent_right_chars = other.indent_right_chars;
+        }
+        if other.indent_first_chars.is_some() {
+            self.indent_first_chars = other.indent_first_chars;
         }
         if other.page_break_before {
             self.page_break_before = true;
@@ -255,42 +408,82 @@ impl ParaStyle {
             self.ilvl = other.ilvl;
         }
         self.run.apply_overlay(&other.run);
+        self.mark_run.apply_overlay(&other.mark_run);
     }
 
     pub fn to_inline_css(&self, is_list_item: bool) -> String {
         let mut parts = Vec::new();
-        if let Some(align) = self.align {
-            parts.push(format!("text-align:{align}"));
+        let base_font_pt = self
+            .run
+            .font_size_pt
+            .or(self.mark_run.font_size_pt)
+            .unwrap_or(10.5);
+
+        match self.align {
+            Some("distribute") => parts.push("text-align:justify;text-align-last:justify".into()),
+            Some(align) => parts.push(format!("text-align:{align}")),
+            None => {}
         }
-        if let Some(sb) = self.space_before_pt {
-            if (0.0..=120.0).contains(&sb) {
-                parts.push(format!("margin-top:{sb:.1}pt"));
+
+        let sb = self
+            .space_before_lines
+            .map(|l| (l / 100.0) * base_font_pt * 1.4)
+            .or(self.space_before_pt);
+        if let Some(v) = sb {
+            if (0.0..=160.0).contains(&v) {
+                parts.push(format!("margin-top:{v:.1}pt"));
             }
         }
-        if let Some(sa) = self.space_after_pt {
-            if (0.0..=120.0).contains(&sa) {
-                parts.push(format!("margin-bottom:{sa:.1}pt"));
+
+        let sa = self
+            .space_after_lines
+            .map(|l| (l / 100.0) * base_font_pt * 1.4)
+            .or(self.space_after_pt);
+        if let Some(v) = sa {
+            if (0.0..=160.0).contains(&v) {
+                parts.push(format!("margin-bottom:{v:.1}pt"));
             }
         }
-        if let Some(lh) = self.line_height {
+
+        if let Some(lh_pt) = self.line_height_pt {
+            if (10.0..=72.0).contains(&lh_pt) {
+                parts.push(format!("line-height:{lh_pt:.1}pt"));
+            }
+        } else if let Some(lh) = self.line_height {
             if (1.0..=2.8).contains(&lh) {
                 parts.push(format!("line-height:{lh:.2}"));
             }
         }
+
         if !is_list_item {
-            if let Some(il) = self.indent_left_pt {
-                if il > 0.5 && il <= 240.0 {
-                    parts.push(format!("margin-inline-start:{il:.1}pt"));
+            let il = self
+                .indent_left_chars
+                .filter(|c| *c > 0.0)
+                .map(|c| (c / 100.0) * base_font_pt)
+                .or(self.indent_left_pt);
+            if let Some(v) = il {
+                if v > 0.5 && v <= 420.0 {
+                    parts.push(format!("margin-inline-start:{v:.1}pt"));
                 }
             }
-            if let Some(ir) = self.indent_right_pt {
-                if ir > 0.5 && ir <= 240.0 {
-                    parts.push(format!("margin-inline-end:{ir:.1}pt"));
+            let ir = self
+                .indent_right_chars
+                .filter(|c| *c > 0.0)
+                .map(|c| (c / 100.0) * base_font_pt)
+                .or(self.indent_right_pt);
+            if let Some(v) = ir {
+                if v > 0.5 && v <= 420.0 {
+                    parts.push(format!("margin-inline-end:{v:.1}pt"));
                 }
             }
-            if let Some(ind) = self.indent_first_pt {
-                if ind.abs() > 0.5 && ind.abs() <= 144.0 {
-                    parts.push(format!("text-indent:{ind:.1}pt"));
+            let ind = self
+                .indent_first_chars
+                .filter(|c| c.abs() > 0.0)
+                .map(|c| (c / 100.0) * base_font_pt)
+                .or(self.indent_first_pt);
+            if let Some(v) = ind {
+                if v.abs() > 0.5 && v.abs() <= 360.0 {
+                    parts.push(format!("text-indent:{v:.1}pt"));
                 }
             }
         }
@@ -304,6 +497,9 @@ impl ParaStyle {
             if self.heading_level.is_none() && (6.0..=72.0).contains(&sz) {
                 parts.push(format!("font-size:{sz:.1}pt"));
             }
+        }
+        if let Some(ff_css) = self.run.resolved_font_family_css() {
+            parts.push(format!("font-family:{ff_css}"));
         }
         if let Some(ref c) = self.run.color {
             parts.push(format!("color:{c}"));
@@ -323,6 +519,7 @@ struct RawStyleDef {
 pub struct StyleRegistry {
     pub theme: ThemeData,
     pub doc_default_para: ParaStyle,
+    default_para_style_id: Option<String>,
     para_styles: HashMap<String, RawStyleDef>,
     char_styles: HashMap<String, RawStyleDef>,
 }
@@ -404,6 +601,11 @@ impl StyleRegistry {
             if style_type == "character" {
                 reg.char_styles.insert(style_id.to_string(), raw);
             } else {
+                if reg.default_para_style_id.is_none()
+                    && attr_local(style_node, "default") == Some("1")
+                {
+                    reg.default_para_style_id = Some(style_id.to_string());
+                }
                 reg.para_styles.insert(style_id.to_string(), raw);
             }
         }
@@ -412,7 +614,7 @@ impl StyleRegistry {
 
     pub fn resolve_para_style(&self, style_id: Option<&str>) -> ParaStyle {
         let mut out = self.doc_default_para.clone();
-        let Some(id) = style_id else {
+        let Some(id) = style_id.or(self.default_para_style_id.as_deref()) else {
             return out;
         };
         let mut chain = Vec::new();
@@ -546,6 +748,213 @@ pub(crate) fn apply_tint_shade(hex: &str, tint: Option<&str>, shade: Option<&str
     )
 }
 
+fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let rf = (r / 255.0).clamp(0.0, 1.0);
+    let gf = (g / 255.0).clamp(0.0, 1.0);
+    let bf = (b / 255.0).clamp(0.0, 1.0);
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < 1e-9 {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if (max - rf).abs() < 1e-9 {
+        (gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }
+    } else if (max - gf).abs() < 1e-9 {
+        (bf - rf) / d + 2.0
+    } else {
+        (rf - gf) / d + 4.0
+    };
+    h /= 6.0;
+    (h, s, l)
+}
+
+fn hue_to_rgb(p: f64, q: f64, mut t: f64) -> f64 {
+    if t < 0.0 {
+        t += 1.0;
+    }
+    if t > 1.0 {
+        t -= 1.0;
+    }
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t;
+    }
+    if t < 0.5 {
+        return q;
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    }
+    p
+}
+
+fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
+    if s <= 1e-9 {
+        let v = (l * 255.0).clamp(0.0, 255.0);
+        return (v, v, v);
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    (
+        (hue_to_rgb(p, q, h + 1.0 / 3.0) * 255.0).clamp(0.0, 255.0),
+        (hue_to_rgb(p, q, h) * 255.0).clamp(0.0, 255.0),
+        (hue_to_rgb(p, q, h - 1.0 / 3.0) * 255.0).clamp(0.0, 255.0),
+    )
+}
+
+pub(crate) fn apply_ooxml_hsl_color_mods(
+    base_hex: &str,
+    color_node: Node<'_, '_>,
+) -> (String, f64) {
+    let Some(clean) = base_hex.strip_prefix('#') else {
+        return (base_hex.to_string(), 1.0);
+    };
+    if clean.len() != 6 {
+        return (base_hex.to_string(), 1.0);
+    }
+    let Ok(r0) = u8::from_str_radix(&clean[0..2], 16) else {
+        return (base_hex.to_string(), 1.0);
+    };
+    let Ok(g0) = u8::from_str_radix(&clean[2..4], 16) else {
+        return (base_hex.to_string(), 1.0);
+    };
+    let Ok(b0) = u8::from_str_radix(&clean[4..6], 16) else {
+        return (base_hex.to_string(), 1.0);
+    };
+
+    let (mut r, mut g, mut b) = (f64::from(r0), f64::from(g0), f64::from(b0));
+    let mut alpha = 1.0f64;
+
+    for mod_node in color_node.children().filter(|n| n.is_element()) {
+        let Some(val) = attr_local(mod_node, "val").and_then(|s| s.parse::<f64>().ok()) else {
+            continue;
+        };
+        let frac = val / 100_000.0;
+        match mod_node.tag_name().name() {
+            "tint" => {
+                let factor = frac.clamp(0.0, 1.0);
+                r = 255.0 - (255.0 - r) * factor;
+                g = 255.0 - (255.0 - g) * factor;
+                b = 255.0 - (255.0 - b) * factor;
+            }
+            "shade" => {
+                let factor = frac.clamp(0.0, 1.0);
+                r *= factor;
+                g *= factor;
+                b *= factor;
+            }
+            "lumMod" => {
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+                let nl = (l * frac).clamp(0.0, 1.0);
+                (r, g, b) = hsl_to_rgb(h, s, nl);
+            }
+            "lumOff" => {
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+                let nl = (l + frac).clamp(0.0, 1.0);
+                (r, g, b) = hsl_to_rgb(h, s, nl);
+            }
+            "satMod" => {
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+                let ns = (s * frac).clamp(0.0, 1.0);
+                (r, g, b) = hsl_to_rgb(h, ns, l);
+            }
+            "satOff" => {
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+                let ns = (s + frac).clamp(0.0, 1.0);
+                (r, g, b) = hsl_to_rgb(h, ns, l);
+            }
+            "alpha" => {
+                alpha = frac.clamp(0.0, 1.0);
+            }
+            "alphaMod" => {
+                alpha = (alpha * frac).clamp(0.0, 1.0);
+            }
+            "alphaOff" => {
+                alpha = (alpha + frac).clamp(0.0, 1.0);
+            }
+            _ => {}
+        }
+    }
+
+    let hex = format!(
+        "#{:02X}{:02X}{:02X}",
+        r.round().clamp(0.0, 255.0) as u8,
+        g.round().clamp(0.0, 255.0) as u8,
+        b.round().clamp(0.0, 255.0) as u8
+    );
+    (hex, alpha)
+}
+
+pub(crate) fn resolve_drawingml_color_rgba(
+    color_node: Node<'_, '_>,
+    theme: &ThemeData,
+) -> Option<(String, f64)> {
+    let base_hex = match color_node.tag_name().name() {
+        "srgbClr" => attr_local(color_node, "val").and_then(normalize_hex_6)?,
+        "sysClr" => attr_local(color_node, "lastClr")
+            .or_else(|| attr_local(color_node, "val"))
+            .and_then(normalize_hex_6)?,
+        "prstClr" => attr_local(color_node, "val")
+            .and_then(map_highlight_color)
+            .map(ToString::to_string)?,
+        "schemeClr" => {
+            let slot = attr_local(color_node, "val")?;
+            theme.colors.get(slot).cloned()?
+        }
+        _ => return None,
+    };
+    Some(apply_ooxml_hsl_color_mods(&base_hex, color_node))
+}
+
+pub(crate) fn resolve_drawingml_color_node(
+    color_node: Node<'_, '_>,
+    theme: &ThemeData,
+) -> Option<String> {
+    let (hex, alpha) = resolve_drawingml_color_rgba(color_node, theme)?;
+    if alpha < 0.999 {
+        let clean = hex.strip_prefix('#').unwrap_or("000000");
+        let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(0);
+        let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(0);
+        let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(0);
+        return Some(format!("rgba({r},{g},{b},{alpha:.2})"));
+    }
+    Some(hex)
+}
+
+pub(crate) fn resolve_drawingml_fill_color(
+    fill_parent: Node<'_, '_>,
+    theme: &ThemeData,
+) -> Option<String> {
+    for child in fill_parent.children().filter(|n| n.is_element()) {
+        if let Some(c) = resolve_drawingml_color_node(child, theme) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_drawingml_fill_rgba(
+    fill_parent: Node<'_, '_>,
+    theme: &ThemeData,
+) -> Option<(String, f64)> {
+    for child in fill_parent.children().filter(|n| n.is_element()) {
+        if let Some(res) = resolve_drawingml_color_rgba(child, theme) {
+            return Some(res);
+        }
+    }
+    None
+}
+
 pub(crate) fn resolve_docx_color(node: Node<'_, '_>, theme: &ThemeData) -> Option<String> {
     if let Some(val) = attr_local(node, "val").and_then(normalize_hex_6) {
         return Some(val);
@@ -614,6 +1023,15 @@ pub fn parse_rpr(rpr: Node<'_, '_>, theme: &ThemeData) -> RunStyle {
                     style.color = Some(hex);
                 }
             }
+            "textFill" => {
+                if style.color.is_none() {
+                    if let Some(sf) = child_named(child, "solidFill") {
+                        if let Some(hex) = resolve_drawingml_fill_color(sf, theme) {
+                            style.color = Some(hex);
+                        }
+                    }
+                }
+            }
             "highlight" => {
                 if let Some(val) = attr_local(child, "val").and_then(map_highlight_color) {
                     style.bg_color = Some(val.to_string());
@@ -633,15 +1051,19 @@ pub fn parse_rpr(rpr: Node<'_, '_>, theme: &ThemeData) -> RunStyle {
                 }
             }
             "rFonts" => {
-                let raw = attr_local(child, "ascii")
-                    .or_else(|| attr_local(child, "hAnsi"))
-                    .or_else(|| attr_local(child, "eastAsia"));
-                if let Some(font_name) = raw {
-                    style.font_family = Some(font_name.to_string());
+                if let Some(ascii_raw) =
+                    attr_local(child, "ascii").or_else(|| attr_local(child, "hAnsi"))
+                {
+                    style.font_ascii = Some(ascii_raw.to_string());
                 } else if let Some(theme_key) =
                     attr_local(child, "asciiTheme").or_else(|| attr_local(child, "hAnsiTheme"))
                 {
-                    style.font_family = theme.resolve_font(theme_key);
+                    style.font_ascii = theme.resolve_font(theme_key);
+                }
+                if let Some(ea_raw) = attr_local(child, "eastAsia") {
+                    style.font_east_asia = Some(ea_raw.to_string());
+                } else if let Some(ea_theme_key) = attr_local(child, "eastAsiaTheme") {
+                    style.font_east_asia = theme.resolve_ea_font(ea_theme_key);
                 }
             }
             "vertAlign" => {
@@ -681,6 +1103,7 @@ pub fn parse_ppr(ppr: Node<'_, '_>, theme: &ThemeData) -> ParaStyle {
                     Some("center") => Some("center"),
                     Some("right") | Some("end") => Some("end"),
                     Some("both") => Some("justify"),
+                    Some("distribute") => Some("distribute"),
                     Some("left") | Some("start") => Some("start"),
                     _ => style.align,
                 };
@@ -689,13 +1112,27 @@ pub fn parse_ppr(ppr: Node<'_, '_>, theme: &ThemeData) -> ParaStyle {
                 if let Some(b) = attr_local(child, "before").and_then(|v| v.parse::<f32>().ok()) {
                     style.space_before_pt = Some(b / 20.0);
                 }
+                if let Some(bl) =
+                    attr_local(child, "beforeLines").and_then(|v| v.parse::<f32>().ok())
+                {
+                    style.space_before_lines = Some(bl);
+                }
                 if let Some(a) = attr_local(child, "after").and_then(|v| v.parse::<f32>().ok()) {
                     style.space_after_pt = Some(a / 20.0);
                 }
+                if let Some(al) =
+                    attr_local(child, "afterLines").and_then(|v| v.parse::<f32>().ok())
+                {
+                    style.space_after_lines = Some(al);
+                }
                 if let Some(line) = attr_local(child, "line").and_then(|v| v.parse::<f32>().ok()) {
                     let rule = attr_local(child, "lineRule").unwrap_or("auto");
-                    if rule == "auto" {
+                    if rule.eq_ignore_ascii_case("exact") || rule.eq_ignore_ascii_case("atLeast") {
+                        style.line_height_pt = Some((line / 20.0).clamp(10.0, 72.0));
+                        style.line_height = None;
+                    } else if rule.eq_ignore_ascii_case("auto") {
                         style.line_height = Some((line / 240.0).clamp(1.0, 2.8));
+                        style.line_height_pt = None;
                     }
                 }
             }
@@ -706,11 +1143,20 @@ pub fn parse_ppr(ppr: Node<'_, '_>, theme: &ThemeData) -> ParaStyle {
                 {
                     style.indent_left_pt = Some(l / 20.0);
                 }
+                if let Some(lc) = attr_local(child, "leftChars").and_then(|v| v.parse::<f32>().ok())
+                {
+                    style.indent_left_chars = Some(lc);
+                }
                 if let Some(r) = attr_local(child, "right")
                     .or_else(|| attr_local(child, "end"))
                     .and_then(|v| v.parse::<f32>().ok())
                 {
                     style.indent_right_pt = Some(r / 20.0);
+                }
+                if let Some(rc) =
+                    attr_local(child, "rightChars").and_then(|v| v.parse::<f32>().ok())
+                {
+                    style.indent_right_chars = Some(rc);
                 }
                 if let Some(fl) = attr_local(child, "firstLine").and_then(|v| v.parse::<f32>().ok())
                 {
@@ -719,6 +1165,15 @@ pub fn parse_ppr(ppr: Node<'_, '_>, theme: &ThemeData) -> ParaStyle {
                     attr_local(child, "hanging").and_then(|v| v.parse::<f32>().ok())
                 {
                     style.indent_first_pt = Some(-hg / 20.0);
+                }
+                if let Some(flc) =
+                    attr_local(child, "firstLineChars").and_then(|v| v.parse::<f32>().ok())
+                {
+                    style.indent_first_chars = Some(flc);
+                } else if let Some(hgc) =
+                    attr_local(child, "hangingChars").and_then(|v| v.parse::<f32>().ok())
+                {
+                    style.indent_first_chars = Some(-hgc);
                 }
             }
             "pageBreakBefore" => {
@@ -760,7 +1215,8 @@ pub fn parse_ppr(ppr: Node<'_, '_>, theme: &ThemeData) -> ParaStyle {
                 }
             }
             "rPr" => {
-                style.run.apply_overlay(&parse_rpr(child, theme));
+                // In <w:pPr>, <w:rPr> only styles the paragraph mark (empty spacer height / numbering mark), not text runs.
+                style.mark_run.apply_overlay(&parse_rpr(child, theme));
             }
             _ => {}
         }

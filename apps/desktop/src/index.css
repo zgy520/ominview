@@ -1130,10 +1130,13 @@ body,
 .ov-office-doc h4 { font-size: 1rem; font-weight: 600; margin-block: 0.45rem; }
 .ov-office-doc h5 { font-size: 0.94rem; font-weight: 600; margin-block: 0.4rem; }
 .ov-office-doc h6 { font-size: 0.88rem; font-weight: 600; margin-block: 0.35rem; color: var(--ov-fg-muted); }
-.ov-office-doc p { margin-block: 0.5rem; line-height: 1.65; }
+.ov-office-doc p { margin-block: 0.25rem; line-height: 1.55; }
+.ov-office-doc p.ov-docx-empty { margin-block: 0; user-select: none; }
 .ov-office-doc p.ov-align-center, .ov-office-doc h1.ov-align-center { text-align: center; }
 .ov-office-doc p.ov-align-end { text-align: end; }
 .ov-office-doc p.ov-align-justify { text-align: justify; }
+.ov-office-doc p.ov-align-distribute { text-align: justify; text-align-last: justify; }
+.ov-office-doc u { text-underline-offset: 0.22em; text-decoration-thickness: 1px; }
 .ov-office-doc ul { padding-inline-start: 1.5rem; margin-block: 0.5rem; list-style-type: disc; }
 .ov-office-doc ol { padding-inline-start: 1.5rem; margin-block: 0.5rem; list-style-type: decimal; }
 .ov-office-doc table { width: 100%; border-collapse: collapse; margin-block: 0.75rem; font-size: 0.9em; }
@@ -1146,6 +1149,9 @@ body,
 .ov-office-doc .ov-docx-footer { font-size: 0.78em; color: var(--ov-fg-muted); border-top: 1px solid var(--ov-border); padding-top: 0.4rem; margin-top: 1.25rem; }
 .ov-office-doc .ov-docx-footnotes { font-size: 0.85em; color: var(--ov-fg-muted); border-top: 1px solid var(--ov-border); margin-top: 1.5rem; padding-top: 0.75rem; }
 .ov-office-doc .ov-docx-fn-ref { font-size: 0.75em; vertical-align: super; margin-inline: 0.1em; color: var(--ov-accent); }
+.ov-office-doc .ov-docx-canvas { margin-block: 0.5rem; margin-inline: auto; max-width: none; }
+.ov-office-doc .ov-docx-shape-text p { margin-block: 0; line-height: 1.2; }
+.ov-office-doc .ov-docx-shape svg { overflow: visible; }
 .ov-office-long > * { content-visibility: auto; contain-intrinsic-size: auto 3rem; }
 .ov-office-slide h2.ov-slide-title { font-size: 1.4rem; font-weight: 700; margin-bottom: 0.75rem; color: var(--ov-fg); }
 .ov-office-slide ul.ov-slide-bullets { padding-inline-start: 1.4rem; list-style-type: disc; line-height: 1.7; }

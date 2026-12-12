@@ -217,13 +217,21 @@ export function DocxReaderView({
   const articleStyle = useMemo<React.CSSProperties>(() => {
     const baseFontPx = 14 * docxZoom;
     if (docxWidthMode === 'standard' && pageLayout) {
+      const padHLeft = Math.max(24, Math.min(144, Math.round(pageLayout.margin_left_px)));
+      const padHRight = Math.max(24, Math.min(144, Math.round(pageLayout.margin_right_px)));
+      const padVTop = Math.max(24, Math.min(120, Math.round(pageLayout.margin_top_px * 0.85)));
+      const padVBottom = Math.max(
+        24,
+        Math.min(120, Math.round(pageLayout.margin_bottom_px * 0.85)),
+      );
       return {
         fontSize: `${baseFontPx}px`,
         maxWidth: `${Math.round(pageLayout.width_px)}px`,
-        paddingTop: `${Math.round(pageLayout.margin_top_px * 0.65)}px`,
-        paddingBottom: `${Math.round(pageLayout.margin_bottom_px * 0.65)}px`,
-        paddingInlineStart: `${Math.round(pageLayout.margin_left_px * 0.65)}px`,
-        paddingInlineEnd: `${Math.round(pageLayout.margin_right_px * 0.65)}px`,
+        boxSizing: 'border-box',
+        paddingTop: `${padVTop}px`,
+        paddingBottom: `${padVBottom}px`,
+        paddingInlineStart: `${padHLeft}px`,
+        paddingInlineEnd: `${padHRight}px`,
       };
     }
     return { fontSize: `${baseFontPx}px` };

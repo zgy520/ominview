@@ -17,8 +17,8 @@ pub const DOCX_HTML_ASSET: &str = "docx-html";
 
 enum OfficeBackend {
     Spreadsheet(Box<SpreadsheetDoc>),
-    Docx(DocxDoc),
-    Pptx(PptxDoc),
+    Docx(Box<DocxDoc>),
+    Pptx(Box<PptxDoc>),
     LegacyUnsupported,
 }
 
@@ -43,8 +43,8 @@ impl OfficeViewerSession {
             "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => {
                 OfficeBackend::Spreadsheet(Box::new(SpreadsheetDoc::open(Arc::clone(&resource))?))
             }
-            "docx" => OfficeBackend::Docx(DocxDoc::open(Arc::clone(&resource))?),
-            "pptx" => OfficeBackend::Pptx(PptxDoc::open(Arc::clone(&resource))?),
+            "docx" => OfficeBackend::Docx(Box::new(DocxDoc::open(Arc::clone(&resource))?)),
+            "pptx" => OfficeBackend::Pptx(Box::new(PptxDoc::open(Arc::clone(&resource))?)),
             "doc" | "ppt" => {
                 let mut reader = resource.open_reader()?;
                 let mut hdr = [0u8; 8];

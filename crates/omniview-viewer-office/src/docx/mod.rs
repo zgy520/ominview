@@ -1,3 +1,4 @@
+pub mod drawing;
 pub mod numbering;
 pub mod styles;
 pub mod table;
@@ -36,6 +37,9 @@ pub struct DocxRenderCtx<'a> {
     pub endnotes: &'a HashMap<String, String>,
     pub used_footnotes: &'a mut Vec<(String, String)>,
     pub para_idx: u32,
+    pub emit_empty_paragraphs: bool,
+    pub in_shape_textbox: bool,
+    pub next_grad_id: u32,
 }
 
 impl DocxDoc {
@@ -109,6 +113,9 @@ impl DocxDoc {
             endnotes: &endnotes,
             used_footnotes: &mut used_footnotes,
             para_idx: 0,
+            emit_empty_paragraphs: true,
+            in_shape_textbox: false,
+            next_grad_id: 1,
         };
 
         let mut list_stack = ListStack::default();
@@ -314,6 +321,9 @@ fn render_header_footer_part<R: Read + Seek>(
         endnotes: &empty_notes,
         used_footnotes: &mut used_notes,
         para_idx: 100_000,
+        emit_empty_paragraphs: false,
+        in_shape_textbox: false,
+        next_grad_id: 100_000,
     };
     let mut list_stack = ListStack::default();
     let mut dummy_outline = Vec::new();
@@ -418,11 +428,87 @@ pub(crate) fn escape_html_text(input: &str) -> String {
     out
 }
 
+fn escape_docx_text_preserving_spaces(input: &str, preserve_all_spaces: bool) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(input.len());
+    for (idx, &ch) in chars.iter().enumerate() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            ' ' => {
+                let prev_space = idx > 0 && chars[idx - 1] == ' ';
+                let at_edge = idx == 0 || idx + 1 == len;
+                if preserve_all_spaces || prev_space || at_edge {
+                    out.push('\u{00A0}');
+                } else {
+                    out.push(' ');
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_alternate_content(
+    alt_node: Node<'_, '_>,
+    ctx: &mut DocxRenderCtx<'_>,
+    plain_accum: &mut String,
+    out_has_anchor: &mut bool,
+    out: &mut String,
+) {
+    let mut rendered = false;
+    for choice in alt_node
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "Choice")
+    {
+        let mut choice_buf = String::new();
+        for ch in choice.children().filter(|n| n.is_element()) {
+            match ch.tag_name().name() {
+                "drawing" => drawing::render_drawing_element(
+                    ch,
+                    ctx,
+                    plain_accum,
+                    out_has_anchor,
+                    &mut choice_buf,
+                ),
+                "pict" => drawing::render_pict_fallback(ch, ctx, plain_accum, &mut choice_buf),
+                _ => {}
+            }
+        }
+        if !choice_buf.is_empty() {
+            out.push_str(&choice_buf);
+            rendered = true;
+            break;
+        }
+    }
+
+    if !rendered {
+        if let Some(fb) = child_named(alt_node, "Fallback") {
+            for ch in fb.children().filter(|n| n.is_element()) {
+                match ch.tag_name().name() {
+                    "drawing" => {
+                        drawing::render_drawing_element(ch, ctx, plain_accum, out_has_anchor, out)
+                    }
+                    "pict" => drawing::render_pict_fallback(ch, ctx, plain_accum, out),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 fn render_run(
     run_node: Node<'_, '_>,
     base_run: &RunStyle,
     ctx: &mut DocxRenderCtx<'_>,
     plain_accum: &mut String,
+    out_had_page_break: &mut bool,
+    out_has_anchor: &mut bool,
     out: &mut String,
 ) {
     let mut effective = base_run.clone();
@@ -439,6 +525,7 @@ fn render_run(
     let strike = effective.strike.unwrap_or(false);
 
     let mut inner = String::new();
+    let mut block_drawing = String::new();
     let mut has_page_break = false;
 
     for child in run_node.children().filter(|n| n.is_element()) {
@@ -446,7 +533,8 @@ fn render_run(
             "t" => {
                 if let Some(txt) = child.text() {
                     plain_accum.push_str(txt);
-                    inner.push_str(&escape_html_text(txt));
+                    let preserve_all = underline || txt.trim().is_empty();
+                    inner.push_str(&escape_docx_text_preserving_spaces(txt, preserve_all));
                 }
             }
             "br" => {
@@ -456,7 +544,10 @@ fn render_run(
                     inner.push_str("<br/>");
                 }
             }
-            "tab" => inner.push(' '),
+            "tab" => {
+                plain_accum.push(' ');
+                inner.push_str("\u{00A0}\u{00A0}\u{00A0}\u{00A0}");
+            }
             "footnoteReference" | "endnoteReference" => {
                 if let Some(note_id) = attr_local(child, "id") {
                     let note_map = if child.tag_name().name() == "endnoteReference" {
@@ -486,71 +577,62 @@ fn render_run(
                     }
                 }
             }
-            "drawing" | "pict" => {
-                render_drawing_media(child, ctx, &mut inner);
+            "AlternateContent" => {
+                render_alternate_content(
+                    child,
+                    ctx,
+                    plain_accum,
+                    out_has_anchor,
+                    &mut block_drawing,
+                );
+            }
+            "drawing" => {
+                drawing::render_drawing_element(
+                    child,
+                    ctx,
+                    plain_accum,
+                    out_has_anchor,
+                    &mut block_drawing,
+                );
+            }
+            "pict" => {
+                drawing::render_pict_fallback(child, ctx, plain_accum, &mut block_drawing);
             }
             _ => {}
         }
     }
 
     if has_page_break {
+        *out_had_page_break = true;
         out.push_str("<hr class=\"ov-docx-page-break\"/>");
     }
-    if inner.is_empty() {
-        return;
-    }
-
-    match effective.vert_align {
-        Some(VertAlign::Superscript) => inner = format!("<sup>{inner}</sup>"),
-        Some(VertAlign::Subscript) => inner = format!("<sub>{inner}</sub>"),
-        _ => {}
-    }
-    if bold {
-        inner = format!("<strong>{inner}</strong>");
-    }
-    if italic {
-        inner = format!("<em>{inner}</em>");
-    }
-    if underline {
-        inner = format!("<u>{inner}</u>");
-    }
-    if strike {
-        inner = format!("<s>{inner}</s>");
-    }
-
-    let css = effective.to_inline_css(base_run);
-    if !css.is_empty() {
-        inner = format!("<span style=\"{css}\">{inner}</span>");
-    }
-    out.push_str(&inner);
-}
-
-fn render_drawing_media(drawing_node: Node<'_, '_>, ctx: &mut DocxRenderCtx<'_>, out: &mut String) {
-    let width_px = drawing_node
-        .descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == "extent")
-        .and_then(|ext| attr_local(ext, "cx"))
-        .and_then(|s| s.parse::<f64>().ok())
-        .map(|emu| (emu / 9525.0).round().clamp(16.0, 1600.0) as u32);
-
-    for desc in drawing_node.descendants().filter(|n| n.is_element()) {
-        if desc.tag_name().name() == "blip" {
-            if let Some(embed_id) = attr_local(desc, "embed") {
-                if let Some(target) = ctx.rels_map.get(embed_id) {
-                    if !target.starts_with("external:") {
-                        let media_id = format!("img_{embed_id}");
-                        ctx.used_media_ids.insert(media_id.clone(), target.clone());
-                        let width_attr = width_px
-                            .map(|w| format!(" width=\"{w}\""))
-                            .unwrap_or_default();
-                        out.push_str(&format!(
-                            "<img data-ov-media=\"{}\"{width_attr} alt=\"\"/>",
-                            escape_html_text(&media_id)
-                        ));
-                    }
-                }
-            }
+    if !inner.is_empty() {
+        match effective.vert_align {
+            Some(VertAlign::Superscript) => inner = format!("<sup>{inner}</sup>"),
+            Some(VertAlign::Subscript) => inner = format!("<sub>{inner}</sub>"),
+            _ => {}
         }
+        if bold {
+            inner = format!("<strong>{inner}</strong>");
+        }
+        if italic {
+            inner = format!("<em>{inner}</em>");
+        }
+        if underline {
+            inner = format!("<u>{inner}</u>");
+        }
+        if strike {
+            inner = format!("<s>{inner}</s>");
+        }
+
+        let css = effective.to_inline_css(base_run);
+        if !css.is_empty() {
+            inner = format!("<span style=\"{css}\">{inner}</span>");
+        }
+        out.push_str(&inner);
+    }
+    if !block_drawing.is_empty() {
+        out.push_str(&block_drawing);
     }
 }
 
@@ -559,16 +641,34 @@ fn render_p_children(
     base_run: &RunStyle,
     ctx: &mut DocxRenderCtx<'_>,
     plain_text: &mut String,
+    out_had_page_break: &mut bool,
+    out_has_anchor: &mut bool,
     body_html: &mut String,
 ) {
     for child in node.children().filter(|n| n.is_element()) {
         match child.tag_name().name() {
-            "r" => render_run(child, base_run, ctx, plain_text, body_html),
+            "r" => render_run(
+                child,
+                base_run,
+                ctx,
+                plain_text,
+                out_had_page_break,
+                out_has_anchor,
+                body_html,
+            ),
             "hyperlink" => {
                 let mut link_html = String::new();
                 for inner in child.children().filter(|n| n.is_element()) {
                     if inner.tag_name().name() == "r" {
-                        render_run(inner, base_run, ctx, plain_text, &mut link_html);
+                        render_run(
+                            inner,
+                            base_run,
+                            ctx,
+                            plain_text,
+                            out_had_page_break,
+                            out_has_anchor,
+                            &mut link_html,
+                        );
                     }
                 }
                 let href = attr_local(child, "id")
@@ -584,10 +684,29 @@ fn render_p_children(
                     body_html.push_str(&link_html);
                 }
             }
-            "ins" => render_p_children(child, base_run, ctx, plain_text, body_html),
+            "AlternateContent" => {
+                render_alternate_content(child, ctx, plain_text, out_has_anchor, body_html);
+            }
+            "ins" => render_p_children(
+                child,
+                base_run,
+                ctx,
+                plain_text,
+                out_had_page_break,
+                out_has_anchor,
+                body_html,
+            ),
             "sdt" => {
                 if let Some(content) = child_named(child, "sdtContent") {
-                    render_p_children(content, base_run, ctx, plain_text, body_html);
+                    render_p_children(
+                        content,
+                        base_run,
+                        ctx,
+                        plain_text,
+                        out_had_page_break,
+                        out_has_anchor,
+                        body_html,
+                    );
                 }
             }
             _ => {}
@@ -610,6 +729,16 @@ pub fn render_paragraph_in_ctx(
         .and_then(|p| child_named(p, "pStyle"))
         .and_then(|n| attr_local(n, "val"));
     let mut para_style = ctx.styles.resolve_para_style(pstyle_id);
+    if ctx.in_shape_textbox {
+        para_style.space_before_pt = None;
+        para_style.space_after_pt = None;
+        para_style.space_before_lines = None;
+        para_style.space_after_lines = None;
+        para_style.indent_left_pt = None;
+        para_style.indent_left_chars = None;
+        para_style.indent_first_pt = None;
+        para_style.indent_first_chars = None;
+    }
     if let Some(ppr_node) = ppr {
         para_style.apply_overlay(&parse_ppr(ppr_node, &ctx.styles.theme));
     }
@@ -621,10 +750,37 @@ pub fn render_paragraph_in_ctx(
 
     let mut body_html = String::new();
     let mut plain_text = String::new();
+    let mut had_page_break = false;
+    let mut has_anchor = false;
     let base_run = para_style.run.clone();
-    render_p_children(p_node, &base_run, ctx, &mut plain_text, &mut body_html);
+    render_p_children(
+        p_node,
+        &base_run,
+        ctx,
+        &mut plain_text,
+        &mut had_page_break,
+        &mut has_anchor,
+        &mut body_html,
+    );
 
     if body_html.is_empty() {
+        if para_style.page_break_before || had_page_break || !ctx.emit_empty_paragraphs {
+            return;
+        }
+        list_stack.close_all(out);
+        let mut empty_style = para_style;
+        if empty_style.run.font_size_pt.is_none() {
+            empty_style.run.font_size_pt = empty_style.mark_run.font_size_pt;
+        }
+        let empty_css = empty_style.to_inline_css(false);
+        let empty_attr = if empty_css.is_empty() {
+            String::new()
+        } else {
+            format!(" style=\"{empty_css}\"")
+        };
+        out.push_str(&format!(
+            "<p id=\"ov-p-{idx}\" class=\"ov-docx-empty\"{empty_attr}>&nbsp;</p>"
+        ));
         return;
     }
 
@@ -642,9 +798,16 @@ pub fn render_paragraph_in_ctx(
         Some("center") => " class=\"ov-align-center\"",
         Some("end") => " class=\"ov-align-end\"",
         Some("justify") => " class=\"ov-align-justify\"",
+        Some("distribute") => " class=\"ov-align-distribute\"",
         _ => "",
     };
-    let inline_css = para_style.to_inline_css(is_list_item);
+    let mut inline_css = para_style.to_inline_css(is_list_item);
+    if has_anchor {
+        if !inline_css.is_empty() {
+            inline_css.push(';');
+        }
+        inline_css.push_str("position:relative");
+    }
     let style_attr = if inline_css.is_empty() {
         String::new()
     } else {
@@ -821,5 +984,134 @@ mod tests {
         assert!(html.contains("<thead>"));
         assert!(html.contains("Footnote explanation"));
         assert!(html.contains("href=\"#ov-fn-1\""));
+    }
+
+    #[test]
+    fn preserves_cn_cover_spaces_tabs_char_indents_ea_fonts_empty_paras_and_isolates_ppr_rpr() {
+        let styles_xml =
+            r##"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+    <w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="仿宋_GB2312"/><w:sz w:val="28"/></w:rPr>
+  </w:style>
+</w:styles>"##
+                .as_bytes();
+
+        let doc_xml = r##"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr>
+        <w:ind w:leftChars="400"/>
+        <w:rPr><w:u w:val="single"/></w:rPr>
+      </w:pPr>
+      <w:r><w:t>选题指南编号</w:t></w:r>
+      <w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">        28        </w:t></w:r>
+    </w:p>
+    <w:p><w:pPr><w:jc w:val="distribute"/></w:pPr><w:r><w:t>责任单位</w:t></w:r></w:p>
+    <w:p/>
+    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>2026年1月</w:t></w:r></w:p>
+  </w:body>
+</w:document>"##.as_bytes();
+
+        let handle = build_docx_zip(&[
+            ("word/document.xml", doc_xml),
+            ("word/styles.xml", styles_xml),
+        ]);
+        let doc = DocxDoc::open(handle).expect("open cn cover docx");
+        let html = std::str::from_utf8(&doc.html).expect("utf8");
+
+        // Paragraph-mark <w:pPr><w:rPr><w:u/> must NOT underline the label run
+        assert!(!html.contains("<u>选题指南编号</u>"));
+        assert!(html.contains("选题指南编号<u>"));
+        // Underlined fill spaces are preserved as non-breaking spaces
+        assert!(html.contains("&nbsp;28&nbsp;") || html.contains("\u{00A0}28\u{00A0}"));
+        // leftChars=400 resolves with base 14pt -> 56.0pt indent
+        assert!(html.contains("margin-inline-start:56.0pt"));
+        // Dual CJK font stack preserves Times New Roman + FangSong fallback
+        assert!(html.contains("FangSong"));
+        assert!(html.contains("仿宋_GB2312"));
+        // Distribute justification and empty spacer paragraph are preserved
+        assert!(html.contains("text-align-last:justify"));
+        assert!(html.contains("ov-docx-empty"));
+    }
+
+    #[test]
+    fn renders_alternate_content_wpc_canvas_shapes_connectors_vertical_text_and_anchors() {
+        let doc_xml = r##"<w:document
+  xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"
+  xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+  xmlns:v="urn:schemas-microsoft-com:vml">
+  <w:body>
+    <w:p>
+      <w:r>
+        <mc:AlternateContent>
+          <mc:Choice Requires="wps">
+            <w:drawing>
+              <wp:anchor>
+                <wp:positionH relativeFrom="column"><wp:posOffset>952500</wp:posOffset></wp:positionH>
+                <wp:positionV relativeFrom="paragraph"><wp:posOffset>190500</wp:posOffset></wp:positionV>
+                <wp:extent cx="952500" cy="476250"/>
+                <a:graphic><a:graphicData><wps:wsp>
+                  <wps:spPr><a:prstGeom prst="roundRect"/><a:solidFill><a:srgbClr val="EFF6FF"/></a:solidFill></wps:spPr>
+                  <wps:bodyPr anchor="ctr"/>
+                  <wps:txbx><w:txbxContent><w:p><w:r><w:t>FloatingBadge</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+                </wps:wsp></a:graphicData></a:graphic>
+              </wp:anchor>
+            </w:drawing>
+          </mc:Choice>
+          <mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>DuplicateFallbackShouldSkip</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>
+        </mc:AlternateContent>
+      </w:r>
+      <w:r>
+        <mc:AlternateContent>
+          <mc:Choice Requires="wpc">
+            <w:drawing>
+              <wp:inline>
+                <wp:extent cx="4762500" cy="2857500"/>
+                <a:graphic><a:graphicData><wpc:wpc>
+                  <wps:wsp>
+                    <wps:spPr><a:xfrm><a:off x="95250" y="95250"/><a:ext cx="1905000" cy="952500"/></a:xfrm><a:prstGeom prst="rect"/><a:noFill/><a:ln w="12700"><a:prstDash val="lgDash"/><a:solidFill><a:srgbClr val="1D4ED8"/></a:solidFill></a:ln></wps:spPr>
+                    <wps:bodyPr anchor="ctr" vert="eaVert"/>
+                    <wps:txbx><w:txbxContent><w:p><w:r><w:t>纵向框</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+                  </wps:wsp>
+                  <wps:wsp>
+                    <wps:spPr><a:xfrm flipH="1"><a:off x="2000250" y="571500"/><a:ext cx="952500" cy="19050"/></a:xfrm><a:prstGeom prst="straightConnector1"/><a:ln w="12700"><a:solidFill><a:srgbClr val="1D4ED8"/></a:solidFill><a:tailEnd type="triangle"/></a:ln></wps:spPr>
+                  </wps:wsp>
+                  <wps:wsp>
+                    <wps:spPr>
+                      <a:xfrm><a:off x="3048000" y="95250"/><a:ext cx="952500" cy="600000"/></a:xfrm>
+                      <a:prstGeom prst="downArrow"/>
+                      <a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FDE68A"/></a:gs><a:gs pos="100000"><a:srgbClr val="D97706"><a:alpha val="50000"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>
+                    </wps:spPr>
+                  </wps:wsp>
+                </wpc:wpc></a:graphicData></a:graphic>
+              </wp:inline>
+            </w:drawing>
+          </mc:Choice>
+        </mc:AlternateContent>
+      </w:r>
+    </w:p>
+  </w:body>
+</w:document>"##.as_bytes();
+
+        let handle = build_docx_zip(&[("word/document.xml", doc_xml)]);
+        let doc = DocxDoc::open(handle).expect("open wpc docx");
+        let html = std::str::from_utf8(&doc.html).expect("utf8");
+
+        assert!(html.contains("ov-docx-canvas"));
+        assert!(html.contains("<svg"));
+        assert!(html.contains("stroke-dasharray=\"9 4\""));
+        assert!(html.contains("<polygon"));
+        assert!(html.contains("linearGradient"));
+        assert!(html.contains("url(#ov-dg-"));
+        assert!(html.contains("stop-opacity=\"0.500\""));
+        assert!(html.contains("writing-mode:vertical-rl"));
+        assert!(html.contains("纵向框"));
+        assert!(html.contains("FloatingBadge"));
+        assert!(!html.contains("DuplicateFallbackShouldSkip"));
     }
 }
